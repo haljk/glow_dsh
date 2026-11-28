@@ -95,13 +95,16 @@ const changed = staged
   : lines(git(['diff', 'HEAD', '--name-only']) + '\n' + git(['ls-files', '--others', '--exclude-standard']))
 
 const touched = changed.filter((file) => file.startsWith('dsh/') && file !== PKG)
+// A commit that only moves the version number is still a plugin change: it has
+// to bring its CHANGELOG entry with it, or the record is empty.
+const moved = changed.includes(PKG)
 
 if (process.env.GLOW_SKIP_VERSION_CHECK === '1') {
   console.log(`版本检查已跳过（GLOW_SKIP_VERSION_CHECK=1）：插件版本 ${current}`)
   process.exit(0)
 }
 
-if (touched.length === 0) {
+if (touched.length === 0 && !moved) {
   console.log(`版本检查通过：插件没有改动，版本保持 ${current}`)
   process.exit(0)
 }
@@ -112,7 +115,8 @@ if (!hasHistory) {
 }
 
 if (compare(current, head) <= 0) {
-  fail(`dsh/ 下有 ${touched.length} 处改动，但版本号还是 ${current}`, [
+  const where = touched.length > 0 ? `dsh/ 下有 ${touched.length} 处改动` : 'dsh/package.json 有改动'
+  fail(`${where}，但版本号还是 ${current}`, [
     '把 ' + PKG + ' 的 version 往前升一位（修复 → 补丁位，新能力 → 次版本位，改契约 → 主版本位）',
     '并在 ' + CHANGELOG + ' 里补一条同名标题',
     '示例：' + touched.slice(0, 3).join('、') + (touched.length > 3 ? ' 等' : ''),

@@ -71,10 +71,10 @@ repo: add a root README that says which half lives where
 
 ```powershell
 cd dsh
-npm run hooks:install     # 装提交前钩子：插件没升版、CHANGELOG 没记，就不让提交
+npm run hooks:install     # 装两个提交前钩子：版本没升、或标题没写范围，就不让提交
 ```
 
-钩子本体只有三行，逻辑全在 `tools/check-version.mjs`；要改规则改那一个文件即可。
+两个钩子都只有几行，规则分别写在 `tools/check-version.mjs`（版本与变更记录）和 `tools/check-subject.mjs`（标题格式）里；要改规则改这两个文件即可。
 
 ## 文档在哪
 
