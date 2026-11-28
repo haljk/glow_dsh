@@ -954,6 +954,13 @@ export function apply(ctx, config) {
       refFiles,
       // The queue's own id, so a stored image can be traced back to a task.
       queueJobId: item.queueJobId || '',
+      // The local task that wrote this row. A service that hands the same task id
+      // to two tasks must not let one of them reuse a picture it did not make.
+      localJobId: item.localJobId || '',
+      // The slot this image took inside that task. Together with the two ids above
+      // it says "this result is already on disk", which is what a retried task
+      // needs to know before downloading and writing the batch a second time.
+      queueIndex: Number.isInteger(item.queueIndex) ? item.queueIndex : null,
       createdAt: Date.now(),
     }
     await writeFile(path.join(dir, name.replace(/\.png$/, '.json')), JSON.stringify(meta, null, 2), 'utf8')
@@ -1327,29 +1334,76 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Turn a finished task into gallery entries. Every image is downloaded before
-   * anything is written, so a failed download cannot leave half a batch (and an
-   * orphaned PNG) behind for the retry to duplicate.
+   * What this task already wrote down, keyed by its slot in the batch.
+   *
+   * A task that fails after its images were saved comes back on the next tick and
+   * is collected again; without this the same picture would land in the gallery
+   * twice. The key is the queue's task id, this plugin's own task id and the slot
+   * inside the batch, all three recorded in the sidecar. A row that cannot be tied
+   * to this task at a known slot — one written before these fields existed, or one
+   * belonging to another task the service gave the same id — is ignored, so that
+   * batch is saved again: one visible copy too many beats a missing picture.
+   */
+  async function storedResults(job) {
+    const byIndex = new Map()
+    const remoteId = job && job.remoteId
+    if (!remoteId) return byIndex
+    let names = []
+    try {
+      names = await readdir(outputDir)
+    } catch {
+      return byIndex
+    }
+    for (const name of names) {
+      if (!name.endsWith('.json') || name === FAVORITES_FILE) continue
+      let meta
+      try {
+        meta = JSON.parse(await readFile(path.join(outputDir, name), 'utf8'))
+      } catch {
+        /* a sidecar we cannot read tells us nothing about the batch */
+        continue
+      }
+      if (!meta || meta.queueJobId !== remoteId) continue
+      if (meta.localJobId !== job.id || !Number.isInteger(meta.queueIndex)) continue
+      if (typeof meta.name !== 'string' || !meta.name.endsWith('.png')) continue
+      byIndex.set(meta.queueIndex, meta)
+    }
+    return byIndex
+  }
+
+  /**
+   * Turn a finished task into gallery entries. Every missing image is downloaded
+   * before anything is written, so a failed download cannot leave half a batch
+   * (and an orphaned PNG) behind for the retry to duplicate. Images this task
+   * already stored are reused as they are, with no second download or write.
    */
   async function collectQueueItems(job, state) {
     const batch = Math.max(1, Number(job.request && job.request.batch) || 1)
     const listed = Array.isArray(state.data) ? state.data : []
     const entries =
       listed.length > 0
-        ? listed
+        ? listed.map((entry, position) => ({
+            // The service usually numbers its results; a missing number falls
+            // back to the position, which is the same order the batch was asked
+            // for, so the slot stays stable across a retry.
+            ...entry,
+            index: Number.isInteger(entry.index) ? entry.index : position,
+          }))
         : Array.from({ length: batch }, (_, index) => ({
             index,
             url: `${cfg.imageBaseUrl}/v1/images/jobs/${encodeURIComponent(job.remoteId)}/${
               index === 0 ? 'result.png' : `result-${index}.png`
             }`,
           }))
+    const byIndex = await storedResults(job)
     const fetched = []
     for (const entry of entries) {
+      if (byIndex.has(entry.index)) continue
       fetched.push({ entry, png: await downloadQueueImage(entry.url) })
     }
-    const saved = []
     for (const { entry, png } of fetched) {
-      saved.push(
+      byIndex.set(
+        entry.index,
         await saveItem({
           png,
           mode: job.request.mode,
@@ -1364,9 +1418,13 @@ export function apply(ctx, config) {
           note: job.request.note,
           refImages: job.refImages,
           queueJobId: job.remoteId,
+          localJobId: job.id,
+          queueIndex: entry.index,
         }),
       )
     }
+    // Batch order, whether a row was written now or on an earlier attempt.
+    const saved = entries.map((entry) => byIndex.get(entry.index)).filter(Boolean)
     return {
       items: saved.map((meta) => ({
         ...meta,
@@ -3000,7 +3058,9 @@ export function apply(ctx, config) {
       if (sub === 'delete') {
         const body = await readJsonBody(req)
         const safe = safeEntryName(body?.name)
-        if (!safe) throw new HttpError(400, '非法的文件名')
+        // Only a result may be deleted: the sidecar and the reference copies are
+        // removed with it, and favourites.json is not a picture at all.
+        if (!safe || !safe.endsWith('.png')) throw new HttpError(400, '非法的文件名')
         const targets = [safe, safe.replace(/\.png$/, '.json')]
         // Comparison copies live beside the result; deleting the result must
         // not leave orphaned reference photos behind.

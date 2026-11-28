@@ -940,6 +940,8 @@ window.__ModuleLoader__.load({
         const [recentJobs, setRecentJobs] = React.useState([])
         const [results, setResults] = React.useState([])
         const [history, setHistory] = React.useState([])
+        // A failed read is not an empty list: the two must never look alike.
+        const [historyError, setHistoryError] = React.useState('')
         const [error, setError] = React.useState('')
         // One toast at a time: failures stay until dismissed, notices leave on
         // their own after three seconds.
@@ -1085,8 +1087,9 @@ window.__ModuleLoader__.load({
             .then((data) => {
               setHistory(Array.isArray(data.items) ? data.items : [])
               if (data.counts) setArchivedCount(Number(data.counts.archived) || 0)
+              setHistoryError('')
             })
-            .catch(() => {})
+            .catch((err) => setHistoryError('读不到历史：' + err.message))
         }, [])
 
         const refreshArchived = React.useCallback(() => {
@@ -1102,8 +1105,11 @@ window.__ModuleLoader__.load({
 
         const loadFavorites = React.useCallback(() => {
           return call('/favorites')
-            .then((data) => setFavorites(Array.isArray(data.items) ? data.items : []))
-            .catch(() => {})
+            .then((data) => {
+              setFavorites(Array.isArray(data.items) ? data.items : [])
+              setFavoritesError('')
+            })
+            .catch((err) => setFavoritesError('读不到常用提示词：' + err.message))
         }, [])
 
         async function saveFavorite(target) {
@@ -2018,7 +2024,9 @@ window.__ModuleLoader__.load({
             )
           } else {
             setScenario('text')
-            setRatio('1:1')
+            // The table lookup above has already restored the size; only a
+            // result that recorded no size falls back to the default square.
+            if (!item.size) setRatio('1:1')
             writeDraft('text', item.prompt || '')
             notify('已把当时的描述、尺寸和编号填回来，通常能出几乎一样的图')
           }
@@ -2420,9 +2428,27 @@ window.__ModuleLoader__.load({
               },
               favorites.length >= 5 ? '已存满 5 条，先删一条' : '把上面这句存为常用',
             ),
-            favoritesError ? h('div', { className: 'mw-err', style: { marginTop: 6 } }, favoritesError) : null,
+            // Only above a list: with nothing listed, the error takes the empty
+            // state's place below and offers a retry there.
+            favoritesError && favorites.length > 0
+              ? h('div', { className: 'mw-err', style: { marginTop: 6 } }, favoritesError)
+              : null,
             favorites.length === 0
-              ? h('div', { className: 'mw-hint' }, '存下几句常写的，下次点一下填回来。')
+              ? favoritesError
+                ? h(
+                    'div',
+                    { className: 'mw-err', role: 'alert', style: { marginTop: 6 } },
+                    favoritesError,
+                    h(
+                      'button',
+                      {
+                        type: 'button', className: 'mw-btn tiny', style: { marginLeft: 8 },
+                        disabled: favoritesBusy, onClick: () => loadFavorites(),
+                      },
+                      '重试',
+                    ),
+                  )
+                : h('div', { className: 'mw-hint' }, '存下几句常写的，下次点一下填回来。')
               : h(
                   'div',
                   { className: 'mw-fav' },
@@ -3101,7 +3127,21 @@ window.__ModuleLoader__.load({
             h('span', { className: 'mw-hint', style: { fontWeight: 400 } }, '最近 ' + history.length + ' 张'),
           ),
           historyOnly.length === 0
-            ? h('div', { className: 'mw-hint' }, '还没有历史记录。')
+            ? historyError
+              ? h(
+                  'div',
+                  { className: 'mw-err', role: 'alert' },
+                  historyError,
+                  h(
+                    'button',
+                    {
+                      type: 'button', className: 'mw-btn tiny', style: { marginLeft: 8 },
+                      onClick: () => refreshHistory(),
+                    },
+                    '重试',
+                  ),
+                )
+              : h('div', { className: 'mw-hint' }, '还没有历史记录。')
             : h('div', { className: 'mw-grid' }, historyOnly.map((item, index) => renderCard(item, historyOnly, index))),
           h(
             'div',

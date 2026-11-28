@@ -216,7 +216,7 @@ import 时按 `os.homedir()` 算出来的，所以读到的必然是假 HOME，�
 
 ```
 node tools/check-recovery.mjs
-# 取消与取回检查通过：26 项断言全部成立
+# 取消与取回检查通过：32 项断言全部成立
 ```
 
 它覆盖：①已开跑时取消 → 200、`canceled:false`、任务不被判成失败/放弃、`stoppedWaiting` 为真，

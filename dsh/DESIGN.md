@@ -448,15 +448,30 @@ Host 侧再兜一次底：宽高按 32 的倍数吸附、落在 256–2048；超
 ## 12. 构建与验证
 
 ```powershell
-npm run check    # 两个文件的语法检查
-npm test         # 209 项纯函数回归
-npm run test:e2e # 37 项直发 + 32 项取消/取回（假服务 + 临时 HOME）
-npm run verify   # 以上全部，外加 18 项结构检查 + 26 项行为检查
+npm run check        # 两个文件的语法检查
+npm test             # 209 项纯函数回归
+npm run test:host    # 30 项 Host 防护：删除只认图片、结果不重复入库
+npm run test:client  # 32 项界面规则：重做沿用原尺寸、读取失败不装成空
+npm run test:e2e     # 37 项直发 + 32 项取消/取回（假服务 + 临时 HOME）
+npm run verify       # 以上全部，外加 18 项结构检查 + 26 项行为检查
+npm run version:check # 版本号与变更记录是否跟上了这次改动
 ```
+
+版本口径写在 [README.md](README.md) 的「维护与发布」：插件的版本号独立于安卓版，
+每次迭代升一位，并在仓库根 `CHANGELOG.md` 记一条；提交前钩子替人检查这两件事。
 
 回归脚本 `tools/check-glow.mjs` 断言的是纯函数：9 个预设、6 种角色、12 项冻结总表、
 冻结清单与预设不互相矛盾、主体句随预设收缩、尺寸表 15 个值全部合法且不被改写、
 超限照片按比例缩小、设置迁移与「保留参考图副本」的布尔解析，以及「直发时不出现任何模板」。
+
+`tools/check-host-guards.mjs` 真起服务，钉住两处「出问题用户会直接看到」的地方：
+删除接口只接受图片（把 `favorites.json` 挡在门外）、以及同一批结果被重复收集时只入库一次
+（已存过的序号不再下载、不再写盘）。去重键是「服务端任务号 + 本地任务号 + 批次序号」三者，
+故意收紧：少存一张图是丢数据，多存一张至少看得见。
+
+`tools/check-client-rules.mjs` 用假 React/DOM 把客户端真的跑起来，断言「按这张的参数重做」
+填回的是原尺寸而不是方图，以及 `/history`、`/favorites` 读失败时显示错误与「重试」
+而不是「还没有」。
 
 端到端脚本 `tools/check-edit-verbatim.mjs` 会真的把插件挂起来，用 HTTP 走 `/edit` 与 `/preview`，
 从发出去的请求体里把 `prompt` 抓出来比对；排队与直连两条路径都跑一遍，还会走完落库，

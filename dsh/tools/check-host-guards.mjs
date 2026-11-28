@@ -1,0 +1,412 @@
+/**
+ * Host-side guards for the Glow plugin: the promises it makes about its own
+ * files and about the gallery.
+ *
+ *   1. 删除只认图片 — `/delete` refuses anything that is not a `.png`, so the
+ *      favourites file (or any other sidecar) cannot be removed by asking nicely.
+ *   2. 删一张就删干净 — deleting a result also removes its sidecar and every
+ *      reference copy listed in it, and only a same-origin request may try.
+ *   3. 一张图只入库一次 — a batch collected twice (the picture is saved, then the
+ *      run breaks before the task is recorded as finished) reuses what is already
+ *      on disk instead of downloading and writing the same picture again.
+ *
+ * A fake image service, a throwaway HOME and a throwaway output directory are
+ * used throughout, so nothing here touches the user's real settings, gallery or
+ * a real model host:
+ *
+ *   node tools/check-host-guards.mjs
+ *
+ * Exits non-zero when any assertion fails.
+ */
+
+import http from 'node:http'
+import os from 'node:os'
+import fs from 'node:fs'
+import path from 'node:path'
+
+// Fast loop: the queue is polled on a timer, and a check should not sit through
+// the production interval. Nothing here needs a small value for
+// GLOW_STATUS_FAILURES, so that knob is left alone.
+process.env.GLOW_POLL_MS = '100'
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'glow-guards-home-'))
+process.env.USERPROFILE = home
+process.env.HOME = home
+
+const { apply } = await import(new URL('../index.js', import.meta.url).href)
+
+const PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+const PNG_BYTES = Buffer.from(PNG.split(',')[1], 'base64')
+
+/**
+ * Every submit gets this same task id. That is what makes "the same batch is
+ * collected twice" reachable from the outside: the second job finds the first
+ * job's pictures already on disk, exactly like a retry after a late failure.
+ */
+const TASK_ID = 'task-shared-1'
+
+let serviceUrl = ''
+let downloads = 0
+
+const service = http.createServer((req, res) => {
+  const chunks = []
+  req.on('data', (chunk) => chunks.push(chunk))
+  req.on('end', () => {
+    const url = req.url || ''
+
+    if (req.method === 'GET' && /\/result(-2)?\.png$/.test(url)) {
+      downloads += 1
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG_BYTES.length })
+      res.end(PNG_BYTES)
+      return
+    }
+
+    if (req.method === 'GET' && /\/v1\/images\/jobs\//.test(url)) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: TASK_ID,
+          status: 'succeeded',
+          seconds: 4,
+          // No `index` on purpose: the plugin has to fall back to the position
+          // in the batch, which is the shape a plain service reply comes in.
+          data: [
+            { url: `${serviceUrl}/v1/images/jobs/${TASK_ID}/result.png`, seed: 11 },
+            { url: `${serviceUrl}/v1/images/jobs/${TASK_ID}/result-2.png`, seed: 12 },
+          ],
+        }),
+      )
+      return
+    }
+
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ status: 'ok', ok: true, allow_4k: false }))
+      return
+    }
+
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ id: TASK_ID, status: 'queued' }))
+  })
+})
+await new Promise((resolve) => service.listen(0, '127.0.0.1', resolve))
+serviceUrl = `http://127.0.0.1:${service.address().port}`
+
+const out = fs.mkdtempSync(path.join(os.tmpdir(), 'glow-guards-out-'))
+
+let handler = null
+apply(
+  {
+    effect(fn) {
+      const cleanup = fn()
+      return typeof cleanup === 'function' ? cleanup : () => {}
+    },
+    webServer: {
+      register(entry) {
+        handler = entry.handler
+        return () => {}
+      },
+    },
+    logger: () => () => {},
+  },
+  {
+    imageApiMode: 'queue',
+    imageBaseUrl: serviceUrl,
+    imageSyncBaseUrl: serviceUrl,
+    llmBaseUrl: serviceUrl,
+    llmModel: 'default_model',
+    outputDir: out,
+    imageTimeoutMs: 1800000,
+    llmTimeoutMs: 180000,
+    keepReferenceCopies: true,
+  },
+)
+if (!handler) throw new Error('插件没有注册路由，无法验证')
+const server = http.createServer((req, res) => handler(req, res))
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+const origin = `http://127.0.0.1:${server.address().port}`
+const base = `${origin}/api/glow`
+
+/** Same POST shape the page sends: JSON body plus the cross-site header. */
+async function call(pathname, body, extraHeaders = {}) {
+  const res = await fetch(base + pathname, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'content-type': 'application/json', 'x-glow': '1', ...extraHeaders },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = JSON.parse(text)
+  } catch {
+    /* reported through the raw text */
+  }
+  return { status: res.status, json, text }
+}
+
+async function waitFor(predicate, ms = 20000) {
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    const value = await predicate()
+    if (value) return value
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  }
+  return null
+}
+
+let failed = 0
+let passed = 0
+function check(name, condition, detail) {
+  if (condition) {
+    passed++
+    return
+  }
+  failed++
+  console.error(`FAIL ${name}${detail ? ` — ${detail}` : ''}`)
+}
+
+const exists = (name) => fs.existsSync(path.join(out, name))
+
+const pngs = () => fs.readdirSync(out).filter((name) => name.endsWith('.png')).length
+
+/**
+ * Finished rows of one queue task, grouped by batch slot. A sidecar is written
+ * last, so a png without one is a half-written result and does not count.
+ */
+function rowsByIndex(remoteId) {
+  const rows = new Map()
+  for (const name of fs.readdirSync(out)) {
+    if (!name.endsWith('.json') || name === 'favorites.json') continue
+    let meta
+    try {
+      meta = JSON.parse(fs.readFileSync(path.join(out, name), 'utf8'))
+    } catch {
+      continue
+    }
+    if (!meta || meta.queueJobId !== remoteId) continue
+    const list = rows.get(meta.queueIndex) || []
+    list.push(meta)
+    rows.set(meta.queueIndex, list)
+  }
+  return rows
+}
+
+/** Same stamp the plugin puts in front of a result name: YYYYMMDD-HHMMSS. */
+function stampAt(ms) {
+  const at = new Date(ms)
+  const pad = (value) => String(value).padStart(2, '0')
+  return (
+    `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}` +
+    `-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
+  )
+}
+
+/**
+ * Block the sidecar write of one batch slot by putting a directory where its
+ * `.json` should go: the picture is written, the write fails right after it, and
+ * the task stays in flight for a retry. That is the "saved, then the rest of the
+ * run broke" state, reached from the outside without patching the plugin.
+ *
+ * Only the seconds the first attempt can start in are blocked, and the caller
+ * removes them as soon as that attempt has written its picture, so the retry
+ * itself is never blocked.
+ */
+function blockSidecarWrites(seconds, seed) {
+  const made = []
+  const now = Date.now()
+  for (let offset = 0; offset < seconds; offset++) {
+    const target = path.join(out, `${stampAt(now + offset * 1000)}-${seed}.json`)
+    fs.mkdirSync(target, { recursive: true })
+    made.push(target)
+  }
+  return made
+}
+
+async function findJob(id) {
+  const res = await call('/jobs')
+  const all = [].concat(res.json?.active || [], res.json?.recent || [])
+  return all.find((job) => job.id === id) || null
+}
+
+async function submitBatch(prompt) {
+  const response = await call('/generate', { prompt, size: '1024x1024', n: 2 })
+  const id = response.json?.job?.id
+  const done = await waitFor(async () => {
+    const job = await findJob(id)
+    return job && job.status === 'done' ? job : null
+  })
+  return { response, id, done, items: (done && done.items) || [] }
+}
+
+// ======================================================== 1) 删除只认图片
+
+// A real favourites file, so the assertion is about the file the user would
+// actually lose rather than an empty stand-in.
+const FAVORITES = path.join(out, 'favorites.json')
+fs.writeFileSync(
+  FAVORITES,
+  JSON.stringify(
+    { version: 1, items: [{ id: 'p-1', text: '黄昏的窗台', mode: 'text2image', createdAt: Date.now() }] },
+    null,
+    2,
+  ),
+  'utf8',
+)
+
+let response = await call('/delete', { name: 'favorites.json' })
+check('删除收藏文件被拒绝', response.status === 400, `${response.status} ${response.text}`)
+check('拒绝时说明是文件名问题', String(response.json?.error || '').includes('非法的文件名'), response.text)
+check('收藏文件没有被删掉', fs.existsSync(FAVORITES), 'favorites.json 不见了')
+let favoritesKept = null
+try {
+  favoritesKept = JSON.parse(fs.readFileSync(FAVORITES, 'utf8'))
+} catch {
+  /* a missing or mangled file is reported by the check below */
+}
+check(
+  '收藏内容仍然完整',
+  Boolean(favoritesKept && favoritesKept.items && favoritesKept.items.length === 1),
+  'favorites.json 被改写或删掉了',
+)
+
+// ==================================================== 2) 删一张图就删干净
+
+const RESULT = '20240101-120000-11.png'
+const SIDECAR = '20240101-120000-11.json'
+const REF = '20240101-120000-11.ref-1.png'
+fs.writeFileSync(path.join(out, RESULT), PNG_BYTES)
+fs.writeFileSync(path.join(out, REF), PNG_BYTES)
+fs.writeFileSync(
+  path.join(out, SIDECAR),
+  JSON.stringify({ name: RESULT, mode: 'image2image', note: '换成夜景', refFiles: [REF], createdAt: Date.now() }, null, 2),
+  'utf8',
+)
+
+response = await call('/delete', { name: RESULT }, { origin: 'http://elsewhere.example' })
+check('跨站删除被拒绝', response.status === 403, `${response.status} ${response.text}`)
+check('跨站删除什么都没删', exists(RESULT) && exists(SIDECAR) && exists(REF), '有文件被删掉了')
+
+const noHeader = await fetch(`${base}/delete`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ name: RESULT }),
+})
+check('缺少 x-glow 的删除被拒绝', noHeader.status === 403, String(noHeader.status))
+check('被拒绝的删除没有动文件', exists(RESULT) && exists(SIDECAR) && exists(REF), '有文件被删掉了')
+
+response = await call('/delete', { name: RESULT }, { origin })
+check('同源删除一张图返回 200', response.status === 200, `${response.status} ${response.text}`)
+const removed = Array.isArray(response.json?.removed) ? response.json.removed : []
+check('png 被删掉', !exists(RESULT), '图片还在')
+check('旁车被删掉', !exists(SIDECAR), '旁车还在')
+check('参考图副本被删掉', !exists(REF), '参考图副本还在')
+check(
+  '返回值列出被删的三个文件',
+  [RESULT, SIDECAR, REF].every((name) => removed.includes(name)),
+  JSON.stringify(removed),
+)
+
+// ================================================= 3) 同一张图只入库一次
+
+// The second slot's sidecar write is blocked, so the first attempt saves slot 0
+// completely and then breaks on slot 1 — the task stays in flight and the batch
+// is collected a second time.
+const BLOCKED_SEED = 12
+const blocked = blockSidecarWrites(3, BLOCKED_SEED)
+const attempt = await call('/generate', { prompt: '黄昏的窗台', size: '1024x1024', n: 2 })
+check('批量任务被受理', attempt.status === 200, attempt.text)
+const jobId = attempt.json?.job?.id
+check('拿到任务号', Boolean(jobId), attempt.text)
+
+const savedOne = await waitFor(
+  () => (fs.readdirSync(out).some((name) => name.endsWith(`-${BLOCKED_SEED}.png`)) ? true : null),
+  10000,
+)
+check('第一轮先写下了一张图', Boolean(savedOne), JSON.stringify(fs.readdirSync(out)))
+const downloadsBeforeRetry = downloads
+check('第一轮把两张图都下载了', downloadsBeforeRetry === 2, String(downloadsBeforeRetry))
+const namesBeforeRetry = fs.readdirSync(out).filter((name) => name.endsWith('.png'))
+for (const target of blocked) fs.rmSync(target, { recursive: true, force: true })
+
+const done = await waitFor(async () => {
+  const job = await findJob(jobId)
+  return job && job.status === 'done' ? job : null
+}, 30000)
+check('重试之后任务完成', Boolean(done), JSON.stringify(done && done.status))
+const items = (done && done.items) || []
+check('重试仍然返回两张可展示的结果', items.length === 2, JSON.stringify(items.map((item) => item.name)))
+check(
+  '结果项带 fileUrl',
+  items.every((item) => /\/file\//.test(String(item.fileUrl))),
+  JSON.stringify(items.map((item) => item.fileUrl)),
+)
+
+const rows = rowsByIndex(TASK_ID)
+check(
+  '每张图只有一条完整记录',
+  rows.size === 2 && [...rows.values()].every((list) => list.length === 1),
+  JSON.stringify([...rows].map(([slot, list]) => [slot, list.map((meta) => meta.name)])),
+)
+check('第一张图没有重复入库', (rows.get(0) || []).length === 1, JSON.stringify(rows.get(0)))
+check(
+  '已存的那张没有被重新下载',
+  downloads === downloadsBeforeRetry + 1,
+  `downloads ${downloadsBeforeRetry} → ${downloads}`,
+)
+check('重试只补写了缺的那一张', pngs() === namesBeforeRetry.length + 1, `png=${pngs()}`)
+
+const firstRow = (rows.get(0) || [])[0]
+check(
+  '返回的结果里就有之前存好的那一张',
+  Boolean(firstRow) && items.some((item) => item.name === firstRow.name),
+  `${firstRow && firstRow.name} / ${JSON.stringify(items.map((item) => item.name))}`,
+)
+const served = await fetch(`${base}/file/${encodeURIComponent(firstRow && firstRow.name)}`)
+check(
+  '返回的图片能直接打开',
+  served.status === 200 && String(served.headers.get('content-type') || '').startsWith('image/png'),
+  `${served.status} ${served.headers.get('content-type')}`,
+)
+
+// ========================================= 4) 旧图没有批次号时不误跳过
+
+// A sidecar written before `queueIndex`/`localJobId` existed names the service
+// task but neither the slot nor the local task, so it cannot be matched to this
+// batch. The old behaviour is kept on purpose — saving one copy too many is
+// visible, a picture nobody gets is not.
+const LEGACY = '20240101-090000-5.png'
+fs.writeFileSync(path.join(out, LEGACY), PNG_BYTES)
+fs.writeFileSync(
+  path.join(out, '20240101-090000-5.json'),
+  JSON.stringify({ name: LEGACY, mode: 'text2image', queueJobId: TASK_ID, createdAt: Date.now() }, null, 2),
+  'utf8',
+)
+const pngsBeforeLegacy = pngs()
+const downloadsBeforeLegacy = downloads
+const legacyJob = await submitBatch('黄昏的窗台')
+check('旧记录在场时任务仍然完成', Boolean(legacyJob.done), JSON.stringify(legacyJob.done && legacyJob.done.status))
+check('旧记录不会被当成整批已存', legacyJob.items.length === 2, JSON.stringify(legacyJob.items.length))
+check(
+  '无法判定批次号时照常再存一次',
+  pngs() === pngsBeforeLegacy + 2,
+  `png ${pngsBeforeLegacy} → ${pngs()}`,
+)
+check(
+  '无法判定批次号时照常再下载',
+  downloads === downloadsBeforeLegacy + 2,
+  `downloads ${downloadsBeforeLegacy} → ${downloads}`,
+)
+
+// -------------------------------------------------------------------- 收尾
+
+server.close()
+service.close()
+fs.rmSync(out, { recursive: true, force: true })
+fs.rmSync(home, { recursive: true, force: true })
+
+if (failed > 0) {
+  console.error(`\n${failed} 项不通过，${passed} 项通过`)
+  process.exit(1)
+}
+console.log(`Host 防护检查通过：${passed} 项断言全部成立`)

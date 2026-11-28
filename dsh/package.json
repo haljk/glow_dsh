@@ -1,6 +1,6 @@
 {
   "name": "@local/glow",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -18,8 +18,12 @@
   "scripts": {
     "check": "node --check index.js && node --check client.js",
     "test": "node tools/check-glow.mjs",
+    "test:host": "node tools/check-host-guards.mjs",
+    "test:client": "node tools/check-client-rules.mjs",
     "test:e2e": "node tools/check-edit-verbatim.mjs && node tools/check-recovery.mjs && node tools/check-notice.mjs && node tools/check-notice-run.mjs",
-    "verify": "node --check index.js && node --check client.js && node tools/check-glow.mjs && node tools/check-edit-verbatim.mjs && node tools/check-recovery.mjs && node tools/check-notice.mjs && node tools/check-notice-run.mjs"
+    "version:check": "node ../tools/check-version.mjs",
+    "hooks:install": "node ../tools/install-hooks.mjs",
+    "verify": "node --check index.js && node --check client.js && node tools/check-glow.mjs && node tools/check-host-guards.mjs && node tools/check-client-rules.mjs && node tools/check-edit-verbatim.mjs && node tools/check-recovery.mjs && node tools/check-notice.mjs && node tools/check-notice-run.mjs"
   },
   "files": [
     "index.js",

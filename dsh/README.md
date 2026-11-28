@@ -57,15 +57,21 @@
 | `tools/check-recovery.mjs` | 端到端：取消太晚不丢图、连不上转「结果待取回」、按任务号取回、重启自动接上 |
 | `tools/check-notice.mjs` | 窗口级通知的结构契约：样式归属、点击穿透、常驻播报区、文案键齐全 |
 | `tools/check-notice-run.mjs` | 窗口级通知的行为检查：假 React/DOM/ctx 把客户端真的跑起来，驱动轮询、交班、文案、卸载 |
+| `tools/check-host-guards.mjs` | 回归脚本：删除接口只收图片、同一次出图不会被存两遍 |
+| `tools/check-client-rules.mjs` | 回归脚本：重做沿用原尺寸、读取失败不装成「还没有」 |
+| `../tools/check-version.mjs` | 仓库级版本检查：改了插件却没升版就拦下（提交前钩子调它） |
 | `../android/DESIGN.md` | **Android 版的权威说明**：界面规范、指令合成与直发模式、任务模型与取回、取消语义、构建与真机验证记录 |
 | `../tools/build-android.ps1` | 构建 Android 版：镜像到 ASCII 目录、按 git 生成版本号、跑单测、产物写进 `dist/` |
 | `../tools/stub-queue.mjs` | 假队列服务：真 HTTP + 真 PNG，按秒数推状态、可模拟服务端出错，用于手工验证「按任务号取回」（Android 真机调试也用它） |
 
-跑一遍：
+跑一遍（命令在 `dsh/` 里跑 —— 仓库根没有 `package.json`）：
 
 ```powershell
-cd glow
-npm run verify    # 语法检查 + 上面两个脚本
+cd dsh
+npm run verify          # 语法检查 + 全部回归脚本
+npm test                # 只跑纯函数回归
+npm run test:e2e        # 只跑端到端脚本
+npm run version:check   # 版本号与变更记录有没有跟上（不看暂存区）
 ```
 
 ## 安装
@@ -73,7 +79,7 @@ npm run verify    # 语法检查 + 上面两个脚本
 这是一个由目录安装的 DSH bundle：
 
 1. 克隆本仓库到本地任意目录
-2. 在 DSH 的 **插件** 页面用「添加插件」选择该目录（或由 `plugin_manager` 的 `install_bundle` 安装）
+2. 在 DSH 的 **插件** 页面用「添加插件」选择 **仓库里的 `dsh/` 子目录**（不是仓库根目录 —— 根目录没有 `package.json`，选错会装不上），或由 `plugin_manager` 的 `install_bundle` 安装该子目录
 3. 刷新页面，左侧出现「阁楼」
 
 ## 配置
@@ -101,6 +107,24 @@ npm run verify    # 语法检查 + 上面两个脚本
 唯一会主动停下排队任务的情况是**连续 45 次（约 3 分钟）读不到任务进度**——那是连接出了问题，不是任务慢，文案也这么写。
 
 旧版本的设置（只有 `imageBaseUrl`、指向 9741）会在首次加载时自动迁移：模式改为后台排队、端口 9741 换成 9742，原地址保留为回滚地址。
+
+## 维护与发布
+
+插件的版本号**独立于安卓版**，写在 `package.json` 的 `version` 里，由改代码的人手写。
+
+**每次改动都要升版** —— 同一条提交里做三件事：
+
+1. 改代码或文档；
+2. 把 `package.json` 的 `version` 往前升一位：修复进补丁位，新能力进次版本位，改对外契约进主版本位；
+3. 在仓库根的 `CHANGELOG.md`「DSH 插件」一节里加一条同名标题，写清这一版改了什么。
+
+两个提交前钩子替人检查这些：一个查第 2、3 条（版本与变更记录），一个查标题是不是 `范围: 结果`。
+装一次即可，每台机器做一次：`npm run hooks:install`；手动检查版本用 `npm run version:check`。
+确需跳过一次：`GLOW_SKIP_VERSION_CHECK=1`，并在提交信息里写明原因。
+
+提交信息写成 `dsh: 结果`（结果指改完之后是什么样，不写改了哪几行）；范围前缀只有 `dsh` / `android` / `repo` 三种，仓库根的统一口径见 [../README.md](../README.md)。一条提交只做一件事，不要在同一条里混改插件与安卓。
+
+发版打 tag 用 `dsh-v<版本号>`（例如 `dsh-v1.1.0`），不要和安卓的 `v1.1.x` 混用。改版号与打 tag 的顺序是：先定号 → 提交 → 打 tag，tag 指向那次提交。
 
 ## 文档
 
