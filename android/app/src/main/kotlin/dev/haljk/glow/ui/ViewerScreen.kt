@@ -572,13 +572,13 @@ private fun WipeCompare(
 ) {
     val reference = rememberFileBitmap(referenceFile, targetPx = 1800)
     val result = rememberFileBitmap(resultFile, targetPx = 1800)
-    var widthPx by remember { mutableIntStateOf(0) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
     ZoomableArea(Modifier.fillMaxSize()) {
     Box(
         Modifier
             .fillMaxSize()
-            .onSizeChanged { widthPx = it.width }
+            .onSizeChanged { boxSize = it }
             // Tap to place the divider, drag to sweep it. The tap path matters on a
             // phone: a 2dp handle is not a target, and the whole area is.
             .pointerInput(Unit) {
@@ -588,45 +588,55 @@ private fun WipeCompare(
                         val change = down.changes.firstOrNull() ?: continue
                         if (
                             (down.type == PointerEventType.Press || down.type == PointerEventType.Move) &&
-                            widthPx > 0
+                            boxSize.width > 0
                         ) {
-                            onFractionChange((change.position.x / widthPx).coerceIn(0.02f, 0.98f))
+                            onFractionChange((change.position.x / boxSize.width).coerceIn(0.02f, 0.98f))
                         }
                     }
                 }
             },
     ) {
-        DrawPane(result, "结果", Modifier.fillMaxSize())
-        DrawPane(
-            bitmap = reference,
-            label = "原图",
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithContent {
-                    clipRect(right = size.width * fraction) {
-                        this@drawWithContent.drawContent()
-                    }
-                },
+        // One rectangle for both layers, sized by the result. Fitting each image on its
+        // own put the same face at two different heights once the shapes differed, and
+        // that is the defect the plugin's own design note calls out.
+        val shape = result ?: reference
+        val photo = photoRect(
+            boxWidth = boxSize.width.toFloat(),
+            boxHeight = boxSize.height.toFloat(),
+            imageWidth = shape?.width ?: 0,
+            imageHeight = shape?.height ?: 0,
         )
-        if (widthPx > 0) {
-            // Drawn inside the photo, not across the whole pane: a full-height line
-            // ran from the subtitle down through the hint pill and stopped in mid-air
-            // below the picture.
-            val lineColor = MaterialTheme.glow.onScrim.copy(alpha = 0.9f)
-            Canvas(Modifier.fillMaxSize()) {
-                val photoHeight = if (result != null && result.width > 0) {
-                    min(size.height, size.width * result.height / result.width)
-                } else {
-                    size.height
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .size(with(density) { photo.width.toDp() }, with(density) { photo.height.toDp() }),
+        ) {
+            DrawPane(result, "结果", Modifier.fillMaxSize(), ContentScale.Crop)
+            DrawPane(
+                bitmap = reference,
+                label = "原图",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        clipRect(right = size.width * fraction) {
+                            this@drawWithContent.drawContent()
+                        }
+                    },
+                contentScale = ContentScale.Crop,
+            )
+            if (boxSize.width > 0) {
+                // Drawn inside the photo rectangle, so the line stops where the picture
+                // does instead of running past it into the hint pill.
+                val lineColor = MaterialTheme.glow.onScrim.copy(alpha = 0.9f)
+                Canvas(Modifier.fillMaxSize()) {
+                    val x = size.width * fraction
+                    drawLine(
+                        color = lineColor,
+                        start = Offset(x, 0f),
+                        end = Offset(x, size.height),
+                        strokeWidth = 2.dp.toPx(),
+                    )
                 }
-                val top = (size.height - photoHeight) / 2f
-                val x = size.width * fraction
-                drawLine(
-                    color = lineColor,
-                    start = Offset(x, top),
-                    end = Offset(x, top + photoHeight),
-                    strokeWidth = 2.dp.toPx(),
-                )
             }
         }
     }
@@ -638,6 +648,7 @@ private fun DrawPane(
     bitmap: ImageBitmap?,
     label: String?,
     modifier: Modifier,
+    contentScale: ContentScale = ContentScale.Fit,
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
         if (bitmap != null) {
@@ -645,7 +656,7 @@ private fun DrawPane(
                 bitmap = bitmap,
                 contentDescription = label,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit,
+                contentScale = contentScale,
             )
         }
 

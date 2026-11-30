@@ -120,6 +120,19 @@ data class TaskRecord(
  */
 class TaskStore(private val directory: File) {
 
+    companion object {
+        /**
+         * Records kept on disk, newest first.
+         *
+         * The page only ever lists 40, but nothing used to delete the older ones, so the
+         * directory grew for as long as the app was used — and each record carries its own
+         * reference copies. The plugin version caps this at the same number; both halves
+         * now stop growing on their own. Records for a task still queued or running are
+         * never dropped, however old they look.
+         */
+        const val MAX_RECORDS = 200
+    }
+
     fun taskDir(id: String): File = File(directory, id).apply { mkdirs() }
 
     fun file(id: String): File = File(directory, "$id.json")
@@ -128,7 +141,27 @@ class TaskStore(private val directory: File) {
         directory.mkdirs()
         file(record.id).writeText(record.encode().toString(2))
         Unit
-    }.isSuccess
+    }.isSuccess.also { written -> if (written) pruneToLimit() }
+
+    /**
+     * Drop the oldest records once the directory is over [MAX_RECORDS].
+     *
+     * Runs only when the count is actually over the cap, so a job that polls every four
+     * seconds pays for a directory listing, not for decoding two hundred files.
+     */
+    private fun pruneToLimit() = runCatching {
+        val files = directory.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return@runCatching
+        if (files.size <= MAX_RECORDS) return@runCatching
+        files
+            .mapNotNull { f -> runCatching { TaskRecord.decode(JSONObject(f.readText())) }.getOrNull() }
+            .sortedByDescending { it.createdAt }
+            .drop(MAX_RECORDS)
+            .filter { it.status != TaskRecord.STATUS_QUEUED && it.status != TaskRecord.STATUS_RUNNING }
+            .forEach { old ->
+                file(old.id).delete()
+                File(directory, old.id).takeIf { it.isDirectory }?.deleteRecursively()
+            }
+    }
 
     fun update(id: String, change: (TaskRecord) -> TaskRecord): TaskRecord? {
         val current = find(id) ?: return null
@@ -190,9 +223,18 @@ class TaskStore(private val directory: File) {
         return record.referenceFiles.map { File(dir, it) }.filter { it.isFile }
     }
 
-    fun clear() {
+    /**
+     * Drop every record except [keepId].
+     *
+     * 清空记录 used to take the running task with it: the record file vanished mid-job,
+     * so the page stopped updating and the comparison lost its originals. A task that has
+     * not finished is not history yet.
+     */
+    fun clear(keepId: String = "") {
         runCatching {
             directory.listFiles()?.forEach { target ->
+                val id = if (target.isDirectory) target.name else target.name.removeSuffix(".json")
+                if (keepId.isNotEmpty() && id == keepId) return@forEach
                 if (target.isDirectory) target.deleteRecursively() else target.delete()
             }
         }

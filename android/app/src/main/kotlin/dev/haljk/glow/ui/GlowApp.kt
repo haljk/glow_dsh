@@ -1253,6 +1253,7 @@ private fun JobQueueScreen(
     // Read from disk, not from the in-memory history: the record outlives the
     // process, and it is the only thing that knows where the originals are.
     val stored = remember(job?.stage, job?.percent, job?.id) { vm.taskStore.list() }
+    var confirmClear by remember { mutableStateOf(false) }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -1395,9 +1396,37 @@ private fun JobQueueScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                TextButton(onClick = { JobRegistry.forgetAll(); vm.taskStore.clear() }) { Text("清空记录") }
+                TextButton(onClick = { confirmClear = true }) { Text("清空记录") }
             }
         }
+    }
+
+    // 清空记录 deletes real files, so it asks first and says what goes: the plugin's
+    // product rules require that of every destructive action, and a single tap here used
+    // to take the records, the original copies, and the running task's own record.
+    if (confirmClear) {
+        val runningId = job?.takeIf { it.isActive }?.id ?: ""
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清空任务记录？") },
+            text = {
+                Text(
+                    "记录与随任务保存的原图副本会一起删掉，作品不受影响，删了不能恢复。" +
+                        if (runningId.isNotEmpty()) "正在进行的这条任务会保留。" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    JobRegistry.forgetAll()
+                    vm.taskStore.clear(keepId = runningId)
+                    confirmClear = false
+                }) { Text("清空", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+            },
+        )
     }
 }
 

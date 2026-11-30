@@ -1,0 +1,75 @@
+package dev.haljk.glow.data
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/**
+ * How many task records survive, and which ones.
+ *
+ * The directory used to grow with every generation, each record dragging its reference
+ * copies along. The plugin version caps the same list; the two halves should stop growing
+ * for the same reason. The one thing that must never be dropped is a task that has not
+ * finished — its record and its originals are still being written.
+ */
+class TaskStoreLimitsTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private fun record(id: String, at: Long, status: String = TaskRecord.STATUS_DONE) = TaskRecord(
+        id = id,
+        createdAt = at,
+        updatedAt = at,
+        status = status,
+    )
+
+    @Test
+    fun `the store keeps at most the newest records`() {
+        val dir = temp.newFolder("tasks")
+        val store = TaskStore(dir)
+        val total = TaskStore.MAX_RECORDS + 5
+        repeat(total) { index -> store.upsert(record("t-$index", at = 1_000L + index)) }
+
+        val kept = store.list(limit = 1_000)
+        assertEquals(TaskStore.MAX_RECORDS, kept.size)
+        assertFalse("the oldest record has to be the one that goes", kept.any { it.id == "t-0" })
+        assertTrue("the newest record has to still be there", kept.any { it.id == "t-${total - 1}" })
+    }
+
+    @Test
+    fun `a record whose task is still running is never pruned`() {
+        val dir = temp.newFolder("tasks-live")
+        val store = TaskStore(dir)
+        // The oldest slot belongs to a task that has not finished yet.
+        store.upsert(record("t-live", at = 1L, status = TaskRecord.STATUS_RUNNING))
+        repeat(TaskStore.MAX_RECORDS + 1) { index ->
+            store.upsert(record("t-$index", at = 1_000L + index))
+        }
+
+        assertTrue("a running task is not history yet", store.find("t-live") != null)
+    }
+
+    @Test
+    fun `clearing keeps the task that is still running`() {
+        val dir = temp.newFolder("clear")
+        val store = TaskStore(dir)
+        store.upsert(record("t-old", at = 10L))
+        store.upsert(record("t-live", at = 20L, status = TaskRecord.STATUS_QUEUED))
+        val oldDir = File(dir, "t-old").apply { mkdirs() }
+        File(oldDir, "ref-1.png").writeBytes(byteArrayOf(1, 2, 3))
+
+        store.clear(keepId = "t-live")
+
+        assertEquals(
+            "only the record of the running task survives",
+            listOf("t-live"),
+            store.list(limit = 10).map { it.id },
+        )
+        assertFalse("its originals go with it", oldDir.exists())
+    }
+}
