@@ -847,6 +847,39 @@ check('删掉之后列表少一条', rowsOf(tree, 'mw-favrow').length === 1, Str
 check('删掉的那条不在列表里了', !textOf(tree).includes('海边日落'))
 check('留下的那条还在', textOf(tree).includes('窗台猫'))
 
+// ------------------------------------------- 提交按钮固定在左列底部（样式契约）
+
+// This fake DOM has no layout, so the scroll behaviour of the column cannot be
+// measured here. What can be pinned is the rule that makes it work: the scroll
+// belongs to the fields, not to the whole column — with the old rule the button
+// sat at the end of a 404 px-wide scroll of every control and scrolled away.
+function cssBody(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp('(?:^|[\\s,;])' + escaped + '\\s*\\{([^}]*)\\}').exec(source)
+  return match ? match[1] : ''
+}
+
+const fieldsCss = cssBody('.mw-fields')
+const controlsCss = cssBody('.mw-controls')
+const footerCss = cssBody('.mw-footer')
+
+check('表单区自己滚动（超出的部分不进按钮区）', /overflow-y:\s*auto/.test(fieldsCss), fieldsCss)
+check('表单区在列里可以收缩，否则滚不起来', /min-height:\s*0/.test(fieldsCss), fieldsCss)
+check('左列整体不滚动，按钮才留得住', !/overflow-y:\s*auto/.test(controlsCss) && /overflow:\s*hidden/.test(controlsCss), controlsCss)
+check('底部按钮行不会被压扁', /flex:\s*none/.test(footerCss), footerCss)
+
+const narrowCss = (/@media \(max-width: 900px\) \{([\s\S]*?)\n\}/.exec(source) || [null, ''])[1]
+check(
+  '窄屏堆叠时按钮行吸在底部',
+  /\.mw-footer\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0/.test(narrowCss),
+  narrowCss.slice(0, 120),
+)
+check(
+  '窄屏吸底不会把滚进来的控件藏在按钮后面',
+  /scroll-padding-bottom:\s*\d+px/.test(narrowCss),
+  narrowCss.slice(0, 120),
+)
+
 // ---------------------------------------------------------------------- 收尾
 
 if (failed > 0) {

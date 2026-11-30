@@ -365,9 +365,11 @@ window.__ModuleLoader__.load({
 
 /* ---- 主体两栏 */
 .mw-body { display: flex; flex: 1 1 auto; min-height: 0; }
-.mw-controls { width: 404px; flex: none; overflow-y: auto; display: flex;
+/* The column itself never scrolls: only the fields do. That is what keeps the
+   submit button at the bottom of the panel instead of at the end of the form. */
+.mw-controls { width: 404px; flex: none; overflow: hidden; display: flex;
   flex-direction: column; border-right: 1px solid var(--mw-hair); }
-.mw-fields { flex: 1 1 auto; padding: 16px 20px 20px; }
+.mw-fields { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 20px 20px; }
 .mw-footer { flex: none; padding: 10px 20px 16px; border-top: 1px solid var(--mw-hair);
   background: var(--dsw-alias-bg-base); }
 .mw-right { position: relative; flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
@@ -681,8 +683,14 @@ window.__ModuleLoader__.load({
 .mw-viewerhint { font-size: 12px; color: GrayText; margin-left: auto; }
 
 @media (max-width: 900px) {
-  .mw-body { flex-direction: column; overflow-y: auto; }
-  .mw-controls { width: 100%; border-right: none; }
+  /* Stacked into one column, the page scrolls as a whole — so the button pins
+     itself with sticky rather than by clipping the fields to a fixed height.
+     scroll-padding-bottom keeps a control that gets scrolled into view from
+     landing underneath that pinned row. */
+  .mw-body { flex-direction: column; overflow-y: auto; scroll-padding-bottom: 112px; }
+  .mw-controls { width: 100%; border-right: none; overflow: visible; }
+  .mw-fields { overflow: visible; }
+  .mw-footer { position: sticky; bottom: 0; z-index: 1; }
   .mw-right { min-height: 70vh; }
 }
 `
