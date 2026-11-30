@@ -295,10 +295,10 @@ class GlowViewModel(
             resumeRemoteId = record.remoteId,
             resumeTaskId = record.id,
             idempotencyKey = "",
-            // The record knows whether it was an edit, not which edit mode; recording 精修
-            // keeps its redo on the edit screen instead of the text one. Roles and the
-            // verbatim flag come back with it so the redo keeps the same jobs and wording.
-            scenario = ResultScenario.effective("", record.isEdit),
+            // The record carries the mode when it was written by a build that stored it;
+            // otherwise the edit flag decides. Without this a 合成 record resumed from the
+            // task row would come back as 精修 and lose three of its five photos.
+            scenario = ResultScenario.effective(record.scenario, record.isEdit),
             verbatim = record.verbatim,
             refRoles = record.refRoles,
         )
@@ -661,11 +661,24 @@ class GlowViewModel(
     private fun expectedReferences(item: GalleryItem): List<ExpectedRef> {
         val record = taskStore.findByResult(item.name)
         val declared = item.refFiles.mapIndexed { index, name ->
-            ExpectedRef(galleryStore.fileOf(name), item.refRoles.getOrNull(index), index)
+            ExpectedRef(
+                galleryStore.fileOf(name),
+                item.refRoles.getOrNull(index) ?: record?.refRoles?.getOrNull(index),
+                index,
+            )
         }
         if (declared.isEmpty()) {
-            return record?.let { rec -> taskStore.referenceFiles(rec.id).map { ExpectedRef(it, null, -1) } }
-                ?: emptyList()
+            val rec = record ?: return emptyList()
+            // No copies listed at all (「保留参考图副本」 was off): the task kept the same photos
+            // by position, and it knows the jobs they were given — do not fall back to the
+            // defaults, or a 5-photo 合成 comes back as five 主体/构图 pairs.
+            return rec.referenceFiles.mapIndexed { index, _ ->
+                ExpectedRef(
+                    taskStore.referenceFile(rec.id, index),
+                    item.refRoles.getOrNull(index) ?: rec.refRoles.getOrNull(index),
+                    index,
+                )
+            }
         }
         if (record == null) return declared
         return declared.map { expected ->

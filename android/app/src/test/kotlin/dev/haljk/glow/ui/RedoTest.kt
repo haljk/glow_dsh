@@ -225,6 +225,57 @@ class RedoTest {
     }
 
     @Test
+    fun `roles come back from the task record when the result kept no copies`() {
+        val app = app()
+        // A 合成-style result whose copies were never kept (「保留参考图副本」 off).
+        val item0 = store(app).save(
+            baseName = "f-1",
+            pngBytes = ByteArray(24),
+            prompt = "p",
+            note = "n",
+            presetId = "",
+            seed = 1L,
+            width = 1024,
+            height = 1024,
+            seconds = 1.0,
+            revisedPrompt = "",
+            referenceBytes = listOf(ByteArray(24), ByteArray(24)),
+            keepReferenceCopies = false,
+            isEditResult = true,
+            scenario = ResultScenario.COMBINE,
+            refRoles = listOf(Role.SUBJECT.id, Role.STYLE.id),
+        )
+        val tasks = TaskStore(File(app.filesDir, "tasks"))
+        tasks.upsert(
+            TaskRecord(
+                id = "t-2",
+                createdAt = 1L,
+                updatedAt = 1L,
+                status = TaskRecord.STATUS_DONE,
+                resultNames = listOf(item0.name),
+                isEdit = true,
+                scenario = ResultScenario.COMBINE,
+                refRoles = listOf(Role.SUBJECT.id, Role.STYLE.id),
+                referenceFiles = listOf("ref-1.png", "ref-2.png"),
+            ),
+        )
+        val taskDir = File(File(app.filesDir, "tasks"), "t-2").apply { mkdirs() }
+        File(taskDir, "ref-1.png").writeBytes(ByteArray(24))
+        File(taskDir, "ref-2.png").writeBytes(ByteArray(24))
+
+        val vm = GlowViewModel(app)
+        vm.refreshGallery()
+        val item = requireNotNull(vm.activeItems.firstOrNull { it.name == "f-1.png" })
+
+        vm.redoWith(item)
+
+        assertEquals(Scenario.COMBINE, vm.scenario)
+        assertEquals(2, vm.refs.size)
+        assertEquals("the jobs come from the record, not from the default", Role.SUBJECT, vm.refs[0].role)
+        assertEquals(Role.STYLE, vm.refs[1].role)
+    }
+
+    @Test
     fun `a request carries its round's conditions through the intent json`() {
         val request = JobRequest(
             mode = JobRequest.MODE_EDIT,

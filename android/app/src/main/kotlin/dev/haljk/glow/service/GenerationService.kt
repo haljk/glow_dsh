@@ -97,6 +97,7 @@ class GenerationService : Service() {
         existingTaskId = existingTaskId,
         remoteId = request.resumeRemoteId,
         isEdit = request.isEdit,
+        scenario = request.scenario,
         refRoles = request.refRoles,
         verbatim = request.verbatim,
     )

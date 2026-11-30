@@ -50,6 +50,8 @@ data class TaskRecord(
      * written before this flag existed read as false, which is how they were treated.
      */
     val isEdit: Boolean = false,
+    /** text / retouch / combine; empty on records written before it was stored. */
+    val scenario: String = "",
     /** How each reference copy was meant to be used, aligned with [referenceFiles]. */
     val refRoles: List<String> = emptyList(),
     /** True when the instruction was sent verbatim, so a redo must not wrap it again. */
@@ -73,6 +75,7 @@ data class TaskRecord(
         put("resultNames", JSONArray(resultNames))
         put("referenceFiles", JSONArray(referenceFiles))
         put("isEdit", isEdit)
+        put("scenario", scenario)
         put("refRoles", JSONArray(refRoles))
         put("verbatim", verbatim)
     }
@@ -111,6 +114,7 @@ data class TaskRecord(
             resultNames = json.optJSONArray("resultNames")?.toStringList() ?: emptyList(),
             referenceFiles = json.optJSONArray("referenceFiles")?.toStringList() ?: emptyList(),
             isEdit = json.optBoolean("isEdit", false),
+            scenario = json.optString("scenario", ""),
             refRoles = json.optJSONArray("refRoles")?.toStringList() ?: emptyList(),
             verbatim = json.optBoolean("verbatim", false),
         )

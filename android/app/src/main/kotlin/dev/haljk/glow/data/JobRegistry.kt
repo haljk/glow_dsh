@@ -126,6 +126,7 @@ object JobRegistry {
         existingTaskId: String = "",
         remoteId: String = "",
         isEdit: Boolean = false,
+        scenario: String = "",
         refRoles: List<String> = emptyList(),
         verbatim: Boolean = false,
     ) {
@@ -147,6 +148,7 @@ object JobRegistry {
                         size = size,
                         count = expected,
                         isEdit = isEdit,
+                        scenario = scenario,
                         refRoles = refRoles,
                         verbatim = verbatim,
                     ),
@@ -159,6 +161,11 @@ object JobRegistry {
                         status = TaskRecord.STATUS_QUEUED,
                         summary = it.summary.ifEmpty { summary },
                         message = "",
+                        // A record written before these were stored can still learn them:
+                        // a resumed 合成 must not come back as 精修.
+                        scenario = it.scenario.ifEmpty { scenario },
+                        refRoles = it.refRoles.ifEmpty { refRoles },
+                        verbatim = it.verbatim || verbatim,
                     )
                 }
             }

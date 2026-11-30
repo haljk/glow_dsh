@@ -79,12 +79,14 @@ class TaskStoreLimitsTest {
         TaskStore(dir).upsert(
             record("t-1", at = 1L).copy(
                 isEdit = true,
+                scenario = "combine",
                 refRoles = listOf("subject", "scene"),
                 verbatim = true,
             ),
         )
 
         val reloaded = requireNotNull(TaskStore(dir).find("t-1"))
+        assertEquals("a 合成 record must not come back as 精修", "combine", reloaded.scenario)
         assertEquals(listOf("subject", "scene"), reloaded.refRoles)
         assertTrue("a resumed edit must keep its verbatim switch", reloaded.verbatim)
     }
