@@ -1118,15 +1118,28 @@ function thumbButton(tree, index) {
   )[index]
 }
 
-function viewerMenu(tree) {
-  return findAll(tree, (node) => node.props.id === 'glow-viewer-menu')[0]
+/** The viewer itself: the full-screen <dialog>, never the result cards. */
+function viewerRoot(tree) {
+  return findAll(
+    tree,
+    (node) => node.type === 'dialog' && String(node.props.className || '').split(/\s+/).includes('mw-viewer'),
+  )[0]
 }
 
-/** A menu item, found inside the viewer's menu — never a card button. */
+/** The bottom bar of the viewer, where every action belongs. */
+function viewerBar(tree) {
+  const root = viewerRoot(tree)
+  return root ? findAll(root, (node) => String(node.props.className || '').split(/\s+/).includes('mw-viewerbar'))[0] : undefined
+}
+
+/**
+ * An action on the picture being viewed. Scoped to the viewer's own bar: the
+ * cards behind it carry 归档 and 删除 with the same words.
+ */
 function menuItem(tree, label) {
-  const menu = viewerMenu(tree)
-  if (!menu) return undefined
-  return findAll(menu, (node) => node.type === 'button' && textOf(node) === label)[0]
+  const bar = viewerBar(tree)
+  if (!bar) return undefined
+  return findAll(bar, (node) => (node.type === 'button' || node.type === 'a') && textOf(node) === label)[0]
 }
 
 const VIEW_A = {
@@ -1147,20 +1160,64 @@ check('卡片缩略图可以点开', Boolean(thumbButton(tree, 0)))
 if (thumbButton(tree, 0)) thumbButton(tree, 0).props.onClick()
 tree = paint()
 check('查看器打开了', textOf(tree).includes('滚轮或 + / − 缩放'), textOf(tree).slice(0, 120))
-check('查看器菜单里有「归档」', Boolean(menuItem(tree, '归档')), viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu')
-check('查看器菜单里有「删除」', Boolean(menuItem(tree, '删除')), viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu')
+check('查看器底栏平铺着「归档」', Boolean(menuItem(tree, '归档')), viewerBar(tree) ? textOf(viewerBar(tree)) : 'no bar')
+check('查看器底栏平铺着「删除」', Boolean(menuItem(tree, '删除')), viewerBar(tree) ? textOf(viewerBar(tree)) : 'no bar')
 check(
-  '菜单里的两项都是真按钮（键盘也能用）',
+  '底栏的两项都是真按钮（键盘也能用）',
   Boolean(menuItem(tree, '归档')) &&
     menuItem(tree, '归档').props.type === 'button' &&
     Boolean(menuItem(tree, '删除')) &&
     menuItem(tree, '删除').props.type === 'button',
 )
 
+// 全部平铺，不再折进「⋯」：多一次点击才找得到的东西，在大图里等于不存在。
+const barText = viewerBar(tree) ? textOf(viewerBar(tree)) : ''
+check(
+  '底栏没有「⋯」折叠菜单',
+  !findAll(tree, (node) => node.type === 'button' && (textOf(node) === '⋯' || node.props['aria-label'] === '更多操作'))
+    .length,
+)
+check(
+  '下载 / 在新窗口打开 / 归档 / 删除 都在底栏一次看得到',
+  ['下载', '在新窗口打开', '归档', '删除'].every((label) => Boolean(menuItem(tree, label))),
+  barText,
+)
+check(
+  '下载是个带 download 的链接，不是按钮',
+  Boolean(menuItem(tree, '下载')) &&
+    menuItem(tree, '下载').type === 'a' &&
+    Boolean(menuItem(tree, '下载').props.download),
+  JSON.stringify(menuItem(tree, '下载') && menuItem(tree, '下载').props),
+)
+check(
+  '在新窗口打开仍是链接且带 noreferrer',
+  Boolean(menuItem(tree, '在新窗口打开')) &&
+    menuItem(tree, '在新窗口打开').type === 'a' &&
+    menuItem(tree, '在新窗口打开').props.rel === 'noreferrer',
+  JSON.stringify(menuItem(tree, '在新窗口打开') && menuItem(tree, '在新窗口打开').props),
+)
+check(
+  '删除是按钮而不是链接，并带危险样式',
+  Boolean(menuItem(tree, '删除')) &&
+    menuItem(tree, '删除').type === 'button' &&
+    String(menuItem(tree, '删除').props.className || '').includes('danger'),
+  JSON.stringify(menuItem(tree, '删除') && menuItem(tree, '删除').props),
+)
+// 文案本身在变（归档↔移出归档、按实际像素看↔适应屏幕），就不能再叠 aria-pressed：
+// 读屏会把「移出归档，已按下」这种自相矛盾的话念出来。
+check(
+  '会变文案的动作没有同时声明按下状态',
+  Boolean(menuItem(tree, '归档')) &&
+    !('aria-pressed' in menuItem(tree, '归档').props) &&
+    Boolean(menuItem(tree, '按实际像素看')) &&
+    !('aria-pressed' in menuItem(tree, '按实际像素看').props),
+  JSON.stringify(menuItem(tree, '按实际像素看') && menuItem(tree, '按实际像素看').props),
+)
+
 const beforeMenuDelete = deletePosts()
 if (menuItem(tree, '删除')) menuItem(tree, '删除').props.onClick()
 tree = paint()
-check('点菜单里的「删除」没有直接删', deletePosts() === beforeMenuDelete, String(deletePosts() - beforeMenuDelete))
+check('点底栏的「删除」没有直接删', deletePosts() === beforeMenuDelete, String(deletePosts() - beforeMenuDelete))
 const deleteDialog = dialogOf(tree, 'glow-delete-title')
 check(
   '点「删除」先弹二次确认',
@@ -1226,7 +1283,7 @@ tree = paint()
 check(
   '归档失败时菜单还写着「归档」',
   Boolean(menuItem(tree, '归档')) && !menuItem(tree, '移出归档'),
-  viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu',
+  viewerBar(tree) ? textOf(viewerBar(tree)) : 'no bar',
 )
 check('归档失败时查看器还开着', textOf(tree).includes('滚轮或 + / − 缩放'), textOf(tree).slice(0, 120))
 replies.archive = { status: 200, body: { ok: true } }
@@ -1293,7 +1350,7 @@ tree = paint()
 check(
   '已归档的这张，菜单里是「移出归档」',
   Boolean(menuItem(tree, '移出归档')),
-  viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu',
+  viewerBar(tree) ? textOf(viewerBar(tree)) : 'no bar',
 )
 const beforeUnarchive = archivePosts()
 if (menuItem(tree, '移出归档')) menuItem(tree, '移出归档').props.onClick()
@@ -1310,7 +1367,7 @@ check(
 check(
   '移出之后菜单里变回「归档」，不再说移出',
   Boolean(menuItem(tree, '归档')) && !menuItem(tree, '移出归档'),
-  viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu',
+  viewerBar(tree) ? textOf(viewerBar(tree)) : 'no bar',
 )
 
 // ------------------------------------------- 提交按钮固定在左列底部（样式契约）
@@ -1333,6 +1390,8 @@ check('表单区自己滚动（超出的部分不进按钮区）', /overflow-y:\
 check('表单区在列里可以收缩，否则滚不起来', /min-height:\s*0/.test(fieldsCss), fieldsCss)
 check('左列整体不滚动，按钮才留得住', !/overflow-y:\s*auto/.test(controlsCss) && /overflow:\s*hidden/.test(controlsCss), controlsCss)
 check('底部按钮行不会被压扁', /flex:\s*none/.test(footerCss), footerCss)
+// 链接默认 content-box、按钮默认 border-box：同一行混着放，差的就是 10px 高低。
+check('查看器按钮把内边距算进高度，链接与按钮一样高', /box-sizing:\s*border-box/.test(cssBody('.mw-vbtn')), cssBody('.mw-vbtn'))
 
 const narrowCss = (/@media \(max-width: 900px\) \{([\s\S]*?)\n\}/.exec(source) || [null, ''])[1]
 check(

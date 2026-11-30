@@ -662,6 +662,7 @@ window.__ModuleLoader__.load({
   border-top: 1px solid color-mix(in oklab, CanvasText 18%, Canvas);
   background: Canvas; -webkit-app-region: no-drag; }
 .mw-vbtn { font: inherit; font-size: 12px; cursor: pointer; min-height: 28px; min-width: 28px;
+  box-sizing: border-box;
   padding: 4px 10px; border-radius: 10px; white-space: nowrap; background: ButtonFace;
   color: ButtonText; border: 1px solid color-mix(in oklab, CanvasText 30%, Canvas); }
 .mw-vbtn:hover { border-color: color-mix(in oklab, CanvasText 60%, Canvas); }
@@ -677,16 +678,12 @@ window.__ModuleLoader__.load({
   border-color: color-mix(in oklab, CanvasText 55%, Canvas); font-weight: 600; }
 .mw-zoomval { font-size: 12px; color: GrayText; min-width: 44px; text-align: center;
   font-variant-numeric: tabular-nums; }
-.mw-menu { position: fixed; inset: auto 16px 62px auto; margin: 0; padding: 6px;
-  border-radius: 14px; background: Canvas; color: CanvasText;
-  border: 1px solid color-mix(in oklab, CanvasText 24%, Canvas);
-  box-shadow: 0 12px 32px color-mix(in oklab, CanvasText 30%, transparent); }
-.mw-menu::backdrop { background: transparent; }
-.mw-menu > button, .mw-menu > a { display: block; width: 100%; box-sizing: border-box;
-  text-align: left; font: inherit; font-size: 12px; min-height: 28px; padding: 6px 10px;
-  border-radius: 10px; background: transparent; color: inherit; border: none;
-  text-decoration: none; cursor: pointer; white-space: nowrap; }
-.mw-menu > :is(button, a):hover { background: color-mix(in oklab, CanvasText 12%, Canvas); }
+/* 这张图能做的动作全部平铺在这一行，不藏在菜单里：下载、新窗口、实际像素、归档、删除。 */
+.mw-vgroup { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mw-viewer a.mw-vbtn { display: inline-flex; align-items: center; text-decoration: none; }
+.mw-vbtn.danger { color: #ff9c9c;
+  border-color: color-mix(in oklab, #ff9c9c 55%, Canvas); }
+.mw-vbtn.danger:hover { border-color: #ff9c9c; }
 .mw-viewerhint { font-size: 12px; color: GrayText; margin-left: auto; }
 
 @media (max-width: 900px) {
@@ -3838,34 +3835,36 @@ window.__ModuleLoader__.load({
                       onClick: () => zoomBy(1.25),
                     }, '+'),
                   ),
-                  // Everything else lives behind one menu instead of a third
-                  // row of buttons. Newly shipped attributes are spread so the
-                  // exact DOM names reach the element.
-                  h('button', {
-                    type: 'button', className: 'mw-vbtn',
-                    'aria-label': '更多操作', title: '更多操作',
-                    ...{ popovertarget: 'glow-viewer-menu', popovertargetaction: 'toggle' },
-                  }, '⋯'),
+                  // 动作全部平铺，不折进菜单：多一次点击才找得到的东西，
+                  // 在大图里等于不存在。这一行在窄窗口会换行，不会挤掉。
                   h(
                     'div',
-                    { className: 'mw-menu', id: 'glow-viewer-menu', ...{ popover: 'auto' } },
-                    h('a', { href: viewed.fileUrl, download: viewed.name }, '下载'),
-                    h('a', { href: viewed.fileUrl, target: '_blank', rel: 'noreferrer' }, '在新窗口打开'),
+                    { className: 'mw-vgroup', role: 'group', 'aria-label': '这张图' },
+                    h('a', { className: 'mw-vbtn', href: viewed.fileUrl, download: viewed.name }, '下载'),
+                    h(
+                      'a',
+                      { className: 'mw-vbtn', href: viewed.fileUrl, target: '_blank', rel: 'noreferrer' },
+                      '在新窗口打开',
+                    ),
                     !canCompare || viewerMode === 'single'
                       ? h('button', {
-                          type: 'button',
+                          type: 'button', className: 'mw-vbtn',
+                          // The label itself carries the state (「按实际像素看」↔「适应屏幕」),
+                          // so there is no aria-pressed here: a toggle whose label
+                          // changes must not also claim pressed/not-pressed, or a
+                          // screen reader announces both and contradicts itself.
                           onClick: () => {
                             setViewerActual(!viewerActual)
                             resetZoom()
                           },
                         }, viewerActual ? '适应屏幕' : '按实际像素看')
                       : null,
-                    // 归档 only hides the picture from the main list, so it can
-                    // be undone from the archive box. The viewer keeps its own
-                    // copy of the row, so it is marked after the server agreed —
-                    // never before, or a failed call leaves a label that lies.
+                    // 归档只是隐藏：要撤销就去归档箱把那张打开，再点这里。
+                    // 文案只在服务端确认成功之后才翻，失败不会说反话。
                     h('button', {
-                      type: 'button',
+                      type: 'button', className: 'mw-vbtn',
+                      // Same rule as the pixel toggle above: the word changes
+                      // (「归档」↔「移出归档」), so no aria-pressed alongside it.
                       onClick: async () => {
                         const next = !viewed.archived
                         const done = await setArchived(viewed.name, next)
@@ -3882,10 +3881,9 @@ window.__ModuleLoader__.load({
                         )
                       },
                     }, viewed.archived ? '移出归档' : '归档'),
-                    // 删除 still goes through the confirm dialog: the viewer is
-                    // where a mistake is one click away.
+                    // 删除仍然先弹二次确认：大图里误触的代价更大，不提供一键删。
                     h('button', {
-                      type: 'button',
+                      type: 'button', className: 'mw-vbtn danger',
                       onClick: () => askDelete(viewed),
                     }, '删除'),
                   ),
