@@ -74,6 +74,22 @@ class TaskStoreLimitsTest {
     }
 
     @Test
+    fun `a record keeps the round's roles and the verbatim flag`() {
+        val dir = temp.newFolder("roles")
+        TaskStore(dir).upsert(
+            record("t-1", at = 1L).copy(
+                isEdit = true,
+                refRoles = listOf("subject", "scene"),
+                verbatim = true,
+            ),
+        )
+
+        val reloaded = requireNotNull(TaskStore(dir).find("t-1"))
+        assertEquals(listOf("subject", "scene"), reloaded.refRoles)
+        assertTrue("a resumed edit must keep its verbatim switch", reloaded.verbatim)
+    }
+
+    @Test
     fun `clearing task records never reaches into the gallery`() {
         // 归档的图通常还没导出到系统相册，应用里那份就是唯一的一份。任务记录的清理只准
         // 动 tasks 目录，碰一次 gallery 就等于把作品删了。

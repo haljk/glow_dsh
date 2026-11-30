@@ -50,6 +50,10 @@ data class TaskRecord(
      * written before this flag existed read as false, which is how they were treated.
      */
     val isEdit: Boolean = false,
+    /** How each reference copy was meant to be used, aligned with [referenceFiles]. */
+    val refRoles: List<String> = emptyList(),
+    /** True when the instruction was sent verbatim, so a redo must not wrap it again. */
+    val verbatim: Boolean = false,
 ) {
     fun encode(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -69,6 +73,8 @@ data class TaskRecord(
         put("resultNames", JSONArray(resultNames))
         put("referenceFiles", JSONArray(referenceFiles))
         put("isEdit", isEdit)
+        put("refRoles", JSONArray(refRoles))
+        put("verbatim", verbatim)
     }
 
     companion object {
@@ -105,6 +111,8 @@ data class TaskRecord(
             resultNames = json.optJSONArray("resultNames")?.toStringList() ?: emptyList(),
             referenceFiles = json.optJSONArray("referenceFiles")?.toStringList() ?: emptyList(),
             isEdit = json.optBoolean("isEdit", false),
+            refRoles = json.optJSONArray("refRoles")?.toStringList() ?: emptyList(),
+            verbatim = json.optBoolean("verbatim", false),
         )
 
         private fun JSONArray.toStringList(): List<String> =
@@ -222,6 +230,15 @@ class TaskStore(private val directory: File) {
         val dir = taskDir(id)
         return record.referenceFiles.map { File(dir, it) }.filter { it.isFile }
     }
+
+    /**
+     * The copy stored with a task, by position, whether or not the record still lists it.
+     *
+     * This is the half of an edit that makes redoing it possible: when the gallery's own
+     * copy is gone (deleted, or 「保留参考图副本」 turned off later), the one copied at submit
+     * time is usually still here.
+     */
+    fun referenceFile(id: String, index: Int): File = File(File(directory, id), "ref-${index + 1}.png")
 
     /**
      * Drop every record except [keepId].

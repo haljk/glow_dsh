@@ -8,6 +8,8 @@ import dev.haljk.glow.data.GalleryItem
 import dev.haljk.glow.data.GalleryStore
 import dev.haljk.glow.data.JobRequest
 import dev.haljk.glow.data.ResultScenario
+import dev.haljk.glow.data.TaskRecord
+import dev.haljk.glow.data.TaskStore
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -173,6 +175,53 @@ class RedoTest {
         assertEquals(Role.SUBJECT, vm.refs.single().role)
         assertTrue(vm.refs.single().uri.startsWith("file://"))
         assertEquals("已作为素材加入，可以继续在这张图上改", vm.message)
+    }
+
+    @Test
+    fun `a missing copy falls back to the one kept with the task`() {
+        val app = app()
+        val item0 = seedEdit(store(app), "e-1")
+        // The task that produced it, with its own copies taken at submit time.
+        val tasks = TaskStore(File(app.filesDir, "tasks"))
+        tasks.upsert(
+            TaskRecord(
+                id = "t-1",
+                remoteId = "job-1",
+                createdAt = 1L,
+                updatedAt = 1L,
+                status = TaskRecord.STATUS_DONE,
+                resultNames = listOf(item0.name),
+                isEdit = true,
+                refRoles = listOf(Role.SUBJECT.id, Role.SCENE.id),
+            ),
+        )
+        val taskDir = File(File(app.filesDir, "tasks"), "t-1").apply { mkdirs() }
+        File(taskDir, "ref-1.png").writeBytes(ByteArray(24))
+        File(taskDir, "ref-2.png").writeBytes(ByteArray(24))
+
+        val vm = GlowViewModel(app)
+        vm.refreshGallery()
+        val item = requireNotNull(vm.activeItems.firstOrNull { it.name == "e-1.png" })
+        // Both gallery copies are gone; the task kept the same photos by position.
+        item.refFiles.forEach {
+            val copy = File(File(app.filesDir, "gallery"), it)
+            assertTrue("the copy should exist before we delete it: ${copy.path}", copy.isFile)
+            assertTrue("could not delete ${copy.path}", copy.delete())
+        }
+
+        vm.redoWith(item)
+
+        assertEquals(2, vm.refs.size)
+        assertTrue(
+            // Percent-encoded and backslash-separated on Windows: compare a normalised path
+            // rather than the raw URI string.
+            "the copies come from the task directory, got ${vm.refs.map { it.uri }}",
+            vm.refs.all {
+                java.net.URI(it.uri).path.replace('\\', '/').contains("/tasks/t-1/")
+            },
+        )
+        assertEquals(Role.SUBJECT, vm.refs[0].role)
+        assertEquals(Role.SCENE, vm.refs[1].role)
     }
 
     @Test

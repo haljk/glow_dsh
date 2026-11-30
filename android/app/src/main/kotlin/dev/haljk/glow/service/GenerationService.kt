@@ -97,6 +97,8 @@ class GenerationService : Service() {
         existingTaskId = existingTaskId,
         remoteId = request.resumeRemoteId,
         isEdit = request.isEdit,
+        refRoles = request.refRoles,
+        verbatim = request.verbatim,
     )
         if (request.resumeRemoteId.isNotEmpty()) {
             // The queue never lost the task; this process did.
@@ -213,6 +215,7 @@ class GenerationService : Service() {
                 referenceUris = request.referenceUris,
                 scenario = request.scenario,
                 verbatim = request.verbatim,
+                refRoles = request.refRoles,
             ),
         )
 

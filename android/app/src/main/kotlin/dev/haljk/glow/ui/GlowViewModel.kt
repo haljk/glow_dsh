@@ -220,6 +220,7 @@ class GlowViewModel(
             // is the same kind of work and must be remembered that way.
             scenario = pending.scenario,
             verbatim = pending.verbatim,
+            refRoles = pending.refRoles,
         )
         submitting = true
         return try {
@@ -295,9 +296,11 @@ class GlowViewModel(
             resumeTaskId = record.id,
             idempotencyKey = "",
             // The record knows whether it was an edit, not which edit mode; recording 精修
-            // keeps its redo on the edit screen instead of the text one.
+            // keeps its redo on the edit screen instead of the text one. Roles and the
+            // verbatim flag come back with it so the redo keeps the same jobs and wording.
             scenario = ResultScenario.effective("", record.isEdit),
-            verbatim = false,
+            verbatim = record.verbatim,
+            refRoles = record.refRoles,
         )
         return try {
             GenerationService.start(getApplication(), request)
@@ -645,16 +648,32 @@ class GlowViewModel(
     }
 
     /** One reference the record says was attached, and the role it was given. */
-    private data class ExpectedRef(val file: File, val roleId: String?)
+    private data class ExpectedRef(val file: File, val roleId: String?, val index: Int)
 
-    /** What the result says it was made from: its own copies first, then the task directory. */
+    /**
+     * What the result says it was made from: its own copies first, then the copy kept with
+     * the task at submit time.
+     *
+     * A gallery copy can be gone — deleted with another result, or 「保留参考图副本」 turned off
+     * later — while the task copy survives; they are the same photo by position, so a missing
+     * one is looked up there before it is reported as missing.
+     */
     private fun expectedReferences(item: GalleryItem): List<ExpectedRef> {
-        val gallery = item.refFiles.mapIndexed { index, name ->
-            ExpectedRef(galleryStore.fileOf(name), item.refRoles.getOrNull(index))
+        val record = taskStore.findByResult(item.name)
+        val declared = item.refFiles.mapIndexed { index, name ->
+            ExpectedRef(galleryStore.fileOf(name), item.refRoles.getOrNull(index), index)
         }
-        if (gallery.isNotEmpty()) return gallery
-        val record = taskStore.findByResult(item.name) ?: return emptyList()
-        return taskStore.referenceFiles(record.id).map { ExpectedRef(it, null) }
+        if (declared.isEmpty()) {
+            return record?.let { rec -> taskStore.referenceFiles(rec.id).map { ExpectedRef(it, null, -1) } }
+                ?: emptyList()
+        }
+        if (record == null) return declared
+        return declared.map { expected ->
+            if (expected.file.isFile) expected
+            else taskStore.referenceFile(record.id, expected.index).takeIf { it.isFile }
+                ?.let { expected.copy(file = it) }
+                ?: expected
+        }
     }
 
     /**

@@ -126,6 +126,8 @@ object JobRegistry {
         existingTaskId: String = "",
         remoteId: String = "",
         isEdit: Boolean = false,
+        refRoles: List<String> = emptyList(),
+        verbatim: Boolean = false,
     ) {
         cancelRequested = false
         val recordId = existingTaskId.ifEmpty { id }
@@ -145,6 +147,8 @@ object JobRegistry {
                         size = size,
                         count = expected,
                         isEdit = isEdit,
+                        refRoles = refRoles,
+                        verbatim = verbatim,
                     ),
                 )
             } else {
@@ -336,6 +340,7 @@ data class PendingJob(
      */
     val scenario: String = "",
     val verbatim: Boolean = false,
+    val refRoles: List<String> = emptyList(),
 )
 
 class PendingJobStore(private val directory: File) {
@@ -359,6 +364,7 @@ class PendingJobStore(private val directory: File) {
                 put("referenceUris", JSONArray(job.referenceUris))
                 put("scenario", job.scenario)
                 put("verbatim", job.verbatim)
+                put("refRoles", JSONArray(job.refRoles))
             }.toString(2),
         )
     }.isSuccess
@@ -385,6 +391,9 @@ class PendingJobStore(private val directory: File) {
             } ?: emptyList(),
             scenario = json.optString("scenario", ""),
             verbatim = json.optBoolean("verbatim", false),
+            refRoles = json.optJSONArray("refRoles")?.let { array ->
+                buildList { for (i in 0 until array.length()) add(array.optString(i)) }
+            } ?: emptyList(),
         )
     }.getOrNull()
 

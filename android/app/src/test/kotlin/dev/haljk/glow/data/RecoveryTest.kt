@@ -49,6 +49,9 @@ class RecoveryTest {
             isEdit = true,
             idempotencyKey = "glow-42-1",
             referenceUris = listOf("content://media/1", "content://media/2"),
+            scenario = ResultScenario.RETOUCH,
+            verbatim = true,
+            refRoles = listOf("subject", "scene"),
         )
         assertTrue(PendingJobStore(dir).save(job))
         assertTrue(File(dir, "pending-job.json").isFile)

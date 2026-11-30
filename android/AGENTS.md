@@ -28,8 +28,8 @@
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 49 个 Kotlin 文件、11062 行（main 27 / 8490，test 22 / 2572） |
-| 单元测试 | 130 例，21 个测试类 |
+| 代码规模 | 49 个 Kotlin 文件、11176 行（main 27 / 8538，test 22 / 2638） |
+| 单元测试 | 132 例，21 个测试类 |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），一次一个任务，带常驻通知 |
 
@@ -58,7 +58,7 @@ cd D:\JKWorkSpace\glow
 git status --short                              # 应该只看到 android/… 开头的改动
 git add android/                                # 禁止 git add -A、git commit -a
 git commit -m "android: <改完之后是什么样>"      # 范围前缀只有 android / dsh / repo 三种
-.\tools\build-android.ps1 -Test                 # 全量单测（130 例）+ 出包，产物 dist\glow-debug.apk
+.\tools\build-android.ps1 -Test                 # 全量单测 + 出包，产物 dist\glow-debug.apk（用例数见 §2）
 ```
 
 **为什么先提交再构建**：版本号是 `1.1.<HEAD 提交数>-<短哈希>`。先构建后提交，打出来的号落后一条，
@@ -106,7 +106,7 @@ git push origin main; git push origin v1.1.<N>  # 先推提交，再推 tag
 
 ## 7. 验证口径
 
-**已完成（2026-11-30，本机实测）**：`build-android.ps1 -Test` 通过，130 例单测 0 失败，
+**已完成（2026-11-30，本机实测）**：`build-android.ps1 -Test` 通过，全量单测 0 失败（用例数见 §2），
 产物 `dist\glow-debug.apk` 15.34 MB。版本号由脚本按 HEAD 推导（例：提交 `38eacb0` → `1.1.70-38eacb0`，
 APK 内实测一致）；它随每条提交递增，以脚本打印的号为准，别按上一次的数推算。
 
@@ -182,8 +182,8 @@ APK 内实测一致）；它随每条提交递增，以脚本打印的号为准�
 
 | 文档说 | 实际 |
 | --- | --- |
-| §首表「36 个 Kotlin 文件，约 8900 行」 | 49 个、11062 行 |
-| §首表「单元测试 74 例」 | 130 例（同文档 §11 写的 92 也是旧的） |
+| §首表「36 个 Kotlin 文件，约 8900 行」 | 见本文件 §2 |
+| §首表「单元测试 74 例」 | 见本文件 §2（同文档 §11 写的 92 也是旧的） |
 | 第 21 行「四个页面与三个覆盖层」 | 页面 4 个没错；覆盖层实际 12 处，后面只列了 8 项 |
 | §7.1「客户端分三套 OkHttp」 | 四套（`ModelClient.kt:87,96,103,108`，第四套是给提示词服务的） |
 | 提示词服务（扩写 / 改写，`:9739`） | 只有 §4 一句和 §10 配置串，没有独立章节；实现见 `ModelClient.kt:108,496`、`GlowViewModel.kt:583` |
