@@ -479,6 +479,16 @@ function usableRefs(list) {
 }
 
 /**
+ * What each reference was for, or nothing. A list with a hole in it is dropped
+ * whole: roles are read by position, so a short one would put a role on the
+ * wrong photo, which is worse than remembering none of them.
+ */
+function usableRefRoles(list) {
+  if (!Array.isArray(list) || list.length === 0) return []
+  return list.every((role) => typeof role === 'string' && role) ? list.slice() : []
+}
+
+/**
  * Turn what people actually type into the token the service binds images with.
  * "图1" and "第2张" both mean <Picture 1> / <Picture 2>. A number pointing past
  * the attached images is left exactly as written -- inventing a reference the
@@ -936,6 +946,9 @@ export function apply(ctx, config) {
       }
     }
 
+    // What each reference was for, in the order it was attached, so "redo with
+    // these settings" can refill the photos and the roles they were given.
+    const refRoles = usableRefRoles(item.refRoles)
     const meta = {
       name,
       mode: item.mode,
@@ -954,6 +967,9 @@ export function apply(ctx, config) {
       // template it was written to avoid.
       verbatim: item.verbatim === true,
       refFiles,
+      // Left out entirely when there was no reference: an empty list would
+      // claim something this row never had, and older rows stay as they were.
+      ...(refRoles.length > 0 ? { refRoles } : {}),
       // The queue's own id, so a stored image can be traced back to a task.
       queueJobId: item.queueJobId || '',
       // The local task that wrote this row. A service that hands the same task id
@@ -1219,6 +1235,9 @@ export function apply(ctx, config) {
           verbatim: request.verbatim === true,
           note: request.note,
           refImages: request.refImages,
+          // The direct call carries the same list; a text prompt has none, and
+          // saveItem then leaves the field off the row altogether.
+          refRoles: request.roles,
           queueJobId: request.queueJobId,
         }),
       )
@@ -1422,6 +1441,9 @@ export function apply(ctx, config) {
           verbatim: job.request.verbatim === true,
           note: job.request.note,
           refImages: job.refImages,
+          // Kept with the row so "redo with these settings" does not have to
+          // guess which photo was the subject and which was the background.
+          refRoles: job.request.roles,
           queueJobId: job.remoteId,
           localJobId: job.id,
           queueIndex: entry.index,

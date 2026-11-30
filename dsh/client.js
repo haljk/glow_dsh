@@ -211,6 +211,13 @@ window.__ModuleLoader__.load({
       { id: 'detail', label: '只参考局部细节' },
     ]
 
+    /**
+     * The service records the role a photo was given, and a few of its own names
+     * mean the same jobs. Both spellings are read back as one of this panel's
+     * own option ids — otherwise a restored photo would open with a blank role.
+     */
+    const REF_ROLE_ALIAS = { clothing: 'outfit', tone: 'style', composition: 'scene' }
+
     const MAX_REF_BYTES = 8 * 1024 * 1024
     const MAX_TOTAL_BYTES = 60 * 1024 * 1024
     // Five is the most anyone will sit through: each extra reference adds
@@ -963,6 +970,10 @@ window.__ModuleLoader__.load({
         const [previewText, setPreviewText] = React.useState('')
         const [previewBusy, setPreviewBusy] = React.useState(false)
         const [submitting, setSubmitting] = React.useState(false)
+        // 重做 fetches the photos of a finished edit back from disk, so it takes
+        // a moment: one at a time, and the button says so while it runs.
+        const [reuseBusy, setReuseBusy] = React.useState(false)
+        const reuseGuard = React.useRef(false)
         const [cancelBusy, setCancelBusy] = React.useState('')
         const [confirmDelete, setConfirmDelete] = React.useState(null)
         const [confirmFavorite, setConfirmFavorite] = React.useState(null)
@@ -1257,6 +1268,9 @@ window.__ModuleLoader__.load({
           }
         }
 
+        /** Reports back whether it went through: the viewer only flips its own
+         *  label after the server agreed, so a failure cannot leave a menu that
+         *  says the opposite of what happened. */
         async function setArchived(name, archived) {
           try {
             await call('/archive', { method: 'POST', body: { name, archived } })
@@ -1271,8 +1285,10 @@ window.__ModuleLoader__.load({
             refreshHistory()
             if (archivedOpen) refreshArchived()
             notify(archived ? '已收进归档，主界面不再显示' : '已从归档移回主列表')
+            return true
           } catch (err) {
             setError(err.message)
+            return false
           }
         }
 
@@ -2010,7 +2026,119 @@ window.__ModuleLoader__.load({
           }
         }
 
-        function reuse(item) {
+        /** Where a finished result's reference copies can be fetched back from. */
+        function refCopyUrlsOf(item) {
+          const files = Array.isArray(item.refFiles) ? item.refFiles.filter(Boolean) : []
+          if (files.length > 0) return files.map((name) => fileUrl(name))
+          // No copy of its own (保留参考图副本 off, or cleaned up): the task
+          // directory still keeps them, numbered from 1 as ref-1.png.
+          const jobId = String(item.queueJobId || '')
+          const count = Number(item.references) || 0
+          if (!jobId || count <= 0) return []
+          const urls = []
+          for (let index = 0; index < count; index += 1) {
+            urls.push(ROUTE + '/taskref/' + encodeURIComponent(jobId) + '/' + (index + 1))
+          }
+          return urls
+        }
+
+        /** The name of a stored copy, taken from its address. */
+        function copyNameOf(url) {
+          const last = String(url || '').split('/').pop() || ''
+          try {
+            return decodeURIComponent(last)
+          } catch {
+            return last
+          }
+        }
+
+        /** The role a photo was given back then, in this panel's own words. */
+        function restoredRole(raw, index) {
+          const wanted = String(raw || '').trim().toLowerCase()
+          const id = REF_ROLE_ALIAS[wanted] || wanted
+          if (Object.prototype.hasOwnProperty.call(SHORT_ROLE, id)) {
+            // Only the first photo can be "the one being edited"; a later slot
+            // recorded as 主体 would otherwise render an unselected dropdown.
+            return index === 0 ? id : id === 'subject' ? 'scene' : id
+          }
+          return index === 0 ? 'subject' : 'scene'
+        }
+
+        /** One stored copy, fetched back into the shape the reference list uses. */
+        async function loadRefCopy(url, role) {
+          const res = await fetch(url)
+          if (!res.ok) throw new Error('HTTP ' + res.status)
+          const blob = await res.blob()
+          // The same ceiling a picked file has to pass: what comes back is going
+          // to be sent again, and an oversized copy would only be refused an
+          // hour later by the submit. (The 60 MB total can never be reached with
+          // at most two 8 MB photos, so that one is not repeated here.)
+          if (blob.size > MAX_REF_BYTES) throw new Error('这张副本超过 8 MB')
+          const dataUrl = await readAsDataUrl(blob)
+          const dim = await readImageSize(dataUrl)
+          return { id: rid(), name: copyNameOf(url), size: blob.size, dataUrl, w: dim.w, h: dim.h, role }
+        }
+
+        /**
+         * Put the photos of a finished edit back into the list. A copy can be
+         * gone by now, so the answer is honest about all, some or none of them.
+         */
+        async function restoreRefs(item) {
+          // The target scenario is 精修 (see `reuse`), whose own ceiling is two
+          // photos — the same number chooseScenario enforces for it.
+          const limit = 2
+          const all = refCopyUrlsOf(item)
+          const wanted = all.slice(0, limit)
+          const dropped = all.length - wanted.length
+          const roles = Array.isArray(item.refRoles) ? item.refRoles : []
+          const kept = item.note
+            ? '已把当时的要求、尺寸和编号填回来了'
+            : '已把尺寸和编号填回来了；当时的要求是预设生成的'
+          if (wanted.length === 0) {
+            notify(kept + '；照片需要你重新选一次')
+            return
+          }
+          notify('正在取回参考图…')
+          // Nothing is cleared up front: the list is replaced only once at least
+          // one copy is in hand, so a result whose copies are all gone cannot
+          // wipe the photos the user already had attached.
+          const restored = []
+          for (let index = 0; index < wanted.length; index += 1) {
+            try {
+              restored.push(await loadRefCopy(wanted[index], restoredRole(roles[index], index)))
+            } catch {
+              // One dead copy must not take the others down with it.
+            }
+          }
+          if (restored.length > 0) {
+            setRefs(restored)
+            setPreviewText('')
+          }
+          const missing = wanted.length - restored.length
+          const notes = []
+          if (restored.length === 0) notes.push(kept, '照片需要你重新选一次')
+          else if (missing > 0) notes.push('已取回 ' + restored.length + ' 张参考图，还差 ' + missing + ' 张需要你重新选')
+          else if (item.note) notes.push('已把当时的参考图、要求、尺寸和编号填回来了')
+          else notes.push('已把参考图、尺寸和编号填回来了；当时的要求是预设生成的')
+          if (dropped > 0) notes.push('另外 ' + dropped + ' 张没填回来（最多 ' + limit + ' 张）')
+          notify(notes.join('；'))
+        }
+
+        async function reuse(item) {
+          // Fetching the copies takes a moment: a second click must not start a
+          // second round of downloads.
+          if (reuseGuard.current) return
+          reuseGuard.current = true
+          setReuseBusy(true)
+          try {
+            await fillReuse(item)
+          } finally {
+            reuseGuard.current = false
+            setReuseBusy(false)
+          }
+        }
+
+        async function fillReuse(item) {
           if (item.presetId) setPresetId(item.presetId)
           // A result made in the direct-send mode has to come back in it, or its
           // wording would be wrapped in the template it was written without.
@@ -2042,11 +2170,10 @@ window.__ModuleLoader__.load({
             // Prefer the user's own wording: the stored prompt already carries
             // the preset instruction and would be wrapped again on resubmit.
             writeDraft('retouch', item.note || '')
-            notify(
-              item.note
-                ? '已把当时的要求、尺寸和编号填回来了；照片需要你重新选一次'
-                : '已把尺寸和编号填回来了；当时的要求是预设生成的，照片需要重新选',
-            )
+            // The photos are the half of an edit that makes redoing it
+            // possible at all, so they come back too — and the notice says how
+            // many, because a copy may already be gone.
+            await restoreRefs(item)
           } else {
             setScenario('text')
             // The table lookup above has already restored the size; only a
@@ -3132,8 +3259,8 @@ window.__ModuleLoader__.load({
                 'div',
                 { className: 'mw-cardact' },
                 h('button', {
-                  type: 'button', className: 'mw-btn tiny', disabled: submitting,
-                  title: '把当时的要求、尺寸和编号填回去',
+                  type: 'button', className: 'mw-btn tiny', disabled: submitting || reuseBusy,
+                  title: '把当时的要求、参考图、尺寸和编号填回去',
                   onClick: () => reuse(item),
                 }, '按这张的参数重做'),
                 refCountOf > 0
@@ -3733,6 +3860,34 @@ window.__ModuleLoader__.load({
                           },
                         }, viewerActual ? '适应屏幕' : '按实际像素看')
                       : null,
+                    // 归档 only hides the picture from the main list, so it can
+                    // be undone from the archive box. The viewer keeps its own
+                    // copy of the row, so it is marked after the server agreed —
+                    // never before, or a failed call leaves a label that lies.
+                    h('button', {
+                      type: 'button',
+                      onClick: async () => {
+                        const next = !viewed.archived
+                        const done = await setArchived(viewed.name, next)
+                        if (!done) return
+                        setViewer((current) =>
+                          current
+                            ? {
+                                list: current.list.map((entry) =>
+                                  entry.name === viewed.name ? { ...entry, archived: next } : entry,
+                                ),
+                                index: current.index,
+                              }
+                            : current,
+                        )
+                      },
+                    }, viewed.archived ? '移出归档' : '归档'),
+                    // 删除 still goes through the confirm dialog: the viewer is
+                    // where a mistake is one click away.
+                    h('button', {
+                      type: 'button',
+                      onClick: () => askDelete(viewed),
+                    }, '删除'),
                   ),
                   h(
                     'span',

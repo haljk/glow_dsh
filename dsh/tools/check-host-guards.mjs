@@ -9,6 +9,10 @@
  *   3. 一张图只入库一次 — a batch collected twice (the picture is saved, then the
  *      run breaks before the task is recorded as finished) reuses what is already
  *      on disk instead of downloading and writing the same picture again.
+ *   4. 参考图的用途跟着结果走 — the role each reference was given is written into
+ *      the sidecar and comes back with the gallery row, so "redo with these
+ *      settings" can put the photos back with the job they had. A result without
+ *      references has no such field at all.
  *
  * A fake image service, a throwaway HOME and a throwaway output directory are
  * used throughout, so nothing here touches the user's real settings, gallery or
@@ -46,6 +50,12 @@ const PNG_BYTES = Buffer.from(PNG.split(',')[1], 'base64')
  */
 const TASK_ID = 'task-shared-1'
 
+/**
+ * An edit is one picture, so it gets its own task id and a single result: the
+ * shared id above exists to make a two-slot batch reachable from the outside.
+ */
+const EDIT_TASK_ID = 'task-edit-1'
+
 let serviceUrl = ''
 let downloads = 0
 
@@ -59,6 +69,19 @@ const service = http.createServer((req, res) => {
       downloads += 1
       res.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG_BYTES.length })
       res.end(PNG_BYTES)
+      return
+    }
+
+    if (req.method === 'GET' && url.includes(EDIT_TASK_ID)) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: EDIT_TASK_ID,
+          status: 'succeeded',
+          seconds: 3,
+          data: [{ url: `${serviceUrl}/v1/images/jobs/${EDIT_TASK_ID}/result.png`, seed: 21 }],
+        }),
+      )
       return
     }
 
@@ -83,6 +106,19 @@ const service = http.createServer((req, res) => {
     if (req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ status: 'ok', ok: true, allow_4k: false }))
+      return
+    }
+
+    if (req.method === 'POST' && /\/v1\/images\/jobs\/edits$/.test(url)) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id: EDIT_TASK_ID, status: 'queued' }))
+      return
+    }
+
+    if (req.method === 'POST' && /\/v1\/images\/edits$/.test(url)) {
+      // The blocking service hands the picture back in the reply itself.
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ b64_json: PNG_BYTES.toString('base64'), seed: 22, seconds: 3 }] }))
       return
     }
 
@@ -190,6 +226,16 @@ function rowsByIndex(remoteId) {
     rows.set(meta.queueIndex, list)
   }
   return rows
+}
+
+/** The sidecar of one result, exactly as the gallery reads it. */
+function sidecarOf(name) {
+  if (!name) return null
+  try {
+    return JSON.parse(fs.readFileSync(path.join(out, String(name).replace(/\.png$/, '.json')), 'utf8'))
+  } catch {
+    return null
+  }
 }
 
 /** Same stamp the plugin puts in front of a result name: YYYYMMDD-HHMMSS. */
@@ -515,6 +561,184 @@ response = await call('/favorites', { title: '第六条', text: '第六条常用
 check('存满 5 条后再存被拒绝', response.status === 409, `${response.status} ${response.text}`)
 check('存满时说明先删一条', String(response.json?.error || '').includes('先删掉一条'), response.text)
 check('被拒绝的第六条没有写进文件', favoritesRaw() === rawWhenFull, 'favorites.json 被改写了')
+
+// ====================================== 6) 参考图的用途跟着结果一起记下
+
+// "按这张的参数重做" has to put the photos back with the job each one had, so
+// the row keeps the roles in the order the references were attached.
+const ROLE_REFS = [
+  { dataUrl: PNG, role: 'subject' },
+  { dataUrl: PNG, role: 'background' },
+]
+const ROLE_PROMPT = '把背景换成雨夜街景'
+
+const queuedEdit = await call('/edit', { prompt: ROLE_PROMPT, refs: ROLE_REFS })
+check('队列模式下编辑任务被受理', queuedEdit.status === 200 && Boolean(queuedEdit.json?.job?.id), queuedEdit.text)
+const queuedEditJob = await waitFor(async () => {
+  const job = await findJob(queuedEdit.json?.job?.id)
+  return job && job.status === 'done' ? job : null
+}, 20000)
+check('队列模式下的编辑任务完成', Boolean(queuedEditJob), JSON.stringify(queuedEditJob && queuedEditJob.status))
+
+const queuedEditMeta = sidecarOf(queuedEditJob?.items?.[0]?.name)
+check('队列落库的旁车写下了参考图用途', Array.isArray(queuedEditMeta?.refRoles), JSON.stringify(queuedEditMeta))
+check(
+  '队列落库的用途与顺序和提交时一致',
+  JSON.stringify(queuedEditMeta?.refRoles) === JSON.stringify(['subject', 'background']),
+  JSON.stringify(queuedEditMeta?.refRoles),
+)
+check(
+  '用途张数与参考图张数一致',
+  queuedEditMeta?.refRoles?.length === 2 && queuedEditMeta?.refFiles?.length === 2,
+  JSON.stringify({ roles: queuedEditMeta?.refRoles, files: queuedEditMeta?.refFiles }),
+)
+check(
+  '队列那条确实走的是队列落库',
+  queuedEditMeta?.queueJobId === EDIT_TASK_ID,
+  JSON.stringify(queuedEditMeta?.queueJobId),
+)
+
+// A text-to-image row has no references, so it must not grow the field at all.
+const textRows = [...rowsByIndex(TASK_ID).values()].flat()
+check(
+  '文生图结果的旁车里没有用途字段',
+  textRows.length > 0 && textRows.every((meta) => !('refRoles' in meta)),
+  JSON.stringify(textRows.map((meta) => meta.name)),
+)
+
+const legacySidecar = path.join(out, '20240101-090000-5.json')
+const legacyRaw = fs.readFileSync(legacySidecar, 'utf8')
+
+response = await call('/history')
+const historyItems = Array.isArray(response.json?.items) ? response.json.items : []
+const historyEdit = historyItems.find((item) => item.name === queuedEditMeta?.name)
+check(
+  '/history 的编辑条目也带上了用途',
+  JSON.stringify(historyEdit?.refRoles) === JSON.stringify(['subject', 'background']),
+  JSON.stringify(historyEdit),
+)
+const historyText = historyItems.find((item) => item.name === textRows[0]?.name)
+check(
+  '/history 的文生图条目不补用途字段',
+  Boolean(historyText) && !('refRoles' in historyText),
+  JSON.stringify(historyText),
+)
+const historyLegacy = historyItems.find((item) => item.name === LEGACY)
+check(
+  '没有用途的旧图照常读出',
+  Boolean(historyLegacy) && historyLegacy.mode === 'text2image' && historyLegacy.queueJobId === TASK_ID,
+  JSON.stringify(historyLegacy),
+)
+check('读历史没有改写旧图的旁车', fs.readFileSync(legacySidecar, 'utf8') === legacyRaw, '旧旁车被改写了')
+
+// The direct call is the other way a row is written, and it must remember the
+// same list; the panel may be set to either mode.
+response = await call('/settings', { imageApiMode: 'sync' })
+check(
+  '切到直连模式',
+  response.status === 200 && response.json?.settings?.imageApiMode === 'sync',
+  `${response.status} ${response.text}`,
+)
+
+const directEdit = await call('/edit', { prompt: ROLE_PROMPT, refs: ROLE_REFS })
+check('直连模式下编辑任务被受理', directEdit.status === 200 && Boolean(directEdit.json?.job?.id), directEdit.text)
+const directEditJob = await waitFor(async () => {
+  const job = await findJob(directEdit.json?.job?.id)
+  return job && job.status === 'done' ? job : null
+}, 20000)
+check('直连模式下的编辑任务完成', Boolean(directEditJob), JSON.stringify(directEditJob && directEditJob.status))
+const directEditMeta = sidecarOf(directEditJob?.items?.[0]?.name)
+check(
+  '直连落库的旁车写下了同样的用途',
+  JSON.stringify(directEditMeta?.refRoles) === JSON.stringify(['subject', 'background']),
+  JSON.stringify(directEditMeta?.refRoles),
+)
+check(
+  '直连那条确实走的是直连接口落库',
+  directEditMeta?.queueJobId === '',
+  JSON.stringify(directEditMeta?.queueJobId),
+)
+
+response = await call('/jobs')
+const recent = Array.isArray(response.json?.recent) ? response.json.recent : []
+check(
+  '最近任务列表带着新字段照常返回',
+  response.status === 200 && recent.length > 0,
+  `${response.status} ${response.text.slice(0, 200)}`,
+)
+check(
+  '刚做完的两条编辑任务都在最近列表里',
+  recent.some((job) => job.id === queuedEdit.json?.job?.id) && recent.some((job) => job.id === directEdit.json?.job?.id),
+  JSON.stringify(recent.map((job) => job.id)),
+)
+
+response = await call(`/jobs/${encodeURIComponent(directEdit.json?.job?.id || '')}`)
+check(
+  '单张任务查询不因这个字段报错',
+  response.status === 200 && response.json?.job?.id === directEdit.json?.job?.id,
+  `${response.status} ${response.text.slice(0, 200)}`,
+)
+
+// Archiving rewrites one sidecar in place, so it is the per-item read-and-write
+// that could quietly drop the new field.
+const archivable = directEditMeta?.name
+response = await call('/archive', { name: archivable, archived: true })
+check(
+  '单张归档照常读到这条记录',
+  response.status === 200 && response.json?.archived === true,
+  `${response.status} ${response.text}`,
+)
+check(
+  '归档后用途没有丢',
+  JSON.stringify(sidecarOf(archivable)?.refRoles) === JSON.stringify(['subject', 'background']),
+  JSON.stringify(sidecarOf(archivable)),
+)
+response = await call('/archive', { name: archivable, archived: false })
+check(
+  '取消归档后用途还在',
+  response.status === 200 && JSON.stringify(sidecarOf(archivable)?.refRoles) === JSON.stringify(['subject', 'background']),
+  JSON.stringify(sidecarOf(archivable)),
+)
+
+// An archived result is not ours to clean up: only the user's own /delete may
+// remove it, and nothing else in the plugin touches files in the gallery. Lock
+// that in: archive a finished picture, read everything a screen would read, run
+// another job to the end, and the archived files must still be there.
+response = await call('/archive', { name: archivable, archived: true })
+const archivedPng = path.join(out, archivable)
+const archivedSidecar = path.join(out, String(archivable).replace(/\.png$/, '.json'))
+const archivedRefs = (sidecarOf(archivable)?.refFiles || []).map((ref) => path.join(out, ref))
+check('归档的图还在盘上', fs.existsSync(archivedPng) && fs.existsSync(archivedSidecar), archivable)
+check(
+  '归档时参考图副本也没被顺手删掉',
+  archivedRefs.every((file) => fs.existsSync(file)),
+  JSON.stringify(archivedRefs),
+)
+
+await call('/history?limit=60&archived=0')
+await call('/history?limit=200&archived=1')
+await call('/jobs')
+response = await call('/history?limit=200&archived=1')
+check(
+  '归档的图仍然在归档列表里读得到',
+  (Array.isArray(response.json?.items) ? response.json.items : []).some((item) => item.name === archivable),
+  JSON.stringify(response.json?.items?.map((item) => item.name)),
+)
+
+// Another item in the same directory gets archived next; that write must not
+// sweep away what was already archived.
+const neighbour = queuedEditMeta?.name && queuedEditMeta.name !== archivable ? queuedEditMeta.name : ''
+if (neighbour) {
+  response = await call('/archive', { name: neighbour, archived: true })
+  check('归档另一张照常成功', response.status === 200, `${response.status} ${response.text}`)
+}
+check(
+  '归档的图在别的写入之后依然完好',
+  fs.existsSync(archivedPng) &&
+    archivedRefs.every((file) => fs.existsSync(file)) &&
+    sidecarOf(archivable)?.archived === true,
+  JSON.stringify(sidecarOf(archivable)),
+)
 
 // -------------------------------------------------------------------- 收尾
 

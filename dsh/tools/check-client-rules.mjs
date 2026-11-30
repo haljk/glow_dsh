@@ -1,5 +1,5 @@
 /**
- * Behaviour checks for two client-only promises:
+ * Behaviour checks for client-only promises:
  *
  *   1. 按这张的参数重做 gives back the size the result was made with — a 3:4
  *      result does not come back as a square. The table lookup in `reuse` used
@@ -14,13 +14,18 @@
  *      rows, the verbatim switch on, 常用提示词 listed by name, and a two-step
  *      delete — are driven the same way, because each one is a claim about what
  *      a first-time user sees before clicking anything.
+ *   4. 重做 fetches the photos of a finished edit back (the result's own copies,
+ *      then the task's) and refills them with the roles they were given — and
+ *      when a copy is gone it says so instead of claiming the list is back.
+ *   5. The viewer's ⋯ menu offers 归档 and 删除, and 删除 still asks first: the
+ *      menu must never be the place where a picture disappears on one click.
  *
- * Both are driven through the real client half: the factory from `client.js` is
- * loaded against a small React runtime, a DOM stub and a fake plugin context,
+ * All of them are driven through the real client half: the factory from `client.js`
+ * is loaded against a small React runtime, a DOM stub and a fake plugin context,
  * then the panel is mounted and clicked. Nothing here is a source scan, because
- * both defects were greened by source scans before: the size line was computed
- * from state that had already been overwritten, and the swallow was a single
- * empty arrow function that any `/\.catch\(/`-style pattern would match.
+ * the first two defects were greened by source scans before: the size line was
+ * computed from state that had already been overwritten, and the swallow was a
+ * single empty arrow function that any `/\.catch\(/`-style pattern would match.
  *
  * Everything the panel talks to is stubbed: the fetch below answers from a
  * table inside this file, so the run is offline, needs no plugin context and
@@ -222,6 +227,58 @@ globalThis.requestAnimationFrame = (fn) => {
 }
 
 /**
+ * 重做 fetches a stored photo back and reads it through `FileReader` and an
+ * `<img>`. Both are stubbed so the copy travels through the panel's own code:
+ * the fake file is a PNG header (IHDR carries the size) and the stub `<img>`
+ * reports the size it finds there — a copy that failed to load would read 0×0.
+ */
+function pngBytes(width, height) {
+  const bytes = new Uint8Array(33)
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+  bytes.set([0x00, 0x00, 0x00, 0x0d], 8)
+  bytes.set([0x49, 0x48, 0x44, 0x52], 12)
+  const view = new DataView(bytes.buffer)
+  view.setUint32(16, width)
+  view.setUint32(20, height)
+  return bytes
+}
+
+/** The size a data URL's PNG header declares, or 0×0 when it carries none. */
+function pngSizeOf(dataUrl) {
+  const comma = String(dataUrl || '').indexOf(',')
+  if (comma < 0) return { w: 0, h: 0 }
+  const bytes = Buffer.from(String(dataUrl).slice(comma + 1), 'base64')
+  if (bytes.length < 24 || bytes.toString('latin1', 12, 16) !== 'IHDR') return { w: 0, h: 0 }
+  return { w: bytes.readUInt32BE(16), h: bytes.readUInt32BE(20) }
+}
+
+globalThis.FileReader = class {
+  readAsDataURL(blob) {
+    const bytes = Buffer.from(blob.bytes || new Uint8Array(0))
+    this.result = 'data:' + (blob.type || 'image/png') + ';base64,' + bytes.toString('base64')
+    setTimeout(() => {
+      if (this.onload) this.onload()
+    }, 0)
+  }
+}
+
+globalThis.Image = class {
+  constructor() {
+    this.naturalWidth = 0
+    this.naturalHeight = 0
+  }
+
+  set src(value) {
+    const size = pngSizeOf(value)
+    this.naturalWidth = size.w
+    this.naturalHeight = size.h
+    setTimeout(() => {
+      if (this.onload) this.onload()
+    }, 0)
+  }
+}
+
+/**
  * The panel polls on an interval; nothing here should depend on wall-clock
  * time, so timers are neutralised. Promises alone drive state.
  */
@@ -275,6 +332,13 @@ const replies = {
 const requests = []
 const posts = []
 
+/**
+ * A reference copy on disk, as the file / task routes serve it: 200 with PNG
+ * bytes, or 500 when that copy is gone. `fail` names the copies that are gone,
+ * so a partial restore can be driven as well.
+ */
+let copyReply = { status: 200, width: 640, height: 512, fail: [] }
+
 globalThis.fetch = async (url, init) => {
   const target = String(url)
   requests.push(target)
@@ -293,6 +357,16 @@ globalThis.fetch = async (url, init) => {
     reply = PRESETS
   } else if (target.startsWith('/api/glow/jobs')) {
     reply = JOBS
+  } else if (target.startsWith('/api/glow/file/') || target.startsWith('/api/glow/taskref/')) {
+    const gone = copyReply.status !== 200 || copyReply.fail.some((part) => target.includes(part))
+    if (gone) return { ok: false, status: copyReply.status === 200 ? 500 : copyReply.status, text: async () => '{}' }
+    const bytes = pngBytes(copyReply.width, copyReply.height)
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '',
+      blob: async () => ({ size: bytes.length, type: 'image/png', bytes }),
+    }
   }
   const payload = JSON.stringify(reply.body || {})
   return { ok: reply.status === 200, status: reply.status, text: async () => payload }
@@ -846,6 +920,398 @@ check('删除请求带的是那一条的 id', Boolean(removePost) && removePost.
 check('删掉之后列表少一条', rowsOf(tree, 'mw-favrow').length === 1, String(rowsOf(tree, 'mw-favrow').length))
 check('删掉的那条不在列表里了', !textOf(tree).includes('海边日落'))
 check('留下的那条还在', textOf(tree).includes('窗台猫'))
+
+// ------------------------------- 缺陷 E：重做要把参考图一起填回来
+
+/** The one live toast, so a notice is judged on its own words. */
+function toastText(tree) {
+  const node = findAll(
+    tree,
+    (item) => String(item.props.className || '').split(/\s+/).includes('mw-toast'),
+  )[0]
+  return node ? textOf(node) : ''
+}
+
+function refRowCount(tree) {
+  return rowsOf(tree, 'mw-ref').length
+}
+
+/** The images of the reference list, in the order the list shows them. */
+function refThumbs(tree) {
+  const box = rowsOf(tree, 'mw-refs')[0]
+  return box ? findAll(box, (node) => node.type === 'img') : []
+}
+
+/** The role menu under the n-th photo, numbered as the panel numbers them. */
+function refRoleSelect(tree, n) {
+  return findAll(
+    tree,
+    (node) => node.type === 'select' && node.props['aria-label'] === '第 ' + n + ' 张用来做什么',
+  )[0]
+}
+
+/**
+ * Wait for a 重做 to finish: each copy travels fetch → FileReader → <img>, so
+ * the chain is longer than one `settle()`. Fixed rounds rather than a poll on
+ * the screen text, so a genuinely stuck restore fails loudly below.
+ */
+async function settleRefs(rounds = 24) {
+  for (let round = 0; round < rounds; round += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+/** One finished edit, with the copies beside it and the roles it was given. */
+const EDIT_RESULT = {
+  name: '20260101-7.png',
+  mode: 'image2image',
+  size: '896x1216',
+  note: '把背景换成海边',
+  fileUrl: '/api/glow/file/20260101-7.png',
+  archived: false,
+  references: 2,
+  refFiles: ['20260101-7.ref-1.png', '20260101-7.ref-2.png'],
+  refRoles: ['subject', 'background'],
+}
+
+copyReply = { status: 200, width: 640, height: 512, fail: [] }
+JOBS.body = { active: [], recent: [] }
+replies.favorites = { status: 200, body: { items: [] } }
+replies.archived = { status: 200, body: { items: [] } }
+historyWith([EDIT_RESULT])
+
+tree = await mount()
+check('重做之前参考图列表是空的（对照）', refRowCount(tree) === 0, String(refRowCount(tree)))
+const redoTitle = buttonByText(tree, '按这张的参数重做')
+check(
+  '重做的按钮说明里现在也提参考图',
+  Boolean(redoTitle) && String(redoTitle.props.title).includes('参考图'),
+  String(redoTitle && redoTitle.props.title),
+)
+check('点「按这张的参数重做」', press(tree, '按这张的参数重做'))
+await settleRefs()
+tree = paint()
+check('重做后参考图列表出现了 2 张', refRowCount(tree) === 2, String(refRowCount(tree)))
+check(
+  '两张都是作品旁边的副本，不是重新编的地址',
+  requests.includes('/api/glow/file/20260101-7.ref-1.png') &&
+    requests.includes('/api/glow/file/20260101-7.ref-2.png'),
+)
+check(
+  '取回的是真图片数据，不是占位',
+  refThumbs(tree).length === 2 &&
+    refThumbs(tree).every((thumb) => String(thumb.props.src).startsWith('data:image/png;base64,')),
+  refThumbs(tree).map((thumb) => String(thumb.props.src).slice(0, 22)).join(' | '),
+)
+const secondRole = refRoleSelect(tree, 2)
+check(
+  '第 2 张的角色按当时记下的「背景」回来',
+  Boolean(secondRole) && secondRole.props.value === 'background',
+  String(secondRole && secondRole.props.value),
+)
+check(
+  '角色菜单里真有这一项，不是空白下拉',
+  Boolean(secondRole) &&
+    findAll(secondRole, (node) => node.type === 'option' && node.props.value === 'background').length === 1,
+)
+check(
+  '没有把第 2 张退回默认的「只参考构图与机位」',
+  Boolean(secondRole) && secondRole.props.value !== 'scene',
+  String(secondRole && secondRole.props.value),
+)
+check('第 1 张仍写明是「要修改的这张」', textOf(tree).includes('要修改的这张'))
+const redoNote = fieldByLabel(tree, '再补充具体要求')
+check(
+  '草稿回到了当时的要求',
+  Boolean(redoNote) && redoNote.props.value === '把背景换成海边',
+  String(redoNote && redoNote.props.value),
+)
+check('提示说参考图也一起填回来了', toastText(tree).includes('参考图') && toastText(tree).includes('填回来'), toastText(tree))
+check('提示不再要求重新选照片', !toastText(tree).includes('需要你重新选'), toastText(tree))
+
+// 取回失败不能把用户已经放进去的照片擦掉：再点一次，这回副本全丢。
+copyReply = { status: 500, width: 0, height: 0, fail: [] }
+press(tree, '按这张的参数重做')
+await settleRefs()
+tree = paint()
+check('副本全丢时，已经放好的照片还在', refRowCount(tree) === 2, String(refRowCount(tree)))
+check('副本全丢时照样如实说要重新选', toastText(tree).includes('需要你重新选一次'), toastText(tree))
+
+// 一张都没取回来：说清楚，并且不冒充成功。
+copyReply = { status: 500, width: 0, height: 0, fail: [] }
+tree = await mount()
+press(tree, '按这张的参数重做')
+await settleRefs()
+tree = paint()
+check('取不回参考图时，提示说的是要重新选', toastText(tree).includes('需要你重新选一次'), toastText(tree))
+check('取不回时没有声称参考图已填回来', !toastText(tree).includes('已把当时的参考图'), toastText(tree))
+check('取不回时不凭空出现参考图', refRowCount(tree) === 0, String(refRowCount(tree)))
+const goneNote = fieldByLabel(tree, '再补充具体要求')
+check(
+  '取不回参考图时，当时的要求照样填回来',
+  Boolean(goneNote) && goneNote.props.value === '把背景换成海边',
+  String(goneNote && goneNote.props.value),
+)
+
+// 只取回一部分：说清几张到手、还差几张。
+copyReply = { status: 200, width: 640, height: 512, fail: ['ref-2'] }
+tree = await mount()
+press(tree, '按这张的参数重做')
+await settleRefs()
+tree = paint()
+check('第二张副本没了时，第一张照样回来', refRowCount(tree) === 1, String(refRowCount(tree)))
+check('部分取回时说明了还差一张', toastText(tree).includes('还差 1 张'), toastText(tree))
+
+// 没有作品旁的副本时，回退到任务目录里的副本（ref-1 起编）。
+copyReply = { status: 200, width: 512, height: 512, fail: [] }
+historyWith([{ ...EDIT_RESULT, name: 'old.png', refFiles: [], queueJobId: 'job-abc-123' }])
+tree = await mount()
+press(tree, '按这张的参数重做')
+await settleRefs()
+tree = paint()
+check(
+  '没有作品副本时回退到任务目录的副本',
+  requests.includes('/api/glow/taskref/job-abc-123/1') && requests.includes('/api/glow/taskref/job-abc-123/2'),
+)
+check('任务副本也真的回到了列表里', refRowCount(tree) === 2, String(refRowCount(tree)))
+
+// 超过精修上限的两张：只填前两张，并在提示里说明。
+historyWith([{
+  ...EDIT_RESULT,
+  name: 'four.png',
+  references: 4,
+  refFiles: ['four.ref-1.png', 'four.ref-2.png', 'four.ref-3.png', 'four.ref-4.png'],
+  refRoles: ['subject', 'background', 'scene', 'detail'],
+}])
+tree = await mount()
+press(tree, '按这张的参数重做')
+await settleRefs()
+tree = paint()
+check('超出精修 2 张上限的只填前 2 张', refRowCount(tree) === 2, String(refRowCount(tree)))
+check('超出的两张在提示里说明了', toastText(tree).includes('没填回来（最多 2 张）'), toastText(tree))
+
+// 连点：取回期间按钮不可点、提示在动，且只取一轮。
+historyWith([EDIT_RESULT])
+tree = await mount()
+const redoButton = buttonByText(tree, '按这张的参数重做')
+const copyCalls = () => requests.filter((url) => url.includes('/api/glow/file/20260101-7.ref-')).length
+const beforeClicks = copyCalls()
+check('连点之前按钮是能点的', Boolean(redoButton) && redoButton.props.disabled === false)
+if (redoButton) redoButton.props.onClick()
+tree = paint()
+check(
+  '取回期间按钮临时不可点',
+  Boolean(buttonByText(tree, '按这张的参数重做')) && buttonByText(tree, '按这张的参数重做').props.disabled === true,
+)
+check('取回期间提示写着「正在取回参考图」', toastText(tree).includes('正在取回参考图'), toastText(tree))
+const busyButton = buttonByText(tree, '按这张的参数重做')
+if (busyButton) busyButton.props.onClick()
+await settleRefs()
+tree = paint()
+check('加载期间连点只取一轮（还是 2 次请求）', copyCalls() - beforeClicks === 2, String(copyCalls() - beforeClicks))
+check('连点之后列表里还是 2 张', refRowCount(tree) === 2, String(refRowCount(tree)))
+
+// ------------------------------- 缺陷 F：查看器菜单里能归档、能删（要问一句）
+
+function thumbButton(tree, index) {
+  return findAll(
+    tree,
+    (node) => node.type === 'button' && String(node.props.className || '').split(/\s+/).includes('mw-thumbbtn'),
+  )[index]
+}
+
+function viewerMenu(tree) {
+  return findAll(tree, (node) => node.props.id === 'glow-viewer-menu')[0]
+}
+
+/** A menu item, found inside the viewer's menu — never a card button. */
+function menuItem(tree, label) {
+  const menu = viewerMenu(tree)
+  if (!menu) return undefined
+  return findAll(menu, (node) => node.type === 'button' && textOf(node) === label)[0]
+}
+
+const VIEW_A = {
+  name: 'view-a.png',
+  mode: 'text2image',
+  size: '1024x1024',
+  prompt: '海边的一张',
+  fileUrl: '/api/glow/file/view-a.png',
+  archived: false,
+}
+const VIEW_B = { ...VIEW_A, name: 'view-b.png', prompt: '山上的那张', fileUrl: '/api/glow/file/view-b.png' }
+const deletePosts = () => posts.filter((entry) => entry.url === '/api/glow/delete').length
+const archivePosts = () => posts.filter((entry) => entry.url === '/api/glow/archive').length
+
+historyWith([VIEW_A, VIEW_B])
+tree = await mount()
+check('卡片缩略图可以点开', Boolean(thumbButton(tree, 0)))
+if (thumbButton(tree, 0)) thumbButton(tree, 0).props.onClick()
+tree = paint()
+check('查看器打开了', textOf(tree).includes('滚轮或 + / − 缩放'), textOf(tree).slice(0, 120))
+check('查看器菜单里有「归档」', Boolean(menuItem(tree, '归档')), viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu')
+check('查看器菜单里有「删除」', Boolean(menuItem(tree, '删除')), viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu')
+check(
+  '菜单里的两项都是真按钮（键盘也能用）',
+  Boolean(menuItem(tree, '归档')) &&
+    menuItem(tree, '归档').props.type === 'button' &&
+    Boolean(menuItem(tree, '删除')) &&
+    menuItem(tree, '删除').props.type === 'button',
+)
+
+const beforeMenuDelete = deletePosts()
+if (menuItem(tree, '删除')) menuItem(tree, '删除').props.onClick()
+tree = paint()
+check('点菜单里的「删除」没有直接删', deletePosts() === beforeMenuDelete, String(deletePosts() - beforeMenuDelete))
+const deleteDialog = dialogOf(tree, 'glow-delete-title')
+check(
+  '点「删除」先弹二次确认',
+  Boolean(deleteDialog) && textOf(deleteDialog).includes('会删掉这张图'),
+  textOf(deleteDialog),
+)
+const deleteButtons = deleteDialog ? findAll(deleteDialog, (node) => node.type === 'button') : []
+check(
+  '确认框里安全的那个排在前面',
+  deleteButtons.length === 2 && textOf(deleteButtons[0]) === '不删了' && textOf(deleteButtons[1]) === '删掉',
+  deleteButtons.map(textOf).join('/'),
+)
+if (deleteButtons[1]) deleteButtons[1].props.onClick()
+await settle()
+tree = paint()
+check('确认之后才真的发删除请求', deletePosts() === beforeMenuDelete + 1, String(deletePosts() - beforeMenuDelete))
+const menuDeletePost = posts.filter((entry) => entry.url === '/api/glow/delete').pop()
+check(
+  '删除请求带的是查看器里这张的名字',
+  Boolean(menuDeletePost) && menuDeletePost.body.name === 'view-a.png',
+  JSON.stringify(menuDeletePost && menuDeletePost.body),
+)
+
+historyWith([VIEW_A, VIEW_B])
+tree = await mount()
+if (thumbButton(tree, 0)) thumbButton(tree, 0).props.onClick()
+tree = paint()
+const beforeArchive = archivePosts()
+const beforeArchiveDelete = deletePosts()
+check('打开的另一张同样有「归档」', Boolean(menuItem(tree, '归档')))
+if (menuItem(tree, '归档')) menuItem(tree, '归档').props.onClick()
+await settle()
+tree = paint()
+check('点「归档」发出了归档请求', archivePosts() === beforeArchive + 1, String(archivePosts() - beforeArchive))
+const archivePost = posts.filter((entry) => entry.url === '/api/glow/archive').pop()
+check(
+  '归档请求带的是这张的名字和「收进归档」',
+  Boolean(archivePost) && archivePost.body.name === 'view-a.png' && archivePost.body.archived === true,
+  JSON.stringify(archivePost && archivePost.body),
+)
+check('归档没有顺手删掉任何东西', deletePosts() === beforeArchiveDelete, String(deletePosts() - beforeArchiveDelete))
+
+// 归档掉唯一一张之后，查看器自己关掉：列表空了还开着就是一张已经不存在的图。
+historyWith([VIEW_A])
+tree = await mount()
+if (thumbButton(tree, 0)) thumbButton(tree, 0).props.onClick()
+tree = paint()
+check('单张也能打开查看器', textOf(tree).includes('滚轮或 + / − 缩放'))
+if (menuItem(tree, '归档')) menuItem(tree, '归档').props.onClick()
+await settle()
+tree = paint()
+check('归档掉唯一一张后查看器关掉了', !textOf(tree).includes('滚轮或 + / − 缩放'), textOf(tree).slice(0, 120))
+
+// 归档失败时菜单文案不能先翻：那会让界面说的和实际发生的事相反。
+historyWith([VIEW_A, VIEW_B])
+tree = await mount()
+if (thumbButton(tree, 0)) thumbButton(tree, 0).props.onClick()
+tree = paint()
+replies.archive = { status: 500, body: {} }
+if (menuItem(tree, '归档')) menuItem(tree, '归档').props.onClick()
+await settle()
+tree = paint()
+check(
+  '归档失败时菜单还写着「归档」',
+  Boolean(menuItem(tree, '归档')) && !menuItem(tree, '移出归档'),
+  viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu',
+)
+check('归档失败时查看器还开着', textOf(tree).includes('滚轮或 + / − 缩放'), textOf(tree).slice(0, 120))
+replies.archive = { status: 200, body: { ok: true } }
+
+// 还有别的图时，删掉这一张不应该把人踢出查看器。
+historyWith([VIEW_A, VIEW_B])
+tree = await mount()
+if (thumbButton(tree, 0)) thumbButton(tree, 0).props.onClick()
+tree = paint()
+if (menuItem(tree, '删除')) menuItem(tree, '删除').props.onClick()
+tree = paint()
+const secondDialog = dialogOf(tree, 'glow-delete-title')
+const secondButtons = secondDialog ? findAll(secondDialog, (node) => node.type === 'button') : []
+if (secondButtons[1]) secondButtons[1].props.onClick()
+await settle()
+tree = paint()
+check('删掉一张后还有人看，查看器留着', textOf(tree).includes('滚轮或 + / − 缩放'), textOf(tree).slice(0, 120))
+
+// 删掉的是最后一张，查看器跟着关掉，不留在空白的大图上。
+historyWith([VIEW_A])
+tree = await mount()
+if (thumbButton(tree, 0)) thumbButton(tree, 0).props.onClick()
+tree = paint()
+if (menuItem(tree, '删除')) menuItem(tree, '删除').props.onClick()
+tree = paint()
+const lastDialog = dialogOf(tree, 'glow-delete-title')
+const lastButtons = lastDialog ? findAll(lastDialog, (node) => node.type === 'button') : []
+if (lastButtons[1]) lastButtons[1].props.onClick()
+await settle()
+tree = paint()
+check('删掉最后一张后查看器关掉了', !textOf(tree).includes('滚轮或 + / − 缩放'), textOf(tree).slice(0, 120))
+
+// 归档其中一张、还有别的图时，查看器同样不该关，而且要看剩下那张。
+historyWith([VIEW_A, VIEW_B])
+tree = await mount()
+if (thumbButton(tree, 1)) thumbButton(tree, 1).props.onClick()
+tree = paint()
+if (menuItem(tree, '归档')) menuItem(tree, '归档').props.onClick()
+await settle()
+tree = paint()
+check('归档一张后查看器还开着', textOf(tree).includes('滚轮或 + / − 缩放'), textOf(tree).slice(0, 120))
+// 归档的是打开的那一张（B），剩下的是 A —— 大图上不该再挂着已经归档的那张。
+// 只看查看器里的图：列表卡片也有同名 src，混进来就测不出查看器在放哪一张。
+const viewerNode = findAll(
+  tree,
+  (node) => node.type === 'dialog' && String(node.props.className || '').split(/\s+/).includes('mw-viewer'),
+)[0]
+const shownSrc = viewerNode
+  ? findAll(viewerNode, (node) => node.props && typeof node.props.src === 'string' && node.props.src.includes('/api/glow/file/')).map(
+      (node) => node.props.src,
+    )
+  : []
+check(
+  '归档后大图上显示的是剩下的那张',
+  shownSrc.some((src) => src.includes('view-a.png')) && !shownSrc.some((src) => src.includes('view-b.png')),
+  shownSrc.join(' | '),
+)
+
+// 已经归档的一张，菜单里给的是「移出归档」。
+historyWith([{ ...VIEW_A, archived: true }])
+tree = await mount()
+if (thumbButton(tree, 0)) thumbButton(tree, 0).props.onClick()
+tree = paint()
+check(
+  '已归档的这张，菜单里是「移出归档」',
+  Boolean(menuItem(tree, '移出归档')),
+  viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu',
+)
+const beforeUnarchive = archivePosts()
+if (menuItem(tree, '移出归档')) menuItem(tree, '移出归档').props.onClick()
+await settle()
+tree = paint()
+const unarchivePost = posts.filter((entry) => entry.url === '/api/glow/archive').pop()
+check(
+  '「移出归档」发的是 archive:false',
+  archivePosts() === beforeUnarchive + 1 &&
+    Boolean(unarchivePost) &&
+    unarchivePost.body.archived === false,
+  JSON.stringify(unarchivePost && unarchivePost.body),
+)
+check(
+  '移出之后菜单里变回「归档」，不再说移出',
+  Boolean(menuItem(tree, '归档')) && !menuItem(tree, '移出归档'),
+  viewerMenu(tree) ? textOf(viewerMenu(tree)) : 'no menu',
+)
 
 // ------------------------------------------- 提交按钮固定在左列底部（样式契约）
 
