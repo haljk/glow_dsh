@@ -28,8 +28,8 @@
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 45 个 Kotlin 文件、10449 行（main 27 / 8206，test 18 / 2243） |
-| 单元测试 | 116 例，17 个测试类 |
+| 代码规模 | 46 个 Kotlin 文件、10538 行（main 27 / 8223，test 19 / 2315） |
+| 单元测试 | 119 例，18 个测试类 |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），一次一个任务，带常驻通知 |
 
@@ -58,7 +58,7 @@ cd D:\JKWorkSpace\glow
 git status --short                              # 应该只看到 android/… 开头的改动
 git add android/                                # 禁止 git add -A、git commit -a
 git commit -m "android: <改完之后是什么样>"      # 范围前缀只有 android / dsh / repo 三种
-.\tools\build-android.ps1 -Test                 # 全量单测（116 例）+ 出包，产物 dist\glow-debug.apk
+.\tools\build-android.ps1 -Test                 # 全量单测（119 例）+ 出包，产物 dist\glow-debug.apk
 ```
 
 **为什么先提交再构建**：版本号是 `1.1.<HEAD 提交数>-<短哈希>`。先构建后提交，打出来的号落后一条，
@@ -106,7 +106,7 @@ git push origin main; git push origin v1.1.<N>  # 先推提交，再推 tag
 
 ## 7. 验证口径
 
-**已完成（2026-11-30，本机实测）**：`build-android.ps1 -Test` 通过，116 例单测 0 失败，
+**已完成（2026-11-30，本机实测）**：`build-android.ps1 -Test` 通过，119 例单测 0 失败，
 产物 `dist\glow-debug.apk` 15.32 MB。版本号由脚本按 HEAD 推导（例：提交 `38eacb0` → `1.1.70-38eacb0`，
 APK 内实测一致）；它随每条提交递增，以脚本打印的号为准，别按上一次的数推算。
 
@@ -121,6 +121,8 @@ APK 内实测一致）；它随每条提交递增，以脚本打印的号为准�
   杀进程 → 重开 → 自动取回整条链路（当日无设备）。
 - 滑动对比的对齐：矩形换算有单测（`ui/CompareLayoutTest.kt`），但「同一张脸有没有对齐」只能真机看图。
 - 常用提示词的弹窗手感：默认焦点落在「不删了」是 Compose 焦点请求，未在真机上确认过。
+- 任务页「查看」的跳转：解析与兜底有 Robolectric 用例（`ui/OpenResultTest.kt`），
+  但「点下去确实打开了查看器」这层界面联动没在真机上点过。
 
 **改完必须自测的最小集**：提交 → 排队 → 完成；运行中杀掉进程 → 重开能接着取回；
 断网三分钟 → 状态是「结果待取回」而不是失败；运行中按下取消 → 结果仍然保存；
@@ -161,6 +163,11 @@ APK 内实测一致）；它随每条提交递增，以脚本打印的号为准�
 （`TaskStore.MAX_RECORDS`，排队中/在跑的不删），不再随使用无限增长。
 回归用例在 `data/TaskStoreLimitsTest.kt`。
 
+**查看按钮曾静默失效（已修，用户报障）。** 任务页的「查看」只在**未归档**列表里按名字找图，
+图一旦归档就找不到，`viewing` 没被设上——点了没有任何反应，也不报错，看起来像按钮坏了。
+现在按「未归档 → 已归档 → 直接读磁盘」三级查找（`GlowViewModel.openResult`），
+真找不到时提示「这张图已经不在了」。用例在 `ui/OpenResultTest.kt`（3 例）。
+
 **中危，随版本一并处理**：`navigation3` 三个依赖 0 引用（`build.gradle.kts:126-128`）；
 `androidTest` 四个依赖但 `app/src/androidTest` 不存在；二维码导入的差异清单有两行重复
 （`SettingsScreen.kt:536-537`）；主线程读磁盘（`GlowApp.kt:1255`、`GlowViewModel.kt:513-519`）；
@@ -173,8 +180,8 @@ APK 内实测一致）；它随每条提交递增，以脚本打印的号为准�
 
 | 文档说 | 实际 |
 | --- | --- |
-| §首表「36 个 Kotlin 文件，约 8900 行」 | 45 个、10449 行 |
-| §首表「单元测试 74 例」 | 116 例（同文档 §11 写的 92 也是旧的） |
+| §首表「36 个 Kotlin 文件，约 8900 行」 | 46 个、10538 行 |
+| §首表「单元测试 74 例」 | 119 例（同文档 §11 写的 92 也是旧的） |
 | 第 21 行「四个页面与三个覆盖层」 | 页面 4 个没错；覆盖层实际 12 处，后面只列了 8 项 |
 | §7.1「客户端分三套 OkHttp」 | 四套（`ModelClient.kt:87,96,103,108`，第四套是给提示词服务的） |
 | 提示词服务（扩写 / 改写，`:9739`） | 只有 §4 一句和 §10 配置串，没有独立章节；实现见 `ModelClient.kt:108,496`、`GlowViewModel.kt:583` |

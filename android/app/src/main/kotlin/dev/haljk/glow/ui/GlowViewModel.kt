@@ -532,6 +532,25 @@ class GlowViewModel(
     }
 
     fun fileOf(item: GalleryItem): File = galleryStore.fileOf(item.name)
+
+    /**
+     * Open a result by file name, wherever it currently lives.
+     *
+     * 查看 on a finished task looked the name up in the un-archived list only, so a result
+     * the user had archived made the button do nothing at all — no viewer, no message,
+     * just nothing. Archived pictures are still pictures. The last fallback reads the file
+     * itself, because a task record can outlive the list snapshot the screen is holding.
+     */
+    fun openResult(name: String) {
+        val item = activeItems.firstOrNull { it.name == name }
+            ?: archivedItems.firstOrNull { it.name == name }
+            ?: galleryStore.find(name)
+        if (item == null) {
+            post("这张图已经不在了")
+            return
+        }
+        viewing = item
+    }
     /**
      * The original that belongs to this result.
      *

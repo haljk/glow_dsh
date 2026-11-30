@@ -130,7 +130,7 @@ fun GlowApp(vm: GlowViewModel) {
             snackbar = snackbar,
             onOpenSettings = { screen = RootScreen.SETTINGS },
             onOpenArchive = { screen = RootScreen.LIBRARY },
-            onOpenItem = { name -> vm.activeItems.firstOrNull { it.name == name }?.let { vm.viewing = it } },
+            onOpenItem = { name -> vm.openResult(name) },
             onOpenJobs = { screen = RootScreen.JOBS },
         )
 
@@ -139,9 +139,7 @@ fun GlowApp(vm: GlowViewModel) {
             JobQueueScreen(
                 vm = vm,
                 onBack = { screen = RootScreen.WORKBENCH },
-                onOpenItem = { name ->
-                    vm.activeItems.firstOrNull { it.name == name }?.let { vm.viewing = it }
-                },
+                onOpenItem = { name -> vm.openResult(name) },
             )
         }
 
