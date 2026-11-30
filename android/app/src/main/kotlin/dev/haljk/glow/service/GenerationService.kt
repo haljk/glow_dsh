@@ -95,6 +95,7 @@ class GenerationService : Service() {
         size = request.size,
         existingTaskId = existingTaskId,
         remoteId = request.resumeRemoteId,
+        isEdit = request.isEdit,
     )
         if (request.resumeRemoteId.isNotEmpty()) {
             // The queue never lost the task; this process did.
@@ -138,7 +139,12 @@ class GenerationService : Service() {
 
     private suspend fun runSyncJob(request: JobRequest, settings: Settings) {
         val client = ModelClient(settings)
+        // Sync mode never resumes — there is no task id to re-attach to — so this is
+        // always a fresh submit and its references are mandatory.
         val references = readReferences(request)
+        if (request.requiresReferences && references.isEmpty()) {
+            throw ModelException("没能读取参考图，请重新选择")
+        }
         JobRegistry.stage(JobRegistry.Stage.RUNNING, message = if (request.isEdit) "正在精修…" else "正在出图…")
         updateProgress(if (request.isEdit) "正在精修，最长约 6 分钟…" else "正在出图…")
 
@@ -169,11 +175,15 @@ class GenerationService : Service() {
         val idempotencyKey = request.idempotencyKey.ifEmpty {
             "glow-${request.seed}-${System.currentTimeMillis()}"
         }
-        // References are only needed to submit; a resumed task already has them.
-        // Both paths read the references: a resumed edit needs them to keep its original
-        // copy, and reading costs one decode. If the grants are gone the read comes back
-        // empty, which is the old behaviour rather than a crash.
+        // References are only needed to submit; a resumed task already has them. A resumed
+        // edit still reads them, to keep an original copy beside the result — but a grant
+        // that expired while the process was gone must not fail a result the server has
+        // already produced. Requiring them there cost a generation: the resume threw
+        // "没能读取参考图" before it ever asked the server, and the image expired unseen.
         val references = readReferences(request)
+        if (request.requiresReferences && references.isEmpty()) {
+            throw ModelException("没能读取参考图，请重新选择")
+        }
 
         var remoteId = request.resumeRemoteId
         // True once the server refused to cancel. It ends the waiting, not the job: the
@@ -392,13 +402,18 @@ class GenerationService : Service() {
             )
         }
 
+    /**
+     * Decode whatever references this request can still reach.
+     *
+     * Deliberately no throw when the list comes back short: whether that is fatal depends
+     * on the request, and only [JobRequest.requiresReferences] can answer that. A resume
+     * with nothing left to read still has a result waiting on the server.
+     */
     private fun readReferences(request: JobRequest): List<RefImage> {
         if (!request.isEdit) return emptyList()
-        val references = request.referenceUris.mapNotNull { raw ->
+        return request.referenceUris.mapNotNull { raw ->
             runCatching { ImageIntake.read(applicationContext, Uri.parse(raw)) }.getOrNull()
         }
-        if (references.isEmpty()) throw ModelException("没能读取参考图，请重新选择")
-        return references
     }
 
     private suspend fun saveImages(

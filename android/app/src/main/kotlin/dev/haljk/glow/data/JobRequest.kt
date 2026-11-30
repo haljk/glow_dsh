@@ -40,6 +40,15 @@ data class JobRequest(
 ) {
     val isEdit: Boolean get() = mode == MODE_EDIT
 
+    /**
+     * Whether this request cannot go out without its reference images.
+     *
+     * Only a fresh submit does. A resumed one already has a task on the server and is
+     * only collecting the result, so a picker grant that expired while the process was
+     * gone must not turn a generation that has already been paid for into a failure.
+     */
+    val requiresReferences: Boolean get() = isEdit && resumeRemoteId.isEmpty()
+
     fun toJson(): String = JSONObject().apply {
         put("mode", mode)
         put("prompt", prompt)

@@ -205,10 +205,11 @@ class GlowViewModel(
             size = pending.size,
             seed = pending.seed,
             count = pending.expected,
-            // The picker grants are gone after a restart, so a resumed edit keeps its
-            // result but not fresh reference copies. The comparison view then shows
-            // the result alone, which is honest.
-            referenceUris = emptyList(),
+            // Kept on disk for exactly this: the picker URIs usually outlive the process,
+            // so a resumed edit can still keep its original beside the result. When they
+            // really are gone the resume still collects the image — what goes missing is
+            // the copy, not the generation.
+            referenceUris = pending.referenceUris,
             summary = pending.summary,
             resumeRemoteId = pending.remoteId,
             idempotencyKey = pending.idempotencyKey,
@@ -260,8 +261,18 @@ class GlowViewModel(
             post("这条记录没有留下任务号，取不回来了")
             return false
         }
+        // The row decides which task to re-attach to. The picker URIs are a separate
+        // question: they only live in the pending file, and only while it still names
+        // this same task — a later submit overwrites it, which is why the row carries
+        // the task id rather than relying on the pending file.
+        val pending = PendingJobStore(getApplication<Application>().filesDir)
+            .load()
+            ?.takeIf { it.remoteId == record.remoteId }
         val request = JobRequest(
-            mode = JobRequest.MODE_TEXT,
+            // Continue as the same kind of task. The record now remembers whether it was
+            // an edit, so the result keeps its original and stays labelled 精修 instead of
+            // quietly turning into a text-to-image job.
+            mode = if (record.isEdit) JobRequest.MODE_EDIT else JobRequest.MODE_TEXT,
             prompt = record.prompt.ifBlank { record.note },
             note = record.note,
             presetId = record.presetId,
@@ -271,7 +282,7 @@ class GlowViewModel(
             // nothing but the file name.
             seed = 0L,
             count = record.count.coerceIn(1, 2),
-            referenceUris = emptyList(),
+            referenceUris = pending?.referenceUris ?: emptyList(),
             summary = record.summary,
             resumeRemoteId = record.remoteId,
             resumeTaskId = record.id,

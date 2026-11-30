@@ -28,8 +28,8 @@
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 40 个 Kotlin 文件、9702 行（main 26 / 7846，test 14 / 1856） |
-| 单元测试 | 92 例，13 个测试类 |
+| 代码规模 | 41 个 Kotlin 文件、9862 行（main 26 / 7893，test 15 / 1969） |
+| 单元测试 | 98 例，14 个测试类 |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），一次一个任务，带常驻通知 |
 
@@ -58,7 +58,7 @@ cd D:\JKWorkSpace\glow
 git status --short                              # 应该只看到 android/… 开头的改动
 git add android/                                # 禁止 git add -A、git commit -a
 git commit -m "android: <改完之后是什么样>"      # 范围前缀只有 android / dsh / repo 三种
-.\tools\build-android.ps1 -Test                 # 92 个单测 + 出包，产物 dist\glow-debug.apk
+.\tools\build-android.ps1 -Test                 # 全量单测（98 例）+ 出包，产物 dist\glow-debug.apk
 ```
 
 **为什么先提交再构建**：版本号是 `1.1.<HEAD 提交数>-<短哈希>`。先构建后提交，打出来的号落后一条，
@@ -104,9 +104,9 @@ git push origin main; git push origin v1.1.<N>  # 先推提交，再推 tag
 
 ## 7. 验证口径
 
-**已完成（2026-11-30，本机实测）**：`build-android.ps1 -Test` 两轮通过（增量 57 秒、从零 89 秒），
-92 例单测 0 失败，产物 `dist\glow-debug.apk` 15.31 MB，APK 内实际值 `versionCode=68`、
-`versionName=1.1.68-7846694`，与 `git rev-list --count HEAD` 一致。
+**已完成（2026-11-30，本机实测）**：`build-android.ps1 -Test` 通过，98 例单测 0 失败，
+产物 `dist\glow-debug.apk` 15.31 MB。版本号由脚本按 HEAD 推导（例：提交 `38eacb0` → `1.1.70-38eacb0`，
+APK 内实测一致）；它随每条提交递增，以脚本打印的号为准，别按上一次的数推算。
 
 **没验证过的，别当成已验证**：
 
@@ -115,7 +115,8 @@ git push origin main; git push origin v1.1.<N>  # 先推提交，再推 tag
 - 扫码配对的端到端（生成 → 另一块屏幕显示 → 扫 → 差异 → 写入）。
 - 双指缩放（只能真机手动确认，adb 注不进双指）。
 - `dataSync` 前台服务在 API 34+ 的每日时长上限，对超长排队的实际影响。
-- 「断点恢复」只验过文生图——精修与合成的恢复路径有已知缺陷，见第 8 节 H1。
+- 断点恢复的**运行时**行为：单测覆盖了「该不该要求参考图」和记录读写，但没在真机上跑过
+  杀进程 → 重开 → 自动取回整条链路（当日无设备）。
 
 **改完必须自测的最小集**：提交 → 排队 → 完成；运行中杀掉进程 → 重开能接着取回；
 断网三分钟 → 状态是「结果待取回」而不是失败；运行中按下取消 → 结果仍然保存；
@@ -125,14 +126,13 @@ git push origin main; git push origin v1.1.<N>  # 先推提交，再推 tag
 
 证据均为 2026-11-30 静态核对过的代码位置；修完请同时更新本节。
 
-**H1 断点恢复的精修任务必定立即失败，服务端已出的图作废。**
-恢复时 `GlowViewModel.kt:211`、`:274` 都传 `referenceUris = emptyList()`；而
-`GenerationService.kt:176` 无条件先读参考图，`:400` 一旦为空就抛「没能读取参考图，请重新选择」。
-精修/合成任务在切走或被杀后点「继续取回」，当场失败。原设计只是「恢复的编辑任务只保留结果、
-不补参考图副本」（`history/android-verification.md:96`），现在是连结果都拿不到，
-`DESIGN.md` §7.3 承诺的「继续取回」等于落空。
-修法：恢复时用回 `pending-job.json` 里已存好的 `referenceUris`（`JobRegistry.kt:328` 定义、`:349` 已写盘，
-但没有任何代码读回来用），为空再回落到 `tasks/<id>/ref-N.png` 的字节，仍为空才降级成「只存结果、不带原图」。
+**H1（已修）断点恢复的精修任务曾必定立即失败，服务端已出的图作废。**
+原因是恢复时把参考图清单传成空，服务又无条件先读、读到空就抛「没能读取参考图，请重新选择」——
+精修/合成在切走或被杀后点「继续取回」当场失败，图在服务端、钱已经花了。
+现在：恢复请求带回 `pending-job.json` 里已存好的清单；真的读不到时只丢原图副本、不判失败
+（`JobRequest.requiresReferences` 只对新提交生效）；`TaskRecord.isEdit` 让行内「继续取回」按原类型继续，
+不再被当成文生图（老记录读作 false）。拦回归的用例是
+`app/src/test/kotlin/dev/haljk/glow/data/ResumeReferenceTest.kt`（6 例）。
 
 **H2 参考图会被静默丢张，指令与实际不符。**
 `GenerationService.kt:397-399` 逐张 `getOrNull()`，只有全部失败才报错（`:400`）。两张里坏一张，
@@ -164,8 +164,8 @@ git push origin main; git push origin v1.1.<N>  # 先推提交，再推 tag
 
 | 文档说 | 实际 |
 | --- | --- |
-| §首表「36 个 Kotlin 文件，约 8900 行」 | 40 个、9702 行 |
-| §首表「单元测试 74 例」 | 92 例（同文档 §11 写的 92 才是对的） |
+| §首表「36 个 Kotlin 文件，约 8900 行」 | 41 个、9862 行 |
+| §首表「单元测试 74 例」 | 98 例（同文档 §11 写的 92 也是旧的） |
 | 第 21 行「四个页面与三个覆盖层」 | 页面 4 个没错；覆盖层实际 12 处，后面只列了 8 项 |
 | §7.1「客户端分三套 OkHttp」 | 四套（`ModelClient.kt:87,96,103,108`，第四套是给提示词服务的） |
 | 提示词服务（扩写 / 改写，`:9739`） | 只有 §4 一句和 §10 配置串，没有独立章节；实现见 `ModelClient.kt:108,496`、`GlowViewModel.kt:583` |
@@ -176,7 +176,7 @@ git push origin main; git push origin v1.1.<N>  # 先推提交，再推 tag
 
 ## 10. 不要做的事
 
-- 不要碰 `dsh/` 下未提交的改动（截至 2026-11-30 有一批 1.2.2 的进行中工作，不属于本项目）。
+- 不要碰 `dsh/` 下未提交的改动（截至 2026-11-30 有一批并行会话在做的工作，不属于本项目）。
 - 不要在 `android/` 里 `git init`、不要在子目录建仓库。
 - 不要用 `git add -A`：会把 `dsh/` 的未提交改动卷进 `android:` 提交，而钩子照样放行。
 - 不要为了「整理历史」做 rebase / squash / amend。

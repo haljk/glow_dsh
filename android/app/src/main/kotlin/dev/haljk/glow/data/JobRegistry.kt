@@ -125,6 +125,7 @@ object JobRegistry {
         size: String = "",
         existingTaskId: String = "",
         remoteId: String = "",
+        isEdit: Boolean = false,
     ) {
         cancelRequested = false
         val recordId = existingTaskId.ifEmpty { id }
@@ -143,6 +144,7 @@ object JobRegistry {
                         prompt = prompt,
                         size = size,
                         count = expected,
+                        isEdit = isEdit,
                     ),
                 )
             } else {

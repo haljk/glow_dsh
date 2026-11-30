@@ -42,6 +42,14 @@ data class TaskRecord(
     val resultNames: List<String> = emptyList(),
     /** File names inside this task's directory; see [TaskStore.taskDir]. */
     val referenceFiles: List<String> = emptyList(),
+    /**
+     * True when this task edited reference images instead of generating from words.
+     *
+     * 继续取回 needs it to continue as the same kind of task: it decides whether the
+     * originals are copied beside the result and how the result is labelled. Records
+     * written before this flag existed read as false, which is how they were treated.
+     */
+    val isEdit: Boolean = false,
 ) {
     fun encode(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -60,6 +68,7 @@ data class TaskRecord(
         put("message", message)
         put("resultNames", JSONArray(resultNames))
         put("referenceFiles", JSONArray(referenceFiles))
+        put("isEdit", isEdit)
     }
 
     companion object {
@@ -95,6 +104,7 @@ data class TaskRecord(
             message = json.optString("message", ""),
             resultNames = json.optJSONArray("resultNames")?.toStringList() ?: emptyList(),
             referenceFiles = json.optJSONArray("referenceFiles")?.toStringList() ?: emptyList(),
+            isEdit = json.optBoolean("isEdit", false),
         )
 
         private fun JSONArray.toStringList(): List<String> =
