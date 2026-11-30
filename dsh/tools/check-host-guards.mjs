@@ -398,6 +398,116 @@ check(
   `downloads ${downloadsBeforeLegacy} → ${downloads}`,
 )
 
+// ============================================ 5) 常用提示词要有名字
+
+// The file an older build wrote: no `title` anywhere. Reading it must not
+// invent one, and a save must not drop the entry either.
+fs.writeFileSync(
+  FAVORITES,
+  JSON.stringify(
+    { version: 1, items: [{ id: 'old-1', text: '旧的一条', mode: 'text2image', createdAt: 1 }] },
+    null,
+    2,
+  ),
+  'utf8',
+)
+
+const favoritesRaw = () => fs.readFileSync(FAVORITES, 'utf8')
+function favoriteItems() {
+  try {
+    const parsed = JSON.parse(favoritesRaw())
+    return Array.isArray(parsed?.items) ? parsed.items : []
+  } catch {
+    return []
+  }
+}
+const byText = (list, text) => list.find((item) => item.text === text) || null
+
+const rawBeforeGet = favoritesRaw()
+response = await call('/favorites')
+const oldRead = Array.isArray(response.json?.items) ? response.json.items : []
+check('旧条目照常读出', oldRead.length === 1 && oldRead[0].id === 'old-1', JSON.stringify(oldRead))
+check(
+  '旧条目原样带 text 和 mode',
+  oldRead[0]?.text === '旧的一条' && oldRead[0]?.mode === 'text2image',
+  JSON.stringify(oldRead[0]),
+)
+check('旧条目没有被编出一个标题', Boolean(oldRead[0]) && !('title' in oldRead[0]), JSON.stringify(oldRead[0]))
+check('读收藏不改写文件', favoritesRaw() === rawBeforeGet, 'favorites.json 被读操作改写了')
+
+const rawBeforeSave = favoritesRaw()
+response = await call('/favorites', { text: '夜里的一条', mode: 'text2image' })
+check('没有标题存不进去', response.status === 400, `${response.status} ${response.text}`)
+check('没有标题时提示起名字', String(response.json?.error || '').includes('先给这条起个名字'), response.text)
+check('被拒绝的保存没有改写文件', favoritesRaw() === rawBeforeSave, 'favorites.json 被改写了')
+check('被拒绝的保存没有多出条目', favoriteItems().length === 1, String(favoriteItems().length))
+
+response = await call('/favorites', { title: '   ', text: '夜里的一条', mode: 'text2image' })
+check('只有空白的标题存不进去', response.status === 400, `${response.status} ${response.text}`)
+check('空白标题同样提示起名字', String(response.json?.error || '').includes('先给这条起个名字'), response.text)
+check('空白标题没有写进文件', favoriteItems().length === 1, String(favoriteItems().length))
+
+response = await call('/favorites', { title: '夜'.repeat(41), text: '夜里的一条', mode: 'text2image' })
+check('超过 40 个字的标题存不进去', response.status === 400, `${response.status} ${response.text}`)
+check('超长标题说明最多 40 个字', String(response.json?.error || '').includes('标题最多 40 个字'), response.text)
+
+const TITLE = '黄昏的窗台'
+const PROMPT = '黄昏的窗台，暖光，胶片颗粒'
+response = await call('/favorites', { title: TITLE, text: PROMPT, mode: 'text2image' })
+check('带标题的提示词能存下', response.status === 200, `${response.status} ${response.text}`)
+const savedEntry = byText(Array.isArray(response.json?.items) ? response.json.items : [], PROMPT)
+check('返回的条目有 id', Boolean(savedEntry?.id), JSON.stringify(savedEntry))
+check('返回的条目有标题', savedEntry?.title === TITLE, JSON.stringify(savedEntry))
+check('返回的条目有 mode', savedEntry?.mode === 'text2image', JSON.stringify(savedEntry))
+const onDisk = byText(favoriteItems(), PROMPT)
+check(
+  '文件里的条目正好是 id/title/text/mode/createdAt',
+  Boolean(onDisk) && Object.keys(onDisk).sort().join(',') === 'createdAt,id,mode,text,title',
+  JSON.stringify(onDisk),
+)
+const oldOnDisk = byText(favoriteItems(), '旧的一条')
+check('旧条目在文件里仍然没有标题', Boolean(oldOnDisk) && !('title' in oldOnDisk), JSON.stringify(oldOnDisk))
+
+response = await call('/favorites')
+const reread = Array.isArray(response.json?.items) ? response.json.items : []
+check('再读一次能读到这条', byText(reread, PROMPT)?.title === TITLE, JSON.stringify(byText(reread, PROMPT)))
+check('旧条目还和新条目一起读出', Boolean(byText(reread, '旧的一条')), JSON.stringify(reread))
+
+const countBeforeDuplicate = favoriteItems().length
+response = await call('/favorites', { title: '另一个名字', text: PROMPT, mode: 'text2image' })
+check('同一句再存一次返回 duplicate', response.json?.duplicate === true, response.text)
+check(
+  '重复的提示词没有新增条目',
+  favoriteItems().length === countBeforeDuplicate,
+  `${countBeforeDuplicate} → ${favoriteItems().length}`,
+)
+check('重复时原来的标题没被改掉', byText(favoriteItems(), PROMPT)?.title === TITLE, JSON.stringify(favoriteItems()))
+
+response = await call('/favorites', { title: '  夜景  ', text: '夜景，霓虹，雨后街道', mode: 'image2image' })
+check('标题两边的空白被去掉', byText(favoriteItems(), '夜景，霓虹，雨后街道')?.title === '夜景', response.text)
+check(
+  'image2image 照旧存下',
+  byText(favoriteItems(), '夜景，霓虹，雨后街道')?.mode === 'image2image',
+  JSON.stringify(favoriteItems()),
+)
+
+const fortyTitle = '夜'.repeat(40)
+response = await call('/favorites', { title: fortyTitle, text: '正好四十个字的标题', mode: 'text2image' })
+check(
+  '正好 40 个字的标题能存下',
+  response.status === 200 && byText(favoriteItems(), '正好四十个字的标题')?.title === fortyTitle,
+  `${response.status} ${response.text}`,
+)
+
+response = await call('/favorites', { title: '第五条', text: '第五条常用', mode: 'text2image' })
+check('第五条也能存下', response.status === 200 && favoriteItems().length === 5, `${response.status} ${favoriteItems().length}`)
+
+const rawWhenFull = favoritesRaw()
+response = await call('/favorites', { title: '第六条', text: '第六条常用', mode: 'text2image' })
+check('存满 5 条后再存被拒绝', response.status === 409, `${response.status} ${response.text}`)
+check('存满时说明先删一条', String(response.json?.error || '').includes('先删掉一条'), response.text)
+check('被拒绝的第六条没有写进文件', favoritesRaw() === rawWhenFull, 'favorites.json 被改写了')
+
 // -------------------------------------------------------------------- 收尾
 
 server.close()

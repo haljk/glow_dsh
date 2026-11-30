@@ -10,6 +10,10 @@
  *      to be caught into nothing, so a broken service looked exactly like "you
  *      have no pictures yet" — the worst possible reading for someone who
  *      thinks their work is gone.
+ *   3. The left column's five defaults — 最近记录 folded, 进行中 capped at three
+ *      rows, the verbatim switch on, 常用提示词 listed by name, and a two-step
+ *      delete — are driven the same way, because each one is a claim about what
+ *      a first-time user sees before clicking anything.
  *
  * Both are driven through the real client half: the factory from `client.js` is
  * loaded against a small React runtime, a DOM stub and a fake plugin context,
@@ -269,10 +273,13 @@ const replies = {
 }
 
 const requests = []
+const posts = []
 
-globalThis.fetch = async (url) => {
+globalThis.fetch = async (url, init) => {
   const target = String(url)
   requests.push(target)
+  // Writes are recorded whole: what the panel sends is part of the promise.
+  if (init && init.body) posts.push({ url: target, body: JSON.parse(String(init.body)) })
   let reply = { status: 200, body: {} }
   if (target.startsWith('/api/glow/history')) {
     reply = /archived=1/.test(target) ? replies.archived : replies.history
@@ -410,6 +417,64 @@ function sizeLineOf(tree) {
   return node ? textOf(node) : ''
 }
 
+/** Every rendered node carrying exactly this class name. */
+function rowsOf(tree, className) {
+  return findAll(tree, (node) => node.props.className === className)
+}
+
+/** The section heading that contains `label`. */
+function sectionOf(tree, label) {
+  return findAll(tree, (node) => node.props.className === 'mw-sec' && textOf(node).includes(label))[0]
+}
+
+function buttonByText(tree, label) {
+  return findAll(tree, (node) => node.type === 'button' && textOf(node) === label)[0]
+}
+
+function fieldByLabel(tree, label) {
+  return findAll(
+    tree,
+    (node) => (node.type === 'input' || node.type === 'textarea') && node.props['aria-label'] === label,
+  )[0]
+}
+
+function dialogOf(tree, labelledBy) {
+  return findAll(
+    tree,
+    (node) => node.type === 'dialog' && node.props['aria-labelledby'] === labelledBy,
+  )[0]
+}
+
+/** The scenario card whose text contains `title`. */
+function pressScenario(tree, title) {
+  const button = findAll(
+    tree,
+    (node) => node.type === 'button' &&
+      String(node.props.className || '').includes('mw-scenario') &&
+      textOf(node).includes(title),
+  )[0]
+  if (!button) return false
+  button.props.onClick()
+  return true
+}
+
+/** The 直接发我写的完整指令 switch, reached through its visible label. */
+function verbatimSwitchOf(tree) {
+  const box = findAll(
+    tree,
+    (node) => node.props.className === 'mw-switch' && textOf(node).includes('直接发我写的完整指令'),
+  )[0]
+  return box ? findAll(box, (node) => node.type === 'input')[0] : undefined
+}
+
+/** Flip that switch the way a click would; false when it is missing. */
+function toggleVerbatim(tree) {
+  const input = verbatimSwitchOf(tree)
+  if (!input || typeof input.props.onChange !== 'function') return false
+  input.props.onChange({ target: { checked: !input.props.checked } })
+  return true
+}
+
 const TABLE_RESULT = {
   name: 'tall.png',
   mode: 'text2image',
@@ -517,13 +582,270 @@ check(
 )
 check('读不到常用提示词时给了一个「重试」', findAll(tree, (node) => node.type === 'button' && textOf(node) === '重试').length === 1)
 
-replies.favorites = { status: 200, body: { items: [{ id: 'f1', text: '背景换成海边日落' }] } }
+// 读回来的是名字：列表以标题示人，原话只在点进去时回到输入框。
+replies.favorites = { status: 200, body: { items: [{ id: 'f1', title: '换成海边日落', text: '背景换成海边日落' }] } }
 check('常用提示词错误上有「重试」可点', press(tree, '重试'))
 await settle()
 tree = paint()
-check('重试后常用提示词读回来了', textOf(tree).includes('背景换成海边日落'), textOf(tree).slice(0, 160))
+check('重试后常用提示词读回来了（显示的是名字）', textOf(tree).includes('换成海边日落'), textOf(tree).slice(0, 160))
+check('常用列表只露名字，不露原话', !textOf(tree).includes('背景换成海边日落'), textOf(tree).slice(0, 160))
 check('重试后错误文案消失', !textOf(tree).includes('读不到常用提示词'))
 check('常用提示词的计数也跟着更新', textOf(tree).includes('（1/5）'))
+
+// ------------------------------- 左栏默认值：折叠、限量、默认勾选、名字、二次确认
+
+/** Running jobs the way the backend reports them. */
+function runningJobs(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: 'run-' + (index + 1),
+    status: 'running',
+    percent: (index + 1) * 10,
+    note: '第 ' + (index + 1) + ' 个任务的要求',
+    request: { prompt: '第 ' + (index + 1) + ' 个' },
+  }))
+}
+
+function finishedJobs(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: 'done-' + (index + 1),
+    status: 'done',
+    note: '做完的第 ' + (index + 1) + ' 条',
+    finishedAt: 1700000000000 + (index + 1) * 1000,
+    items: [],
+  }))
+}
+
+// ---- ① 最近记录默认折叠
+JOBS.body = { active: [], recent: finishedJobs(2) }
+replies.favorites = { status: 200, body: { items: [] } }
+tree = await mount()
+const recentRows = () => rowsOf(tree, 'mw-jobsrow').length
+check('最近记录默认只露标题，记录行不铺开', recentRows() === 0, String(recentRows()))
+check(
+  '收起时标题右侧仍写着有几条',
+  textOf(sectionOf(tree, '最近记录')).includes('共 2 条'),
+  textOf(sectionOf(tree, '最近记录')),
+)
+check('最近记录的标题是可以点的按钮', press(tree, '最近记录'))
+tree = paint()
+check('点开之后记录行才出现', rowsOf(tree, 'mw-jobsrow').length === 2, String(rowsOf(tree, 'mw-jobsrow').length))
+check('点开之后看得到每条记录的内容', textOf(tree).includes('做完的第 1 条'), textOf(tree).slice(0, 160))
+check('再点一下就收回去', press(tree, '收起最近记录'))
+tree = paint()
+check('收起后记录行又不见了', rowsOf(tree, 'mw-jobsrow').length === 0, String(rowsOf(tree, 'mw-jobsrow').length))
+
+JOBS.body = { active: runningJobs(1), recent: [] }
+tree = await mount()
+check('还没做完的任务照旧直接说一句，不套折叠', textOf(tree).includes('还没有做完的任务。'), textOf(tree).slice(0, 160))
+check(
+  '一条记录都没有时，标题不装成可展开的按钮',
+  !findAll(tree, (node) => node.type === 'button' && textOf(node) === '最近记录').length,
+  textOf(sectionOf(tree, '最近记录')),
+)
+
+// ---- ② 进行中默认最多 3 条
+JOBS.body = { active: runningJobs(5), recent: [] }
+tree = await mount()
+check('进行中默认只渲染 3 行', rowsOf(tree, 'mw-job').length === 3, String(rowsOf(tree, 'mw-job').length))
+check(
+  '进行中标题右侧的「5 个」照旧写着',
+  textOf(sectionOf(tree, '进行中')).includes('5 个'),
+  textOf(sectionOf(tree, '进行中')),
+)
+check('多出来的给了一个「展开另外 2 个」', press(tree, '展开另外 2 个'))
+tree = paint()
+check('展开后 5 行都在', rowsOf(tree, 'mw-job').length === 5, String(rowsOf(tree, 'mw-job').length))
+check('展开后看得到第 5 个任务', textOf(tree).includes('第 5 个任务的要求'))
+check('展开后按钮变成「收起」', press(tree, '收起'))
+tree = paint()
+check('收起后回到 3 行', rowsOf(tree, 'mw-job').length === 3, String(rowsOf(tree, 'mw-job').length))
+
+JOBS.body = { active: runningJobs(3), recent: [] }
+tree = await mount()
+check(
+  '刚好 3 个时不给展开按钮',
+  rowsOf(tree, 'mw-job').length === 3 && !buttonByText(tree, '收起'),
+  textOf(tree).slice(0, 160),
+)
+
+// ---- ③ 直接发完整指令默认勾选（这个开关只在改图 / 合并里有）
+JOBS.body = { active: [], recent: [] }
+tree = await mount()
+check('切到改图', pressScenario(tree, '拿一张照片精修'))
+tree = paint()
+const verbatimSwitch = verbatimSwitchOf(tree)
+check(
+  '直发开关默认就是勾上的',
+  Boolean(verbatimSwitch) && verbatimSwitch.props.checked === true,
+  String(verbatimSwitch && verbatimSwitch.props.checked),
+)
+check('勾着的时候说明了发出去的就是这一整段', textOf(tree).includes('发出去的就是这一整段'))
+const presetHeading = '① 选一个最接近的处理方式（可跳过）'
+check('直发默认勾选时，改图场景看不到预设区', !textOf(tree).includes(presetHeading), textOf(tree).slice(0, 200))
+check('关掉直发（对照）', toggleVerbatim(tree))
+tree = paint()
+check(
+  '关掉直发后预设区才出现，说明上面那条不是白捡的',
+  textOf(tree).includes(presetHeading),
+  textOf(tree).slice(0, 200),
+)
+
+// ---- ④ 常用提示词按名字列出、按名字保存
+replies.favorites = {
+  status: 200,
+  body: {
+    items: [
+      { id: 'f1', title: '海边日落', text: '背景换成海边日落' },
+      { id: 'f2', text: '早先存的一句旧话' },
+    ],
+  },
+}
+tree = await mount()
+check('常用列表显示的是名字', textOf(tree).includes('海边日落'), textOf(tree).slice(0, 240))
+check('常用列表不再显示提示词原话', !textOf(tree).includes('背景换成海边日落'))
+check('没有名字的旧条目显示「未命名」', textOf(tree).includes('未命名'))
+check('旧条目也不显示它的原话', !textOf(tree).includes('早先存的一句旧话'))
+check('5 条上限的计数照旧', textOf(tree).includes('（2/5）'))
+
+const titleField = fieldByLabel(tree, '给这条常用提示词起个名字')
+check('保存区有一个起名字的输入框', Boolean(titleField))
+check(
+  '名字输入框有长度上限，超长在输入阶段就被挡住',
+  Boolean(titleField) && titleField.props.maxLength === 40,
+  String(titleField && titleField.props.maxLength),
+)
+// The attribute alone is not the promise: a pasted 50-character name must
+// still come out at 40, or the ceiling only exists in theory.
+if (titleField) titleField.props.onChange({ target: { value: '名'.repeat(50) } })
+tree = paint()
+const longTitleField = fieldByLabel(tree, '给这条常用提示词起个名字')
+check(
+  '粘进 50 个字也只留下 40 个',
+  Boolean(longTitleField) && String(longTitleField.props.value).length === 40,
+  String(longTitleField && String(longTitleField.props.value).length),
+)
+// Back to an empty name for the next step.
+if (longTitleField) longTitleField.props.onChange({ target: { value: '' } })
+tree = paint()
+
+const promptField = fieldByLabel(tree, '你想画什么')
+check('先写一句要存的提示词', Boolean(promptField), textOf(tree).slice(0, 240))
+if (promptField) promptField.props.onChange({ target: { value: '一只猫在窗台' } })
+tree = paint()
+const blankTitleSave = buttonByText(tree, '把上面这句存为常用')
+check(
+  '写了提示词但没起名字时，保存按钮不可用',
+  Boolean(blankTitleSave) && blankTitleSave.props.disabled === true,
+  String(blankTitleSave && blankTitleSave.props.disabled),
+)
+const savesBefore = posts.filter((entry) => entry.url === '/api/glow/favorites').length
+if (blankTitleSave) blankTitleSave.props.onClick()
+await settle()
+tree = paint()
+check('没起名字就点保存，会说明先起名字', textOf(tree).includes('先给这条起个名字'), textOf(tree).slice(0, 240))
+check(
+  '没起名字时没有发出保存请求',
+  posts.filter((entry) => entry.url === '/api/glow/favorites').length === savesBefore,
+)
+
+const namedField = fieldByLabel(tree, '给这条常用提示词起个名字')
+if (namedField) namedField.props.onChange({ target: { value: '窗台猫' } })
+tree = paint()
+const namedSave = buttonByText(tree, '把上面这句存为常用')
+check('起了名字之后保存按钮才可用', Boolean(namedSave) && namedSave.props.disabled === false)
+replies.favorites = {
+  status: 200,
+  body: {
+    items: [
+      { id: 'f1', title: '海边日落', text: '背景换成海边日落' },
+      { id: 'f2', text: '早先存的一句旧话' },
+      { id: 'f3', title: '窗台猫', text: '一只猫在窗台' },
+    ],
+  },
+}
+if (namedSave) namedSave.props.onClick()
+await settle()
+tree = paint()
+const savePost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
+check('保存时把名字发给了后端', Boolean(savePost) && savePost.body.title === '窗台猫', JSON.stringify(savePost && savePost.body))
+check(
+  '保存时原话和模式也在',
+  Boolean(savePost) && savePost.body.text === '一只猫在窗台' && savePost.body.mode === 'text2image',
+  JSON.stringify(savePost && savePost.body),
+)
+const clearedField = fieldByLabel(tree, '给这条常用提示词起个名字')
+check('存成功后名字输入框清空', Boolean(clearedField) && clearedField.props.value === '', String(clearedField && clearedField.props.value))
+check('存成功后列表里出现新名字', textOf(tree).includes('窗台猫'))
+check('存成功后计数跟着涨', textOf(tree).includes('（3/5）'))
+check('存成功后「先起名字」的提示收起', !textOf(tree).includes('先给这条起个名字'))
+
+// ---- ⑤ 常用提示词的删除要二次确认
+replies.favorites = {
+  status: 200,
+  body: {
+    items: [
+      { id: 'f1', title: '海边日落', text: '背景换成海边日落' },
+      { id: 'f2', title: '窗台猫', text: '一只猫在窗台' },
+    ],
+  },
+}
+tree = await mount()
+const removeCalls = () => requests.filter((url) => url.includes('/favorites/remove')).length
+const beforeRemove = removeCalls()
+const rowOf = (label) =>
+  findAll(tree, (node) => node.props.className === 'mw-favrow' && textOf(node).includes(label))[0]
+const crossOf = (row) => (row ? findAll(row, (node) => node.type === 'button' && textOf(node) === '×')[0] : null)
+check('常用列表有两条', rowsOf(tree, 'mw-favrow').length === 2, String(rowsOf(tree, 'mw-favrow').length))
+const firstCross = crossOf(rowOf('海边日落'))
+check('每条常用右侧有删除按钮', Boolean(firstCross))
+if (firstCross) firstCross.props.onClick()
+await settle()
+tree = paint()
+check('点 × 没有直接删掉（没有发删除请求）', removeCalls() === beforeRemove, String(removeCalls() - beforeRemove))
+check('点 × 先弹确认对话框，写明删的是哪一条', textOf(tree).includes('删掉「海边日落」以后'), textOf(tree).slice(0, 240))
+const favoriteDialog = dialogOf(tree, 'glow-fav-delete-title')
+const favoriteDialogButtons = favoriteDialog ? findAll(favoriteDialog, (node) => node.type === 'button') : []
+// The accessible name has to point at the heading, not at nothing.
+const favoriteDialogTitle = favoriteDialog
+  ? findAll(favoriteDialog, (node) => node.type === 'h1')[0]
+  : undefined
+check(
+  '对话框的标题接在自己的名字上',
+  textOf(favoriteDialogTitle).includes('要删掉这条常用提示词吗'),
+  textOf(favoriteDialogTitle),
+)
+check(
+  '两个按钮是「不删了」和「删掉」，安全的那个在前',
+  favoriteDialogButtons.length === 2 &&
+    textOf(favoriteDialogButtons[0]) === '不删了' &&
+    textOf(favoriteDialogButtons[1]) === '删掉',
+  favoriteDialogButtons.map(textOf).join('/'),
+)
+if (favoriteDialogButtons[0]) favoriteDialogButtons[0].props.onClick()
+await settle()
+tree = paint()
+check('点「不删了」仍然没有删', removeCalls() === beforeRemove, String(removeCalls() - beforeRemove))
+check('点「不删了」对话框关掉', !textOf(tree).includes('删掉「海边日落」以后'))
+check('点「不删了」列表还是两条', rowsOf(tree, 'mw-favrow').length === 2, String(rowsOf(tree, 'mw-favrow').length))
+
+const secondCross = crossOf(rowOf('海边日落'))
+if (secondCross) secondCross.props.onClick()
+tree = paint()
+replies.favorites = { status: 200, body: { items: [{ id: 'f2', title: '窗台猫', text: '一只猫在窗台' }] } }
+const reopenedDialog = dialogOf(tree, 'glow-fav-delete-title')
+const confirmButton = reopenedDialog
+  ? findAll(reopenedDialog, (node) => node.type === 'button' && textOf(node) === '删掉')[0]
+  : null
+check('确认对话框可以再打开一次', Boolean(confirmButton))
+if (confirmButton) confirmButton.props.onClick()
+await settle()
+tree = paint()
+check('点「删掉」才真的发删除请求', removeCalls() === beforeRemove + 1, String(removeCalls() - beforeRemove))
+const removePost = posts.filter((entry) => entry.url === '/api/glow/favorites/remove').pop()
+check('删除请求带的是那一条的 id', Boolean(removePost) && removePost.body.id === 'f1', JSON.stringify(removePost && removePost.body))
+check('删掉之后列表少一条', rowsOf(tree, 'mw-favrow').length === 1, String(rowsOf(tree, 'mw-favrow').length))
+check('删掉的那条不在列表里了', !textOf(tree).includes('海边日落'))
+check('留下的那条还在', textOf(tree).includes('窗台猫'))
 
 // ---------------------------------------------------------------------- 收尾
 

@@ -935,6 +935,10 @@ window.__ModuleLoader__.load({
         const [seedMode, setSeedMode] = React.useState('random')
         const [seedValue, setSeedValue] = React.useState('')
         const [advanced, setAdvanced] = React.useState(false)
+        // The running list is capped and the recent list starts folded: a wall
+        // of rows would push the prompt fields off the panel on the first visit.
+        const [activeOpen, setActiveOpen] = React.useState(false)
+        const [recentOpen, setRecentOpen] = React.useState(false)
 
         const [activeJobs, setActiveJobs] = React.useState([])
         const [recentJobs, setRecentJobs] = React.useState([])
@@ -953,11 +957,12 @@ window.__ModuleLoader__.load({
         const [submitting, setSubmitting] = React.useState(false)
         const [cancelBusy, setCancelBusy] = React.useState('')
         const [confirmDelete, setConfirmDelete] = React.useState(null)
+        const [confirmFavorite, setConfirmFavorite] = React.useState(null)
         const [pasteHint, setPasteHint] = React.useState('')
         // Ship the user's own wording as the whole instruction: no preset line,
-        // no role sentence, no frozen list. Off by default, because the composed
-        // instruction is what keeps a non-technical user out of trouble.
-        const [verbatim, setVerbatim] = React.useState(false)
+        // no role sentence, no frozen list. On by default, because that is what
+        // "I wrote this, send it" means. Not persisted: a reload is the same.
+        const [verbatim, setVerbatim] = React.useState(true)
         const lastSubmit = React.useRef(null)
 
         const [assistBusy, setAssistBusy] = React.useState(false)
@@ -980,6 +985,7 @@ window.__ModuleLoader__.load({
         const dragRef = React.useRef(null)
         const closeViewerRef = React.useRef(null)
         const deleteCancelRef = React.useRef(null)
+        const favoriteCancelRef = React.useRef(null)
         const rootRef = React.useRef(null)
         const armedRef = React.useRef(false)
         // Once the user picks a ratio by hand, switching scenario stops
@@ -1061,6 +1067,9 @@ window.__ModuleLoader__.load({
         const [favorites, setFavorites] = React.useState([])
         const [favoritesBusy, setFavoritesBusy] = React.useState(false)
         const [favoritesError, setFavoritesError] = React.useState('')
+        // A saved prompt is filed under a name: the list shows the name, so a
+        // bare sentence would be the only thing on screen for every row.
+        const [favoriteTitle, setFavoriteTitle] = React.useState('')
 
         // ---- model services (stored outside the repository)
         const [settingsOpen, setSettingsOpen] = React.useState(false)
@@ -1113,9 +1122,16 @@ window.__ModuleLoader__.load({
         }, [])
 
         async function saveFavorite(target) {
+          const title = favoriteTitle.trim()
           const text = (target === 'text' ? textPrompt : editNote).trim()
           if (!text) {
             setFavoritesError('先把提示词写出来再存')
+            return
+          }
+          if (!title) {
+            // The backend refuses a nameless entry too; saying it here saves a
+            // round trip and gives the same words.
+            setFavoritesError('先给这条起个名字')
             return
           }
           setFavoritesBusy(true)
@@ -1123,9 +1139,10 @@ window.__ModuleLoader__.load({
           try {
             const data = await call('/favorites', {
               method: 'POST',
-              body: { text, mode: target === 'text' ? 'text2image' : 'image2image' },
+              body: { title, text, mode: target === 'text' ? 'text2image' : 'image2image' },
             })
             setFavorites(Array.isArray(data.items) ? data.items : [])
+            setFavoriteTitle('')
             notify(data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
           } catch (err) {
             setFavoritesError(err.message)
@@ -2416,13 +2433,27 @@ window.__ModuleLoader__.load({
               '常用提示词',
               h('span', { style: { fontWeight: 400 } }, '（' + favorites.length + '/5）'),
             ),
+            // The name comes first: the list shows this, not the sentence.
+            // 40 is the backend's ceiling; stopping it here keeps a long name
+            // from turning into a 400 after the click.
+            h('input', {
+              className: 'mw-in',
+              value: favoriteTitle,
+              maxLength: 40,
+              disabled: favoritesBusy || submitting,
+              placeholder: '给这条起个名字，比如：换背景',
+              'aria-label': '给这条常用提示词起个名字',
+              onChange: (e) => setFavoriteTitle(String(e.target.value).slice(0, 40)),
+            }),
+            h('div', { style: { height: 6 } }),
             h(
               'button',
               {
                 type: 'button',
                 className: 'mw-btn',
                 style: { width: '100%', marginBottom: favorites.length ? 8 : 0 },
-                disabled: favoritesBusy || submitting || !current.trim() || favorites.length >= 5,
+                disabled: favoritesBusy || submitting || !current.trim() ||
+                  !favoriteTitle.trim() || favorites.length >= 5,
                 title: current.trim() ? '把上面这句存起来，下次点一下就能填回来' : '先写一句再存',
                 onClick: () => saveFavorite(target),
               },
@@ -2467,7 +2498,7 @@ window.__ModuleLoader__.load({
                             notify('已填入常用提示词')
                           },
                         },
-                        item.text,
+                        item.title || '未命名',
                       ),
                       h(
                         'button',
@@ -2476,7 +2507,8 @@ window.__ModuleLoader__.load({
                           className: 'mw-btn tiny',
                           disabled: favoritesBusy,
                           title: '删掉这条',
-                          onClick: () => removeFavorite(item.id),
+                          'aria-label': '删掉「' + (item.title || '未命名') + '」',
+                          onClick: () => setConfirmFavorite(item),
                         },
                         '×',
                       ),
@@ -2868,11 +2900,15 @@ window.__ModuleLoader__.load({
           : null
 
         // ---- 任务区：进行中（进度 / 排队 / 取消）+ 最近记录（跨重启仍在）
+        // Three rows is about what fits above the fold; the rest is one click away.
+        const ACTIVE_PREVIEW = 3
+        const activeShown = activeOpen ? activeJobs : activeJobs.slice(0, ACTIVE_PREVIEW)
+        const activeFolded = activeJobs.length - ACTIVE_PREVIEW
         const activeBox = activeJobs.length
           ? h(
               'div',
               { key: 'active' },
-              activeJobs.map((job) => {
+              activeShown.map((job) => {
                 const queued = job.status === 'queued'
                 const percent = Math.max(0, Math.min(100, Number(job.percent) || 0))
                 const eta = Number(job.etaSeconds) || 0
@@ -2921,6 +2957,16 @@ window.__ModuleLoader__.load({
                   ),
                 )
               }),
+              activeJobs.length > ACTIVE_PREVIEW
+                ? h(
+                    'button',
+                    {
+                      type: 'button', className: 'mw-btn tiny', style: { marginTop: 6 },
+                      onClick: () => setActiveOpen(!activeOpen),
+                    },
+                    activeOpen ? '收起' : '展开另外 ' + activeFolded + ' 个',
+                  )
+                : null,
             )
           : null
 
@@ -3010,12 +3056,32 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'mw-sec' },
-                '最近记录',
-                h('span', { className: 'mw-hint', style: { fontWeight: 400 } }, '重启也还在'),
+                // With nothing recorded there is nothing to fold, so the title
+                // stays text: a button that expands onto nothing reads as broken.
+                recentJobs.length > 0
+                  ? h(
+                      'button',
+                      {
+                        type: 'button', className: 'mw-disclosure',
+                        onClick: () => setRecentOpen(!recentOpen),
+                        'aria-expanded': recentOpen,
+                      },
+                      recentOpen ? '收起最近记录' : '最近记录',
+                    )
+                  : '最近记录',
+                // The count stays visible while folded: it is the only sign
+                // that there is something under the title.
+                h(
+                  'span',
+                  { className: 'mw-hint', style: { fontWeight: 400 } },
+                  '共 ' + recentJobs.length + ' 条 · 重启也还在',
+                ),
               ),
               recentJobs.length === 0
                 ? h('div', { className: 'mw-hint' }, '还没有做完的任务。')
-                : recentBox,
+                : recentOpen
+                  ? recentBox
+                  : null,
               h(
                 'div',
                 { className: 'mw-hint', style: { marginBottom: 4 } },
@@ -3848,6 +3914,59 @@ window.__ModuleLoader__.load({
           ),
         )
 
+        // ---- 删除常用提示词：说清删的是哪一条，默认焦点在「不删了」。
+        // A saved prompt is one click away from being gone, so it asks first.
+        const favoriteDeleteDialog = h(
+          Modal,
+          {
+            open: Boolean(confirmFavorite),
+            className: 'mw-dlg',
+            labelledBy: 'glow-fav-delete-title',
+            initialFocus: favoriteCancelRef,
+            onClose: () => setConfirmFavorite(null),
+          },
+          h(
+            'div',
+            { className: 'mw-dlghead' },
+            h('h1', { className: 'mw-dlgtitle', id: 'glow-fav-delete-title' }, '要删掉这条常用提示词吗'),
+          ),
+          h(
+            'div',
+            { className: 'mw-dlgbody' },
+            h(
+              'p',
+              { style: { margin: '0 0 10px' } },
+              confirmFavorite
+                ? '删掉「' + (confirmFavorite.title || '未命名') + '」以后就找不回来了，要用得重新存一遍。'
+                : '',
+            ),
+          ),
+          h(
+            'div',
+            { className: 'mw-dlgfoot' },
+            h(
+              'button',
+              {
+                type: 'button', className: 'mw-btn', ref: favoriteCancelRef,
+                onClick: () => setConfirmFavorite(null),
+              },
+              '不删了',
+            ),
+            h(
+              'button',
+              {
+                type: 'button', className: 'mw-btn danger',
+                onClick: () => {
+                  const target = confirmFavorite
+                  setConfirmFavorite(null)
+                  if (target) removeFavorite(target.id)
+                },
+              },
+              '删掉',
+            ),
+          ),
+        )
+
         return h(
           'div',
           // `data-glow-root` + tabIndex -1 give the window-wide notice somewhere
@@ -3877,6 +3996,7 @@ window.__ModuleLoader__.load({
           ),
           sizeSheet,
           deleteDialog,
+          favoriteDeleteDialog,
           settingsDialog(),
           viewerNode,
         )

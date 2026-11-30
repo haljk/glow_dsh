@@ -252,6 +252,8 @@ function safeTaskId(value) {
 /** Reusable prompts the user keeps around; a small cap keeps the list scannable. */
 const FAVORITES_FILE = 'favorites.json'
 const MAX_FAVORITES = 5
+/** A saved prompt is picked by its name, so the name has to fit one line. */
+const MAX_FAVORITE_TITLE = 40
 
 /**
  * How one reference image is meant to be used. `label` is what the user reads;
@@ -1022,6 +1024,9 @@ export function apply(ctx, config) {
         .slice(0, MAX_FAVORITES)
         .map((item) => ({
           id: String(item.id || ''),
+          // Entries saved before titles existed keep no title at all, so the page
+          // can show its own placeholder instead of a name nobody typed.
+          ...(typeof item.title === 'string' && item.title.trim() ? { title: item.title } : {}),
           text: String(item.text),
           mode: item.mode === 'image2image' ? 'image2image' : 'text2image',
           createdAt: Number(item.createdAt) || 0,
@@ -3009,8 +3014,13 @@ export function apply(ctx, config) {
       }
       if (sub === 'favorites') {
         const body = await readJsonBody(req)
+        const title = String(body?.title || '').trim()
         const text = String(body?.text || '').trim()
         if (!text) throw new HttpError(400, '提示词是空的')
+        if (!title) throw new HttpError(400, '先给这条起个名字')
+        if ([...title].length > MAX_FAVORITE_TITLE) {
+          throw new HttpError(400, `标题最多 ${MAX_FAVORITE_TITLE} 个字`)
+        }
         const mode = body?.mode === 'image2image' ? 'image2image' : 'text2image'
         const items = await loadFavorites()
         if (items.some((item) => item.text === text)) {
@@ -3023,6 +3033,7 @@ export function apply(ctx, config) {
         const next = [
           {
             id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            title,
             text,
             mode,
             createdAt: Date.now(),
