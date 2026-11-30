@@ -37,6 +37,12 @@ data class JobRequest(
      * means "make one up when submitting".
      */
     val idempotencyKey: String = "",
+    /** text / retouch / combine; see [ResultScenario]. Recorded so 重做 returns to this mode. */
+    val scenario: String = ResultScenario.TEXT,
+    /** Role id per reference photo, in the order they are sent. */
+    val refRoles: List<String> = emptyList(),
+    /** True when the instruction is the user's own text with no template around it. */
+    val verbatim: Boolean = false,
 ) {
     val isEdit: Boolean get() = mode == MODE_EDIT
 
@@ -62,6 +68,9 @@ data class JobRequest(
         put("resumeRemoteId", resumeRemoteId)
         put("resumeTaskId", resumeTaskId)
         put("idempotencyKey", idempotencyKey)
+        put("scenario", scenario)
+        put("refRoles", JSONArray(refRoles))
+        put("verbatim", verbatim)
     }.toString()
 
     companion object {
@@ -84,6 +93,11 @@ data class JobRequest(
                 resumeRemoteId = json.optString("resumeRemoteId", ""),
                 resumeTaskId = json.optString("resumeTaskId", ""),
                 idempotencyKey = json.optString("idempotencyKey", ""),
+                scenario = json.optString("scenario", ResultScenario.TEXT),
+                refRoles = json.optJSONArray("refRoles")?.let { array ->
+                    buildList { for (i in 0 until array.length()) add(array.optString(i)) }
+                } ?: emptyList(),
+                verbatim = json.optBoolean("verbatim", false),
             )
         }.getOrNull()
     }

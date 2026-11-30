@@ -120,7 +120,14 @@ fun GlowApp(vm: GlowViewModel) {
         // Without this, system Back finishes the Activity instead of closing the
         // viewer — the user lands on the launcher and loses their place.
         BackHandler { vm.viewing = null }
-        ViewerScreen(vm = vm, item = viewing, onClose = { vm.viewing = null })
+        ViewerScreen(
+            vm = vm,
+            item = viewing,
+            onClose = { vm.viewing = null },
+            // The workbench is where the filled-in conditions have to be seen, so leaving
+            // the viewer after 重做 / 继续改 has to land there regardless of where we came from.
+            onBackToWorkbench = { screen = RootScreen.WORKBENCH },
+        )
         return
     }
 

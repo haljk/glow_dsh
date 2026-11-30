@@ -464,6 +464,12 @@ class GenerationService : Service() {
             // there is nothing to compare.
             isEditResult = request.isEdit,
                 queueJobId = queueJobId,
+                // The conditions of this round are written onto the result itself: 重做 reads
+                // them back, and without them a redo would re-wrap the wording in a template
+                // it was written without, or send a 合成 result back into 精修.
+                scenario = request.scenario,
+                refRoles = request.refRoles,
+                verbatim = request.verbatim,
             )
             savedNames += saved.name
             produced++

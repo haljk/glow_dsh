@@ -11,6 +11,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -119,7 +121,16 @@ private val COMPARE_MODES = listOf(CompareMode.SWITCH, CompareMode.SIDE, Compare
  * title and the only exit control literally invisible in light mode.
  */
 @Composable
-fun ViewerScreen(vm: GlowViewModel, item: GalleryItem, onClose: () -> Unit) {
+fun ViewerScreen(
+    vm: GlowViewModel,
+    item: GalleryItem,
+    onClose: () -> Unit,
+    /**
+     * Called after the workbench has been filled in from this result. The caller has to
+     * take the user back there: this screen knows nothing about which page is underneath.
+     */
+    onBackToWorkbench: () -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // The viewer is a dark surface in both themes, so the system bar icons must be light
@@ -353,6 +364,10 @@ fun ViewerScreen(vm: GlowViewModel, item: GalleryItem, onClose: () -> Unit) {
         Row(
             Modifier
                 .fillMaxWidth()
+                // Five actions no longer divide evenly on a phone: forcing them to would
+                // clip the longer labels, so they keep their natural width and the strip
+                // scrolls instead.
+                .horizontalScroll(rememberScrollState())
                 .heightIn(min = 56.dp)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -368,6 +383,19 @@ fun ViewerScreen(vm: GlowViewModel, item: GalleryItem, onClose: () -> Unit) {
                 } else {
                     scope.launch { export(context, resultFile, vm::post) }
                 }
+            }
+            // Two ways of getting this picture back into the next round. Both live here
+            // rather than on the grid tile: the tile is one tap away from opening the
+            // picture, and a mis-tap there would silently rewrite the workbench.
+            ViewAction("按这张重做", onChrome) {
+                vm.redoWith(item)
+                onClose()
+                onBackToWorkbench()
+            }
+            ViewAction("继续改这张", onChrome) {
+                vm.continueEditing(item)
+                onClose()
+                onBackToWorkbench()
             }
             ViewAction(if (item.archived) "移出归档" else "归档", onChrome) {
                 vm.archive(item, archived = !item.archived)
@@ -477,7 +505,7 @@ private fun ModeSegments(
 
 @Composable
 private fun RowScope.ViewAction(label: String, color: Color, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+    TextButton(onClick = onClick, modifier = Modifier.heightIn(min = 48.dp)) {
         Text(label, color = color, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }

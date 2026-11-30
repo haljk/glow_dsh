@@ -12,6 +12,18 @@ import java.util.Locale
  * the same layout the desktop version uses, so a gallery can be copied between
  * the two without a migration step.
  */
+/**
+ * Which of the three scenarios produced a result.
+ *
+ * Kept on disk because 「按这张的参数重做」 has to put the user back in the same mode; guessing
+ * it from the stored prompt would send a 合成 result back into 精修.
+ */
+object ResultScenario {
+    const val TEXT = "text"
+    const val RETOUCH = "retouch"
+    const val COMBINE = "combine"
+}
+
 data class GalleryItem(
     val name: String,
     val prompt: String,
@@ -34,6 +46,17 @@ data class GalleryItem(
      * edit whose copy was deleted; both look like a missing feature.
      */
     val isEdit: Boolean = false,
+    /** text / retouch / combine; see [ResultScenario]. */
+    val scenario: String = ResultScenario.TEXT,
+    /**
+     * How each reference copy was meant to be used, aligned with [refFiles].
+     *
+     * Redoing an edit means putting the same photos back *with the same jobs*; without this
+     * the second photo silently becomes a second 主体 instead of context.
+     */
+    val refRoles: List<String> = emptyList(),
+    /** True when the instruction was sent verbatim, so a redo must not wrap it again. */
+    val verbatim: Boolean = false,
 ) {
     val file: File? = null
 
@@ -74,6 +97,9 @@ class GalleryStore(private val directory: File) {
         keepReferenceCopies: Boolean,
         queueJobId: String = "",
         isEditResult: Boolean = referenceBytes.isNotEmpty(),
+        scenario: String = ResultScenario.TEXT,
+        refRoles: List<String> = emptyList(),
+        verbatim: Boolean = false,
     ): GalleryItem {
         directory.mkdirs()
         val imageName = "$baseName.png"
@@ -103,6 +129,9 @@ class GalleryStore(private val directory: File) {
             isEdit = isEditResult,
             revisedPrompt = revisedPrompt,
             queueJobId = queueJobId,
+            scenario = scenario,
+            refRoles = refRoles,
+            verbatim = verbatim,
         )
         writeSidecar(item)
         return item
@@ -122,6 +151,9 @@ class GalleryStore(private val directory: File) {
             put("revisedPrompt", item.revisedPrompt)
             put("refFiles", JSONArray(item.refFiles))
         put("isEdit", item.isEdit)
+        put("scenario", item.scenario)
+        put("refRoles", JSONArray(item.refRoles))
+        put("verbatim", item.verbatim)
             put("queueJobId", item.queueJobId)
         }
         File(directory, sidecarName(item.name)).writeText(json.toString(2))
@@ -208,6 +240,15 @@ class GalleryStore(private val directory: File) {
             archived = json?.optBoolean("archived", false) ?: false,
             refFiles = refs,
             isEdit = inferredEdit,
+            // Old sidecars have none of these: a result without the field came from 文生图
+            // and had no named photos, which is exactly what the defaults say.
+            scenario = json?.optString("scenario", "")?.ifEmpty {
+                if (inferredEdit) ResultScenario.RETOUCH else ResultScenario.TEXT
+            } ?: if (inferredEdit) ResultScenario.RETOUCH else ResultScenario.TEXT,
+            refRoles = json?.optJSONArray("refRoles")?.let { array ->
+                buildList { for (i in 0 until array.length()) add(array.optString(i)) }
+            } ?: emptyList(),
+            verbatim = json?.optBoolean("verbatim", false) ?: false,
             revisedPrompt = json?.optString("revisedPrompt", "") ?: "",
             queueJobId = json?.optString("queueJobId", "") ?: "",
         )

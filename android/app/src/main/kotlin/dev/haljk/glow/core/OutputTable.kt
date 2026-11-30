@@ -50,4 +50,14 @@ object OutputTable {
 
     fun of(ratio: AspectRatio, quality: Density): OutputSize =
         table[ratio to quality] ?: OutputSize(1024, 1024, "1:1")
+
+    /**
+     * The row that produces exactly this size, or null when it did not come from the table.
+     *
+     * 按这张重做 has to put the same named choice back on screen, not just the same pixels:
+     * a picture that came out of 跟随原图 has no row, and claiming one would quietly change
+     * the next result's shape.
+     */
+    fun match(width: Int, height: Int): Pair<AspectRatio, Density>? =
+        table.entries.firstOrNull { it.value.width == width && it.value.height == height }?.key
 }

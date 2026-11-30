@@ -19,6 +19,7 @@ import dev.haljk.glow.core.Presets
 import dev.haljk.glow.core.ReferenceSpec
 import dev.haljk.glow.core.Role
 import dev.haljk.glow.core.SizeFit
+import dev.haljk.glow.data.ResultScenario
 import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.FavoriteSave
 import dev.haljk.glow.data.FavoriteStore
@@ -504,6 +505,9 @@ class GlowViewModel(
             // A retried submit must not produce a second image, so the key travels
             // with the request and the service reuses it on every attempt.
             idempotencyKey = "glow-$seed-${System.currentTimeMillis()}",
+            scenario = scenarioName(),
+            refRoles = if (isEdit) refs.map { it.role.id } else emptyList(),
+            verbatim = isEdit && settings.rawInstruction,
         )
         submitting = true
         try {
@@ -532,6 +536,109 @@ class GlowViewModel(
     }
 
     fun fileOf(item: GalleryItem): File = galleryStore.fileOf(item.name)
+
+    private fun scenarioName(): String = when (scenario) {
+        Scenario.TEXT -> ResultScenario.TEXT
+        Scenario.RETOUCH -> ResultScenario.RETOUCH
+        Scenario.COMBINE -> ResultScenario.COMBINE
+    }
+
+    /**
+     * 按这张的参数重做：put that round's conditions back on the workbench.
+     *
+     * Reproducing a picture needs all of it at once — the wording, the size, the seed and
+     * the photos with the jobs they were given. A seed on its own reproduces nothing, which
+     * is exactly why the result record carries the mode, the roles and the verbatim flag.
+     */
+    fun redoWith(item: GalleryItem) {
+        val target = when (item.scenario) {
+            ResultScenario.RETOUCH -> Scenario.RETOUCH
+            ResultScenario.COMBINE -> Scenario.COMBINE
+            else -> Scenario.TEXT
+        }
+        scenario = target
+        seedText = if (item.seed != 0L) item.seed.toString() else ""
+        if (item.presetId.isNotBlank() && target != Scenario.COMBINE) presetId = item.presetId
+        // The switch has to come back as it was: a result written without the template must
+        // not be re-wrapped, and one that used it must not silently drop it.
+        if (settings.rawInstruction != item.verbatim) {
+            settings = settingsStore.save(settings.copy(rawInstruction = item.verbatim))
+        }
+        val matched = OutputTable.match(item.width, item.height)
+        if (target == Scenario.TEXT) {
+            ratio = matched?.first ?: AspectRatio.SQUARE
+            quality = matched?.second ?: Density.NORMAL
+            autoSize = false
+            prompt = item.prompt
+            post("已把当时的描述、尺寸和编号填回来")
+            return
+        }
+        // An edit result keeps its photo's own shape; the table row only says how sharp.
+        autoSize = true
+        quality = matched?.second ?: quality
+        // The user's own words, not the composed instruction: that one already carries the
+        // preset sentence and would be wrapped a second time on the next submit.
+        prompt = item.note.ifBlank { item.prompt }
+        restoreReferences(item)
+    }
+
+    /** 继续改这张：use a finished picture as the next round's material. */
+    fun continueEditing(item: GalleryItem) {
+        val file = galleryStore.fileOf(item.name).takeIf { it.isFile }
+        if (file == null) {
+            post("这张图打不开了")
+            return
+        }
+        if (scenario == Scenario.TEXT) scenario = Scenario.RETOUCH
+        val limit = maxRefs
+        if (refs.size >= limit) {
+            post("已经放满 $limit 张，先去掉一张再加")
+            return
+        }
+        val added = RefSlot(
+            uri = android.net.Uri.fromFile(file).toString(),
+            role = if (refs.isEmpty()) Role.SUBJECT else Role.SCENE,
+        )
+        refs = refs + added
+        loadDimensions(listOf(added))
+        autoSize = true
+        post("已作为素材加入，可以继续在这张图上改")
+    }
+
+    private fun restoreReferences(item: GalleryItem) {
+        val limit = maxRefs
+        val wanted = originalFilesOf(item).take(limit)
+        val restored = wanted.mapIndexedNotNull { index, pair ->
+            pair.first.takeIf { it.isFile }?.let { file ->
+                RefSlot(
+                    uri = android.net.Uri.fromFile(file).toString(),
+                    role = pair.second?.let { Role.fromId(it) }
+                        ?: if (index == 0) Role.SUBJECT else Role.SCENE,
+                )
+            }
+        }
+        if (restored.isEmpty()) {
+            post("已把当时的要求、尺寸和编号填回来；照片需要你重新选一次")
+            return
+        }
+        refs = restored
+        loadDimensions(restored)
+        val missing = wanted.size - restored.size
+        post(
+            if (missing > 0) "已取回 ${restored.size} 张参考图，还差 $missing 张需要你重新选"
+            else "已把当时的要求、参考图、尺寸和编号填回来",
+        )
+    }
+
+    /** The original photos behind a result: its own copies first, then the task directory. */
+    private fun originalFilesOf(item: GalleryItem): List<Pair<File, String?>> {
+        val gallery = item.refFiles.mapIndexedNotNull { index, name ->
+            galleryStore.fileOf(name).takeIf { it.isFile }?.let { it to item.refRoles.getOrNull(index) }
+        }
+        if (gallery.isNotEmpty()) return gallery
+        val record = taskStore.findByResult(item.name) ?: return emptyList()
+        return taskStore.referenceFiles(record.id).map { it to null }
+    }
 
     /**
      * Open a result by file name, wherever it currently lives.
