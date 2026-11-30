@@ -93,6 +93,10 @@ import dev.haljk.glow.core.Density
 import dev.haljk.glow.core.Preset
 import dev.haljk.glow.core.Preserve
 import dev.haljk.glow.core.Role
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import dev.haljk.glow.data.Favorite
+import dev.haljk.glow.data.FavoriteStore
 import dev.haljk.glow.data.JobRegistry
 import dev.haljk.glow.ui.theme.ContentMaxWidth
 import dev.haljk.glow.ui.theme.glow
@@ -176,6 +180,8 @@ private fun WorkbenchScreen(
     var showInstructionSheet by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var showOutputSheet by remember { mutableStateOf(false) }
+    var showFavoriteName by remember { mutableStateOf(false) }
+    var favoriteToDelete by remember { mutableStateOf<Favorite?>(null) }
 
     val pickImages = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(5),
@@ -523,8 +529,10 @@ private fun WorkbenchScreen(
                             Spacer(Modifier.height(8.dp))
                             FavoritesRow(
                                 favorites = vm.favorites,
-                                onUse = { vm.prompt = it },
-                                onRemove = { vm.removeFavorite(it) },
+                                onUse = { vm.useFavorite(it) },
+                                // Delete asks first: the × is a small target next to a chip
+                                // the user may well have meant to tap.
+                                onRemove = { favoriteToDelete = it },
                             )
                         }
                         Row(
@@ -541,7 +549,7 @@ private fun WorkbenchScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { vm.saveFavorite() }
+                                    .clickable { if (vm.requestSaveFavorite()) showFavoriteName = true }
                                     .padding(horizontal = 12.dp, vertical = 12.dp),
                             )
                             Text(
@@ -650,6 +658,46 @@ private fun WorkbenchScreen(
             current = vm.presetId,
             onPick = { vm.presetId = it; showPresetSheet = false },
             onDismiss = { showPresetSheet = false },
+        )
+    }
+
+    if (showFavoriteName) {
+        FavoriteNameDialog(
+            onDismiss = { showFavoriteName = false },
+            onConfirm = { name ->
+                vm.saveFavorite(name)
+                showFavoriteName = false
+            },
+        )
+    }
+
+    val doomed = favoriteToDelete
+    if (doomed != null) {
+        val cancelFocus = remember { FocusRequester() }
+        // Focus lands on the harmless answer: this dialog opens from a stray tap on a
+        // small ✕, so Enter must not delete anything.
+        LaunchedEffect(Unit) { cancelFocus.requestFocus() }
+        AlertDialog(
+            onDismissRequest = { favoriteToDelete = null },
+            title = { Text("删除这个常用？") },
+            text = {
+                Text(
+                    "「${doomed.displayTitle}」会被删掉，不能恢复。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.removeFavorite(doomed)
+                    favoriteToDelete = null
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { favoriteToDelete = null },
+                    modifier = Modifier.focusRequester(cancelFocus),
+                ) { Text("不删了") }
+            },
         )
     }
 
@@ -1473,3 +1521,55 @@ private fun JobRetrieveBar(
         }
     }
 }
+
+/**
+ * Name a prompt before keeping it.
+ *
+ * The list shows names only, so an unnamed entry would be an unusable blank chip — 保存
+ * stays disabled until there is a name that fits. The same dialog gives an old unnamed
+ * entry its name: same text, same entry, nothing renumbered.
+ */
+@Composable
+private fun FavoriteNameDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    val trimmed = name.trim()
+    val tooLong = FavoriteStore.countChars(trimmed) > FavoriteStore.MAX_TITLE
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("给它起个名字") },
+        text = {
+            Column {
+                Text(
+                    "常用提示词只显示名字，内容不再铺在列表里。最多 ${FavoriteStore.MAX_TITLE} 字。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("名字") },
+                    isError = tooLong,
+                    supportingText = {
+                        Text(
+                            if (tooLong) "最多 ${FavoriteStore.MAX_TITLE} 字"
+                            else "${FavoriteStore.countChars(trimmed)}/${FavoriteStore.MAX_TITLE}",
+                        )
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmed) },
+                enabled = trimmed.isNotEmpty() && !tooLong,
+            ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+

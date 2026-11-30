@@ -148,45 +148,101 @@ class SettingsStore(private val directory: File) {
     }
 }
 
+/**
+ * A prompt kept for reuse, under the name it is listed by.
+ *
+ * The name is the only thing the list shows. Five saved prompts used to be five strips of
+ * prose sliding sideways, and picking one meant reading all of them; a name is what you
+ * actually choose from. Entries saved before names existed keep a blank title and are
+ * shown as 未命名 — read back exactly as they are, never rewritten and never dropped.
+ */
+data class Favorite(val title: String, val text: String) {
+    val displayTitle: String get() = title.ifBlank { UNNAMED }
+
+    companion object {
+        const val UNNAMED = "未命名"
+    }
+}
+
+/** What a save did, so the screen can say it in words instead of guessing. */
+enum class FavoriteSave { ADDED, RENAMED, ALREADY, FULL, NO_TITLE, TITLE_TOO_LONG, EMPTY_TEXT }
+
+data class FavoriteResult(val outcome: FavoriteSave, val items: List<Favorite>)
+
 /** At most [MAX] saved prompts, matching the desktop version. */
 class FavoriteStore(private val directory: File) {
     private val file = File(directory, "favorites.json")
 
-    fun load(): List<String> = runCatching {
+    fun load(): List<Favorite> = runCatching {
         if (!file.isFile) return emptyList()
         val array = JSONArray(file.readText())
-        buildList {
-            for (index in 0 until array.length()) {
-                val text = array.optString(index, "").trim()
-                if (text.isNotEmpty() && text !in this) add(text)
-            }
-        }.take(MAX)
+        val items = mutableListOf<Favorite>()
+        for (index in 0 until array.length()) {
+            // Two shapes on disk: {"title","text"} from now on, and a bare string from
+            // before names existed. Both have to keep working.
+            val entry = array.optJSONObject(index)
+            val text = (
+                if (entry != null) entry.optString("text", "") else array.optString(index, "")
+                ).trim()
+            if (text.isEmpty() || items.any { it.text == text }) continue
+            val title = entry?.optString("title", "").orEmpty().trim()
+            items.add(Favorite(title = title, text = text))
+        }
+        items.take(MAX)
     }.getOrElse { emptyList() }
 
-    /** @return the new list, or null when the cap would be exceeded. */
-    fun add(text: String): List<String>? {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return load()
-        val current = load().toMutableList()
-        if (current.any { it == trimmed }) return current
-        if (current.size >= MAX) return null
-        current.add(trimmed)
-        write(current)
-        return current
+    /**
+     * Save [text] under [title].
+     *
+     * The awkward case is the old entry with no name: the same text arriving with a name
+     * fills that name in place. It must not add a second entry, must not renumber anything,
+     * and must not rename an entry that already has a name — that last one would be a
+     * silent edit of something the user chose.
+     */
+    fun save(text: String, title: String): FavoriteResult {
+        val body = text.trim()
+        val name = title.trim()
+        val current = load()
+        if (body.isEmpty()) return FavoriteResult(FavoriteSave.EMPTY_TEXT, current)
+        if (name.isEmpty()) return FavoriteResult(FavoriteSave.NO_TITLE, current)
+        if (countChars(name) > MAX_TITLE) return FavoriteResult(FavoriteSave.TITLE_TOO_LONG, current)
+
+        val existing = current.firstOrNull { it.text == body }
+        if (existing != null) {
+            if (existing.title.isNotBlank()) return FavoriteResult(FavoriteSave.ALREADY, current)
+            val renamed = current.map { if (it.text == body) it.copy(title = name) else it }
+            write(renamed)
+            return FavoriteResult(FavoriteSave.RENAMED, renamed)
+        }
+        if (current.size >= MAX) return FavoriteResult(FavoriteSave.FULL, current)
+        val next = current + Favorite(title = name, text = body)
+        write(next)
+        return FavoriteResult(FavoriteSave.ADDED, next)
     }
 
-    fun remove(text: String): List<String> {
-        val next = load().filterNot { it == text }
+    fun remove(text: String): List<Favorite> {
+        val next = load().filterNot { it.text == text }
         write(next)
         return next
     }
 
-    private fun write(items: List<String>) {
+    private fun write(items: List<Favorite>) {
         directory.mkdirs()
-        file.writeText(JSONArray(items).toString(2))
+        file.writeText(
+            JSONArray().apply {
+                items.forEach { item ->
+                    put(JSONObject().put("title", item.title).put("text", item.text))
+                }
+            }.toString(2),
+        )
     }
 
     companion object {
         const val MAX = 5
+
+        /** 名字最多 40 字，按字符数算，不按 UTF-16 单元数。 */
+        const val MAX_TITLE = 40
+
+        internal fun countChars(value: String): Int = value.codePointCount(0, value.length)
     }
 }

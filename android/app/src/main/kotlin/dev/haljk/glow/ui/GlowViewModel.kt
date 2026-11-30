@@ -19,6 +19,8 @@ import dev.haljk.glow.core.Presets
 import dev.haljk.glow.core.ReferenceSpec
 import dev.haljk.glow.core.Role
 import dev.haljk.glow.core.SizeFit
+import dev.haljk.glow.data.Favorite
+import dev.haljk.glow.data.FavoriteSave
 import dev.haljk.glow.data.FavoriteStore
 import dev.haljk.glow.data.GalleryItem
 import dev.haljk.glow.data.GalleryStore
@@ -560,27 +562,44 @@ class GlowViewModel(
 
     // ------------------------------------------------------------- favorites
 
-    fun saveFavorite() {
-        val text = prompt.trim()
-        if (text.isEmpty()) {
+    /**
+     * Whether the workbench should open the "name this prompt" dialog.
+     *
+     * A prompt that is still empty cannot be saved at all, so the screen asks that first
+     * rather than opening a dialog over nothing.
+     */
+    fun requestSaveFavorite(): Boolean {
+        if (prompt.trim().isEmpty()) {
             post("先写一句，再存成常用")
-            return
+            return false
         }
-        val next = favoriteStore.add(text)
-        if (next == null) {
-            post("常用提示词最多 ${FavoriteStore.MAX} 条，先删一条")
-            return
-        }
-        favorites = next
-        post("已存为常用")
+        return true
     }
 
-    fun removeFavorite(text: String) {
-        favorites = favoriteStore.remove(text)
+    fun saveFavorite(title: String) {
+        val result = favoriteStore.save(prompt, title)
+        favorites = result.items
+        // Each outcome gets its own sentence: "已存为常用" over a prompt that was merely
+        // renamed is how a user ends up believing they saved a second copy.
+        post(
+            when (result.outcome) {
+                FavoriteSave.ADDED -> "已存为常用"
+                FavoriteSave.RENAMED -> "已给这条补上名字"
+                FavoriteSave.ALREADY -> "这条已经在常用里了"
+                FavoriteSave.FULL -> "常用提示词最多 ${FavoriteStore.MAX} 条，先删一条"
+                FavoriteSave.NO_TITLE -> "给它起个名字再存，最多 ${FavoriteStore.MAX_TITLE} 字"
+                FavoriteSave.TITLE_TOO_LONG -> "名字最多 ${FavoriteStore.MAX_TITLE} 字"
+                FavoriteSave.EMPTY_TEXT -> "先写一句，再存成常用"
+            },
+        )
     }
 
-    fun useFavorite(text: String) {
-        prompt = text
+    fun removeFavorite(favorite: Favorite) {
+        favorites = favoriteStore.remove(favorite.text)
+    }
+
+    fun useFavorite(favorite: Favorite) {
+        prompt = favorite.text
     }
 
     // --------------------------------------------------------------- prompt AI

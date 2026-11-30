@@ -72,4 +72,22 @@ class TaskStoreLimitsTest {
         )
         assertFalse("its originals go with it", oldDir.exists())
     }
+
+    @Test
+    fun `clearing task records never reaches into the gallery`() {
+        // 归档的图通常还没导出到系统相册，应用里那份就是唯一的一份。任务记录的清理只准
+        // 动 tasks 目录，碰一次 gallery 就等于把作品删了。
+        val root = temp.newFolder("root")
+        val tasks = File(root, "tasks").apply { mkdirs() }
+        val gallery = File(root, "gallery").apply { mkdirs() }
+        val result = File(gallery, "20261130-1.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val sidecar = File(gallery, "20261130-1.json").apply { writeText("{}") }
+        val store = TaskStore(tasks)
+        store.upsert(record("t-1", at = 1L))
+
+        store.clear()
+
+        assertTrue("清空记录 must not reach the gallery", result.isFile)
+        assertTrue("nor its sidecar", sidecar.isFile)
+    }
 }

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.haljk.glow.core.Density
+import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.GalleryItem
 import dev.haljk.glow.data.JobRegistry
 import dev.haljk.glow.ui.theme.glow
@@ -541,10 +542,14 @@ fun ChoiceChip(
 }
 
 @Composable
-fun FavoritesRow(favorites: List<String>, onUse: (String) -> Unit, onRemove: (String) -> Unit) {
+fun FavoritesRow(
+    favorites: List<Favorite>,
+    onUse: (Favorite) -> Unit,
+    onRemove: (Favorite) -> Unit,
+) {
     if (favorites.isEmpty()) return
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(favorites) { text ->
+        items(favorites, key = { it.text }) { favorite ->
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -554,15 +559,17 @@ fun FavoritesRow(favorites: List<String>, onUse: (String) -> Unit, onRemove: (St
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text,
+                        // The name only: the saved prose is what the chip used to show, and
+                        // five strips of prose cannot be told apart at a glance.
+                        favorite.displayTitle,
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .width(180.dp)
-                            .clickable { onUse(text) },
+                            .clickable { onUse(favorite) },
                     )
-                    TextButton(onClick = { onRemove(text) }, modifier = Modifier.heightIn(min = 44.dp)) {
+                    TextButton(onClick = { onRemove(favorite) }, modifier = Modifier.heightIn(min = 44.dp)) {
                         Text("×", fontSize = 17.sp)
                     }
                 }
