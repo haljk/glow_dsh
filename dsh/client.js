@@ -1143,7 +1143,7 @@ window.__ModuleLoader__.load({
             })
             setFavorites(Array.isArray(data.items) ? data.items : [])
             setFavoriteTitle('')
-            notify(data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
+            notify(data.renamed ? '已给这条补上名字' : data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
           } catch (err) {
             setFavoritesError(err.message)
           } finally {

@@ -3023,7 +3023,18 @@ export function apply(ctx, config) {
         }
         const mode = body?.mode === 'image2image' ? 'image2image' : 'text2image'
         const items = await loadFavorites()
-        if (items.some((item) => item.text === text)) {
+        const same = items.find((item) => item.text === text)
+        if (same) {
+          // Saving the same wording again is normally a no-op — except when the
+          // stored entry has no name at all (saved before names existed). The
+          // user is holding that very text and has just typed a name for it, so
+          // naming it is what they asked for; an entry that already has a name
+          // is left exactly as it was.
+          if (!same.title) {
+            const named = items.map((item) => (item.text === text ? { ...item, title } : item))
+            sendJson(res, 200, { items: await writeFavorites(named), limit: MAX_FAVORITES, renamed: true })
+            return
+          }
           sendJson(res, 200, { items, limit: MAX_FAVORITES, duplicate: true })
           return
         }

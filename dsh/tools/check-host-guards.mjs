@@ -483,6 +483,14 @@ check(
 )
 check('重复时原来的标题没被改掉', byText(favoriteItems(), PROMPT)?.title === TITLE, JSON.stringify(favoriteItems()))
 
+// A saved prompt from before names existed has no title; typing that same
+// wording again with a name is how the user gives it one.
+response = await call('/favorites', { title: '补个名字', text: '旧的一条', mode: 'text2image' })
+check('给没有标题的旧条目补名字', response.json?.renamed === true, response.text)
+check('补名字后文件里有了标题', byText(favoriteItems(), '旧的一条')?.title === '补个名字', JSON.stringify(favoriteItems()))
+check('补名字没有新增条目', favoriteItems().length === countBeforeDuplicate, `${countBeforeDuplicate} → ${favoriteItems().length}`)
+check('补名字后条目 id 没变', byText(favoriteItems(), '旧的一条')?.id === oldOnDisk?.id, JSON.stringify(byText(favoriteItems(), '旧的一条')))
+
 response = await call('/favorites', { title: '  夜景  ', text: '夜景，霓虹，雨后街道', mode: 'image2image' })
 check('标题两边的空白被去掉', byText(favoriteItems(), '夜景，霓虹，雨后街道')?.title === '夜景', response.text)
 check(
