@@ -2089,8 +2089,8 @@ window.__ModuleLoader__.load({
           const dropped = all.length - wanted.length
           const roles = Array.isArray(item.refRoles) ? item.refRoles : []
           const kept = item.note
-            ? '已把当时的要求、尺寸和编号填回来了'
-            : '已把尺寸和编号填回来了；当时的要求是预设生成的'
+            ? '已把当时的要求、尺寸填回来了；编号不沿用'
+            : '已把尺寸填回来了；当时的要求是预设生成的；编号不沿用'
           if (wanted.length === 0) {
             notify(kept + '；照片需要你重新选一次')
             return
@@ -2115,8 +2115,8 @@ window.__ModuleLoader__.load({
           const notes = []
           if (restored.length === 0) notes.push(kept, '照片需要你重新选一次')
           else if (missing > 0) notes.push('已取回 ' + restored.length + ' 张参考图，还差 ' + missing + ' 张需要你重新选')
-          else if (item.note) notes.push('已把当时的参考图、要求、尺寸和编号填回来了')
-          else notes.push('已把参考图、尺寸和编号填回来了；当时的要求是预设生成的')
+          else if (item.note) notes.push('已把当时的参考图、要求、尺寸填回来了；编号不沿用，这次会重新画')
+          else notes.push('已把参考图、尺寸填回来了；当时的要求是预设生成的；编号不沿用')
           if (dropped > 0) notes.push('另外 ' + dropped + ' 张没填回来（最多 ' + limit + ' 张）')
           notify(notes.join('；'))
         }
@@ -2157,10 +2157,13 @@ window.__ModuleLoader__.load({
             }
             if (!matched) setCustomSize(item.size)
           }
-          if (item.seed !== undefined && item.seed !== null) {
-            setSeedMode('fixed')
-            setSeedValue(String(item.seed))
-          }
+          // A redo is a new task, not a reproduction — the recorded seed is
+          // deliberately left behind. The service contract says the same prompt,
+          // the same seed and the same size give a byte-identical picture, so
+          // carrying it over would hand back the very result being rejected.
+          // Whatever the panel had pinned before is cleared for the same reason.
+          setSeedMode('random')
+          setSeedValue('')
           if (item.mode === 'image2image') {
             setScenario('retouch')
             if (!ratioTouched.current) setRatio('source')
@@ -2177,7 +2180,7 @@ window.__ModuleLoader__.load({
             // result that recorded no size falls back to the default square.
             if (!item.size) setRatio('1:1')
             writeDraft('text', item.prompt || '')
-            notify('已把当时的描述、尺寸和编号填回来，通常能出几乎一样的图')
+            notify('已把当时的描述和尺寸填回来；编号不沿用，这次会重新画一张')
           }
           setAdvanced(true)
         }
@@ -2733,8 +2736,8 @@ window.__ModuleLoader__.load({
                       'div',
                       { className: 'mw-hint' },
                       seedMode === 'fixed'
-                        ? '固定后再配合同样的描述和尺寸，通常能出几乎一样的图。'
-                        : '每张图都会记下自己的编号；想要一模一样时，用卡片上的「按这张的参数重做」。',
+                        ? '固定后再配合同样的描述和尺寸，会画出逐字节相同的一张；想换一张就别固定。'
+                        : '每张图都会记下自己的编号。想照某个编号再画一次，把它切成「固定不变」并填入那个编号；「重做」不会沿用它。',
                     ),
                   ),
                   scenario === 'text'
@@ -3257,7 +3260,7 @@ window.__ModuleLoader__.load({
                 { className: 'mw-cardact' },
                 h('button', {
                   type: 'button', className: 'mw-btn tiny', disabled: submitting || reuseBusy,
-                  title: '把当时的要求、参考图、尺寸和编号填回去',
+                  title: '把当时的要求、参考图、尺寸填回去（编号不沿用）',
                   onClick: () => reuse(item),
                 }, '按这张的参数重做'),
                 refCountOf > 0

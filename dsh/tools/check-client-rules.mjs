@@ -965,6 +965,8 @@ const EDIT_RESULT = {
   mode: 'image2image',
   size: '896x1216',
   note: '把背景换成海边',
+  // 有编号才测得出「重做不继承编号」这条：服务契约写明同编号会画出逐字节相同的图。
+  seed: 8888,
   fileUrl: '/api/glow/file/20260101-7.png',
   archived: false,
   references: 2,
@@ -1087,6 +1089,44 @@ await settleRefs()
 tree = paint()
 check('超出精修 2 张上限的只填前 2 张', refRowCount(tree) === 2, String(refRowCount(tree)))
 check('超出的两张在提示里说明了', toastText(tree).includes('没填回来（最多 2 张）'), toastText(tree))
+
+// 「重做」是一次新任务，不是复现：编号不能跟着回来。服务契约写着「同样的提示词 +
+// 同一个编号 + 同一个尺寸 = 逐字节相同的图」，继承编号等于把刚否定掉的那张再画一遍。
+function seedSelect(tree) {
+  return findAll(
+    tree,
+    (node) =>
+      node.type === 'select' &&
+      findAll(node, (child) => child.type === 'option' && child.props.value === 'fixed').length === 1,
+  )[0]
+}
+
+let seedBox = seedSelect(tree)
+check('重做后编号是「每次不同」', Boolean(seedBox) && seedBox.props.value === 'random', String(seedBox && seedBox.props.value))
+check(
+  '重做把编号框清空了（原有固定值也不继承）',
+  findAll(tree, (node) => node.type === 'input' && node.props.placeholder === '编号').every(
+    (node) => String(node.props.value) === '',
+  ),
+  JSON.stringify(
+    findAll(tree, (node) => node.type === 'input' && node.props.placeholder === '编号').map((node) => node.props.value),
+  ),
+)
+check(
+  '提示里说清编号不沿用',
+  toastText(tree).includes('编号不沿用') || toastText(tree).includes('会重新画'),
+  toastText(tree),
+)
+// 悬停说明也算用户可见文案：写「编号填回去」而实际清空，会在点之前先骗一次。
+const redoHintButton = findAll(
+  tree,
+  (node) => node.type === 'button' && textOf(node) === '按这张的参数重做',
+)[0]
+check(
+  '重做按钮的悬停说明不承诺编号会被填回',
+  Boolean(redoHintButton) && !String(redoHintButton.props.title || '').replace(/\s/g, '').includes('编号填回去'),
+  String(redoHintButton && redoHintButton.props.title),
+)
 
 // 连点：取回期间按钮不可点、提示在动，且只取一轮。
 historyWith([EDIT_RESULT])
