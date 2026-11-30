@@ -256,6 +256,8 @@ fun ViewerScreen(vm: GlowViewModel, item: GalleryItem, onClose: () -> Unit) {
                 CompareMode.WIPE -> WipeCompare(
                     referenceFile = refFile,
                     resultFile = resultFile,
+                    recordedWidth = item.width,
+                    recordedHeight = item.height,
                     fraction = fraction,
                     onFractionChange = { fraction = it },
                 )
@@ -567,6 +569,9 @@ private fun SwitchCompare(
 private fun WipeCompare(
     referenceFile: File?,
     resultFile: File?,
+    /** The size the record says the result has; only used before the file decodes. */
+    recordedWidth: Int,
+    recordedHeight: Int,
     fraction: Float,
     onFractionChange: (Float) -> Unit,
 ) {
@@ -598,13 +603,16 @@ private fun WipeCompare(
     ) {
         // One rectangle for both layers, sized by the result. Fitting each image on its
         // own put the same face at two different heights once the shapes differed, and
-        // that is the defect the plugin's own design note calls out.
-        val shape = result ?: reference
+        // that is the defect the plugin's own design note calls out. The record's size is
+        // the fallback while the file is still decoding, so the layout does not jump once
+        // the bitmap arrives; only then does the reference's own shape get a say.
+        val shapeWidth = result?.width ?: recordedWidth.takeIf { it > 0 } ?: reference?.width ?: 0
+        val shapeHeight = result?.height ?: recordedHeight.takeIf { it > 0 } ?: reference?.height ?: 0
         val photo = photoRect(
             boxWidth = boxSize.width.toFloat(),
             boxHeight = boxSize.height.toFloat(),
-            imageWidth = shape?.width ?: 0,
-            imageHeight = shape?.height ?: 0,
+            imageWidth = shapeWidth,
+            imageHeight = shapeHeight,
         )
         Box(
             Modifier

@@ -1252,7 +1252,10 @@ private fun JobQueueScreen(
     val job by JobRegistry.current.collectAsState()
     // Read from disk, not from the in-memory history: the record outlives the
     // process, and it is the only thing that knows where the originals are.
-    val stored = remember(job?.stage, job?.percent, job?.id) { vm.taskStore.list() }
+    // [recordsRevision] is a key on purpose: clearing deletes files without touching the
+    // job state, so without it the list kept showing records that were already gone.
+    var recordsRevision by remember { mutableStateOf(0) }
+    val stored = remember(job?.stage, job?.percent, job?.id, recordsRevision) { vm.taskStore.list() }
     var confirmClear by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -1420,6 +1423,7 @@ private fun JobQueueScreen(
                 TextButton(onClick = {
                     JobRegistry.forgetAll()
                     vm.taskStore.clear(keepId = runningId)
+                    recordsRevision++
                     confirmClear = false
                 }) { Text("清空", color = MaterialTheme.colorScheme.error) }
             },
