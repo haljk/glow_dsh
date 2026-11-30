@@ -972,6 +972,12 @@ window.__ModuleLoader__.load({
         const [reuseBusy, setReuseBusy] = React.useState(false)
         const reuseGuard = React.useRef(false)
         const [cancelBusy, setCancelBusy] = React.useState('')
+        // 重试 and 填回面板 act on one failed record at a time: the row's own
+        // button says it is working, and fetching the copies below takes a
+        // moment, so a second click must not start a second round.
+        const [retryBusy, setRetryBusy] = React.useState('')
+        const [refillBusy, setRefillBusy] = React.useState('')
+        const refillGuard = React.useRef(false)
         const [confirmDelete, setConfirmDelete] = React.useState(null)
         const [confirmFavorite, setConfirmFavorite] = React.useState(null)
         const [pasteHint, setPasteHint] = React.useState('')
@@ -1852,6 +1858,27 @@ window.__ModuleLoader__.load({
           }
         }
 
+        /**
+         * Queue a failed submit again, exactly as it was. Only offered when the
+         * service says the request is still there (`retryable`), so nothing is
+         * rebuilt here — and its own words are what the user sees on a refusal.
+         */
+        async function retryJob(id) {
+          if (retryBusy) return
+          setRetryBusy(id)
+          try {
+            await call('/jobs/retry', { method: 'POST', body: { id } })
+            notify('已重新提交，可以在「进行中」看到它')
+            syncJobs()
+          } catch (err) {
+            // 404 / 409 come with an explanation; inventing one would hide the
+            // one thing the user needs to know.
+            failToast(err.message)
+          } finally {
+            setRetryBusy('')
+          }
+        }
+
         /** Send one already-built payload. Kept separate so 重试 can reuse it. */
         async function runSubmit(payload) {
           if (submitting || !payload) return
@@ -2183,6 +2210,140 @@ window.__ModuleLoader__.load({
             notify('已把当时的描述和尺寸填回来；编号不沿用，这次会重新画一张')
           }
           setAdvanced(true)
+        }
+
+        /** A stored copy address: a bare name is served through the file route. */
+        function copyUrlOf(url) {
+          const text = String(url || '')
+          if (!text) return ''
+          return /^(https?:|data:|\/)/.test(text) ? text : fileUrl(text)
+        }
+
+        /**
+         * 填回面板: put a failed submit's own wording and photos back into the
+         * form. The service writes the request down before it calls the queue, so
+         * it survives the failure — losing it meant retyping everything.
+         */
+        async function refillFromJob(job) {
+          if (refillGuard.current) return
+          refillGuard.current = true
+          setRefillBusy(job.id)
+          try {
+            await fillFromJob(job)
+          } finally {
+            refillGuard.current = false
+            setRefillBusy('')
+          }
+        }
+
+        async function fillFromJob(job) {
+          const request = (job && job.request) || {}
+          const mode = String(request.mode || '')
+          const refCount = Number(request.references) || 0
+          // Only two modes are recorded, and both edit scenarios say
+          // `image2image`: more than two photos can only have come from 合成,
+          // whose own ceiling is five. Everything else is 精修.
+          const target = mode === 'text2image'
+            ? 'text'
+            : mode === 'combine' || refCount > 2
+              ? 'combine'
+              : 'retouch'
+          setScenario(target)
+          setError('')
+          notify('')
+          setAssistOut(null)
+          setPreviewText('')
+          // The switch says whether the stored wording was ever wrapped in a
+          // template, so it comes back with the words themselves.
+          setVerbatim(request.verbatim === true)
+          setPresetId(request.presetId || '')
+          if (request.size) {
+            // The same lookup 重做 does: a table size goes back to the table,
+            // anything else into the custom field so the pixels stay exact.
+            let matched = false
+            for (const choice of RATIOS) {
+              for (const key of Object.keys(choice.pixels)) {
+                if (choice.pixels[key] === String(request.size).toLowerCase()) {
+                  ratioTouched.current = true
+                  setRatio(choice.id)
+                  setDensity(key)
+                  setCustomSize('')
+                  matched = true
+                }
+              }
+            }
+            if (!matched) setCustomSize(request.size)
+          }
+          // A refill is a new task, not a reproduction: the recorded seed is left
+          // behind, because the same prompt with the same seed and size paints the
+          // very picture being replaced. Whatever was pinned is cleared too.
+          setSeedMode('random')
+          setSeedValue('')
+          if (target === 'text') {
+            writeDraft('text', request.prompt || '')
+          } else {
+            if (!ratioTouched.current) setRatio('source')
+            // Prefer the user's own wording: the stored prompt already carries
+            // the preset instruction and would be wrapped again on resubmit.
+            writeDraft(target, request.note || '')
+          }
+          setAdvanced(true)
+          await refillCopies(job, request, target)
+        }
+
+        /**
+         * The photos of a failed submit, loaded back into the list. A copy can be
+         * gone by now, so the list is replaced only once at least one is in hand:
+         * an answer of "none" must not wipe what the user already attached.
+         */
+        async function refillCopies(job, request, target) {
+          // 精修 takes two photos, 合成 five — the same ceilings chooseScenario
+          // enforces for them.
+          const limit = target === 'retouch' ? 2 : MAX_COMBINE_REFS
+          const notes = [target === 'text'
+            ? '已把当时的描述'
+            : request.note ? '已把当时的要求' : '已把当时的预设']
+          let restored = 0
+          let wanted = 0
+          let dropped = 0
+          // 文生图 has no reference list at all, so its copies are not touched.
+          if (target !== 'text') {
+            const all = (Array.isArray(job.refUrls) ? job.refUrls : []).map(copyUrlOf).filter(Boolean)
+            const wantedList = all.slice(0, limit)
+            wanted = wantedList.length
+            dropped = all.length - wantedList.length
+            const roles = Array.isArray(request.roles) ? request.roles : []
+            if (wanted > 0) {
+              notify('正在取回参考图…')
+              const copies = []
+              for (let index = 0; index < wanted; index += 1) {
+                try {
+                  copies.push(await loadRefCopy(wantedList[index], restoredRole(roles[index], index)))
+                } catch {
+                  // One dead copy must not take the others down with it.
+                }
+              }
+              if (copies.length > 0) {
+                setRefs(copies)
+                setPreviewText('')
+              }
+              restored = copies.length
+            }
+          }
+          if (restored > 0) notes.push('参考图')
+          notes.push('尺寸')
+          const said = [notes.join('、') + '填回面板']
+          // Photos were part of the request but none came back — either no copy
+          // address survived at all, or every one of them is gone. Either way the
+          // list is not what it was, and the notice says so instead of claiming a
+          // full restore.
+          const expected = Number(request.references) || 0
+          if (target !== 'text' && restored === 0 && (wanted > 0 || expected > 0)) {
+            said.push('参考图没能取回，需要重新选一次')
+          }
+          if (dropped > 0) said.push('另外 ' + dropped + ' 张没填回来（最多 ' + limit + ' 张）')
+          said.push('编号不沿用，改动后点开始即可')
+          notify(said.join('；'))
         }
 
         async function useAsReference(item) {
@@ -3131,6 +3292,21 @@ window.__ModuleLoader__.load({
                     : '')
                 const items = Array.isArray(job.items) ? job.items : []
                 const canResume = (job.resumable || job.status === 'unretrieved') && job.remoteId
+                // Only a failed submit can be redone: a success has a result, a
+                // cancel is what the user asked for, 待取回 is still on the way.
+                const isFailed = job.status === 'failed'
+                const canRetry = isFailed && job.retryable === true
+                // A record written by an older version carries `{}` where the
+                // request used to be. An empty shell has nothing to put back, so
+                // it gets no button — a click would only clear the form.
+                const requestOf = job.request && typeof job.request === 'object' ? job.request : null
+                const canRefill = isFailed && Boolean(requestOf) && (
+                  Boolean(requestOf.mode) ||
+                  Boolean(requestOf.note) ||
+                  Boolean(requestOf.prompt) ||
+                  Boolean(requestOf.size) ||
+                  (Array.isArray(job.refUrls) && job.refUrls.length > 0)
+                )
                 return h(
                   'div',
                   { key: job.id, className: 'mw-jobsrow' },
@@ -3141,6 +3317,30 @@ window.__ModuleLoader__.load({
                     { className: 'grow', title: reason || job.note || '' },
                     reason || job.note || humanisePrompt(job.request && job.request.prompt).slice(0, 40),
                   ),
+                  canRetry
+                    ? h(
+                        'button',
+                        {
+                          type: 'button', className: 'mw-btn tiny', disabled: retryBusy === job.id,
+                          title: '这次的请求服务端还留着，可以原样再提交一遍',
+                          'aria-label': '重试这条没成功的任务',
+                          onClick: () => retryJob(job.id),
+                        },
+                        retryBusy === job.id ? '重试中…' : '重试',
+                      )
+                    : null,
+                  canRefill
+                    ? h(
+                        'button',
+                        {
+                          type: 'button', className: 'mw-btn tiny', disabled: refillBusy === job.id,
+                          title: '把当时的要求、参考图和尺寸填回左边的面板，改完再提交',
+                          'aria-label': '把这条没成功的任务的参数填回面板',
+                          onClick: () => refillFromJob(job),
+                        },
+                        refillBusy === job.id ? '填回中…' : '填回面板',
+                      )
+                    : null,
                   canResume
                     ? h(
                         'button',

@@ -19,6 +19,11 @@
  *      when a copy is gone it says so instead of claiming the list is back.
  *   5. The viewer's ⋯ menu offers 归档 and 删除, and 删除 still asks first: the
  *      menu must never be the place where a picture disappears on one click.
+ *   6. A failed submit no longer takes every parameter with it: the record offers
+ *      重试 (POST /jobs/retry, only when the service says it is retryable) and
+ *      填回面板 (scenario, wording, size, preset, switch, photos and roles back
+ *      in the form) — and on a refusal, a dead copy or no recorded seed it says
+ *      so instead of pretending.
  *
  * All of them are driven through the real client half: the factory from `client.js`
  * is loaded against a small React runtime, a DOM stub and a fake plugin context,
@@ -29,7 +34,7 @@
  *
  * Everything the panel talks to is stubbed: the fetch below answers from a
  * table inside this file, so the run is offline, needs no plugin context and
- * writes nothing on disk. It takes well under a second.
+ * writes nothing on disk.
  *
  *   node tools/check-client-rules.mjs
  *
@@ -321,6 +326,8 @@ const SETTINGS = {
 }
 const PRESETS = { status: 200, body: { presets: [], roles: [] } }
 const JOBS = { status: 200, body: { active: [], recent: [] } }
+/** What POST /jobs/retry answers: a fresh queued task, or a refusal. */
+let RETRY_REPLY = { status: 200, body: { job: { id: 'retried-1', status: 'queued' } } }
 
 /** The three reads this file switches between per scenario. */
 const replies = {
@@ -343,7 +350,13 @@ globalThis.fetch = async (url, init) => {
   const target = String(url)
   requests.push(target)
   // Writes are recorded whole: what the panel sends is part of the promise.
-  if (init && init.body) posts.push({ url: target, body: JSON.parse(String(init.body)) })
+  if (init && init.body) {
+    posts.push({
+      url: target,
+      body: JSON.parse(String(init.body)),
+      method: String((init && init.method) || 'GET'),
+    })
+  }
   let reply = { status: 200, body: {} }
   if (target.startsWith('/api/glow/history')) {
     reply = /archived=1/.test(target) ? replies.archived : replies.history
@@ -355,6 +368,8 @@ globalThis.fetch = async (url, init) => {
     reply = SETTINGS
   } else if (target.startsWith('/api/glow/presets')) {
     reply = PRESETS
+  } else if (target.startsWith('/api/glow/jobs/retry')) {
+    reply = RETRY_REPLY
   } else if (target.startsWith('/api/glow/jobs')) {
     reply = JOBS
   } else if (target.startsWith('/api/glow/file/') || target.startsWith('/api/glow/taskref/')) {
@@ -1408,6 +1423,428 @@ check(
   '移出之后菜单里变回「归档」，不再说移出',
   Boolean(menuItem(tree, '归档')) && !menuItem(tree, '移出归档'),
   viewerBar(tree) ? textOf(viewerBar(tree)) : 'no bar',
+)
+
+// ------------------- 失败记录：能一键重试，也能把当时的参数填回面板
+//
+// A submit that failed used to take every parameter with it: the row said what
+// went wrong and stopped there. The service keeps the request (and says whether
+// it can be re-sent as it was), so the client owes the user two ways out of a
+// failure — 重试 without retyping, and 填回面板 when it has to be changed first.
+
+/** One failed record the way /jobs reports it. */
+function failedJob(overrides) {
+  const base = {
+    id: 'f-1',
+    status: 'failed',
+    error: '没能连上队列服务 http://100.99.63.62:9742：connect ETIMEDOUT',
+    createdAt: 1700000100000,
+    finishedAt: 1700000100000,
+    retryable: true,
+    refUrls: ['/api/glow/taskref/f-1/1', '/api/glow/taskref/f-1/2'],
+    request: {
+      mode: 'image2image',
+      prompt: '把背景换成海边；其余保持不变',
+      note: '把背景换成海边',
+      size: '896x1216',
+      presetId: 'p-bg',
+      verbatim: false,
+      references: 2,
+      roles: ['subject', 'background'],
+      seed: 8888,
+    },
+  }
+  return Object.assign(base, overrides || {})
+}
+
+/** The 最近记录 row whose text contains `text`. */
+function jobsRow(tree, text) {
+  return findAll(tree, (node) => node.props.className === 'mw-jobsrow' && textOf(node).includes(text))[0]
+}
+
+/** One button with this exact label inside that row. */
+function rowButton(tree, rowText, label) {
+  const row = jobsRow(tree, rowText)
+  if (!row) return undefined
+  return findAll(row, (node) => node.type === 'button' && textOf(node) === label)[0]
+}
+
+const retryPosts = () => posts.filter((entry) => entry.url === '/api/glow/jobs/retry')
+const copyCallsTo = (fragment) => requests.filter((url) => url.includes(fragment)).length
+
+function openRecent(tree) {
+  press(tree, '最近记录')
+  return paint()
+}
+
+replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
+replies.archived = { status: 200, body: { items: [] } }
+replies.favorites = { status: 200, body: { items: [] } }
+copyReply = { status: 200, width: 640, height: 512, fail: [] }
+RETRY_REPLY = { status: 200, body: { job: { id: 'retried-1', status: 'queued' } } }
+PRESETS.body = {
+  presets: [{ id: 'p-bg', label: '换背景', summary: '把背景换成你描述的那个' }],
+  roles: [],
+}
+JOBS.body = { active: [], recent: [failedJob()] }
+
+// ---- ① 失败那行有两个入口，重试发的是这条记录的 id
+tree = await openRecent(await mount())
+
+const failRow = jobsRow(tree, '100.99.63.62')
+check(
+  '失败记录里仍然写着服务端给的原因',
+  Boolean(failRow) && textOf(failRow).includes('connect ETIMEDOUT'),
+  textOf(failRow),
+)
+check('失败记录上有「重试」', Boolean(rowButton(tree, '100.99.63.62', '重试')))
+check('失败记录上有「填回面板」', Boolean(rowButton(tree, '100.99.63.62', '填回面板')))
+const retryNode = rowButton(tree, '100.99.63.62', '重试')
+const refillNode = rowButton(tree, '100.99.63.62', '填回面板')
+check(
+  '两个按钮都是 type=button，并带 title 与 aria-label',
+  [retryNode, refillNode].every(
+    (node) =>
+      Boolean(node) &&
+      node.props.type === 'button' &&
+      String(node.props.title || '') !== '' &&
+      String(node.props['aria-label'] || '') !== '',
+  ),
+  JSON.stringify([retryNode, refillNode].map((node) => node && node.props['aria-label'])),
+)
+check(
+  '两个按钮与现有小按钮同一套样式',
+  [retryNode, refillNode].every((node) => Boolean(node) && node.props.className === 'mw-btn tiny'),
+  String(retryNode && retryNode.props.className),
+)
+check('重试按钮默认能点', Boolean(retryNode) && retryNode.props.disabled === false)
+
+const beforeRetry = retryPosts().length
+if (retryNode) retryNode.props.onClick()
+tree = paint()
+check(
+  '点下去之后按钮临时不可点，避免连点',
+  Boolean(rowButton(tree, '100.99.63.62', '重试中…')) &&
+    rowButton(tree, '100.99.63.62', '重试中…').props.disabled === true,
+  textOf(jobsRow(tree, '100.99.63.62')),
+)
+await settle()
+tree = paint()
+check(
+  '点「重试」发出了一个请求',
+  retryPosts().length === beforeRetry + 1,
+  String(retryPosts().length - beforeRetry),
+)
+const retryPost = retryPosts().pop()
+check(
+  '重试请求是 POST，带的是这条记录的 id',
+  Boolean(retryPost) && retryPost.method === 'POST' && retryPost.body.id === 'f-1',
+  JSON.stringify(retryPost && { method: retryPost.method, body: retryPost.body }),
+)
+check('重试成功后有提示', toastText(tree).includes('已重新提交'), toastText(tree))
+check(
+  '重试之后按钮回到可点，不会是「重试中…」',
+  Boolean(rowButton(tree, '100.99.63.62', '重试')) &&
+    rowButton(tree, '100.99.63.62', '重试').props.disabled === false,
+)
+
+// ---- ② 409：这条不能原样重提，界面照说后端原话
+RETRY_REPLY = {
+  status: 409,
+  body: { error: '这条不能原样重提了：可以从记录里把参数填回面板再提交' },
+}
+tree = await openRecent(await mount())
+const refusedNode = rowButton(tree, '100.99.63.62', '重试')
+if (refusedNode) refusedNode.props.onClick()
+await settle()
+tree = paint()
+check('409 时把后端的原话显示出来', toastText(tree).includes('不能原样重提'), toastText(tree))
+check('409 时没有假装重新提交成功', !toastText(tree).includes('已重新提交'), toastText(tree))
+check(
+  '409 之后按钮恢复可点',
+  Boolean(rowButton(tree, '100.99.63.62', '重试')) &&
+    rowButton(tree, '100.99.63.62', '重试').props.disabled === false,
+)
+RETRY_REPLY = { status: 200, body: { job: { id: 'retried-1', status: 'queued' } } }
+
+// ---- ③ 填回面板：场景、要求、尺寸、预设、直发开关一起回来
+tree = await openRecent(await mount())
+check(
+  '对照：填回之前面板停在文生图',
+  Boolean(fieldByLabel(tree, '你想画什么')) && !fieldByLabel(tree, '再补充具体要求'),
+  textOf(tree).slice(0, 160),
+)
+// 先手动把编号固定成 8888 再填回：面板默认本来就是「随机 + 空」，
+// 不先固定的话，「填回后清空」这条断言等于白捡。编号在「更多设置」里。
+function seedParts(node) {
+  const select = findAll(
+    node,
+    (item) =>
+      item.type === 'select' &&
+      findAll(item, (child) => child.type === 'option' && child.props.value === 'fixed').length === 1,
+  )[0]
+  const input = findAll(node, (item) => item.type === 'input' && item.props.placeholder === '编号')[0]
+  return { select, input }
+}
+if (!seedParts(tree).select) {
+  press(tree, '更多设置（一般不用动）')
+  tree = paint()
+}
+const pinSeed = seedParts(tree)
+if (pinSeed.select) pinSeed.select.props.onChange({ target: { value: 'fixed' } })
+tree = paint()
+const pinInput = seedParts(tree).input
+if (pinInput) pinInput.props.onChange({ target: { value: '8888' } })
+tree = paint()
+const pinnedSeed = seedParts(tree)
+check(
+  '对照：填回之前编号是固定的 8888',
+  Boolean(pinnedSeed.select) && pinnedSeed.select.props.value === 'fixed' && String(pinnedSeed.input?.props.value) === '8888',
+  JSON.stringify({ mode: pinnedSeed.select?.props.value, value: pinnedSeed.input?.props.value }),
+)
+
+const beforeRefillCopies = copyCallsTo('/api/glow/taskref/f-1/')
+const fillNode = rowButton(tree, '100.99.63.62', '填回面板')
+if (fillNode) fillNode.props.onClick()
+tree = paint()
+check(
+  '填回期间按钮临时不可点',
+  Boolean(rowButton(tree, '100.99.63.62', '填回中…')) &&
+    rowButton(tree, '100.99.63.62', '填回中…').props.disabled === true,
+  textOf(jobsRow(tree, '100.99.63.62')),
+)
+// A second click while the copies are still coming must not start a second round.
+const busyFill = rowButton(tree, '100.99.63.62', '填回中…')
+if (busyFill) busyFill.props.onClick()
+await settleRefs()
+tree = paint()
+
+check('填回后切到「精修」场景', Boolean(fieldByLabel(tree, '再补充具体要求')))
+const refilledNote = fieldByLabel(tree, '再补充具体要求')
+check(
+  '当时的要求回到了草稿',
+  Boolean(refilledNote) && refilledNote.props.value === '把背景换成海边',
+  String(refilledNote && refilledNote.props.value),
+)
+check(
+  '尺寸回到 3:4 / 896×1216',
+  sizeLineOf(tree).includes('3:4') && sizeLineOf(tree).includes('896×1216'),
+  sizeLineOf(tree),
+)
+const chosenPreset = findAll(tree, (node) => String(node.props.className || '') === 'mw-preset on')[0]
+check('预设回到「换背景」', Boolean(chosenPreset) && textOf(chosenPreset).includes('换背景'), textOf(chosenPreset))
+check(
+  '直发开关回到「关」，与当时那一次一致',
+  Boolean(verbatimSwitchOf(tree)) && verbatimSwitchOf(tree).props.checked === false,
+  String(verbatimSwitchOf(tree) && verbatimSwitchOf(tree).props.checked),
+)
+
+// ---- ④ 参考图：从 refUrls 取回，用途按 request.roles 还原
+check(
+  '参考图是按这条记录自己的地址取回来的',
+  requests.includes('/api/glow/taskref/f-1/1') && requests.includes('/api/glow/taskref/f-1/2'),
+)
+check(
+  '取回期间连点只取一轮（还是 2 次请求）',
+  copyCallsTo('/api/glow/taskref/f-1/') - beforeRefillCopies === 2,
+  String(copyCallsTo('/api/glow/taskref/f-1/') - beforeRefillCopies),
+)
+check('填回后参考图列表里有 2 张', refRowCount(tree) === 2, String(refRowCount(tree)))
+check(
+  '填进去的是真图片数据，不是占位',
+  refThumbs(tree).length === 2 &&
+    refThumbs(tree).every((thumb) => String(thumb.props.src).startsWith('data:image/png;base64,')),
+  refThumbs(tree).map((thumb) => String(thumb.props.src).slice(0, 22)).join(' | '),
+)
+const refilledRole = refRoleSelect(tree, 2)
+check(
+  '第 2 张的用途按 request.roles 还原成「背景」',
+  Boolean(refilledRole) && refilledRole.props.value === 'background',
+  String(refilledRole && refilledRole.props.value),
+)
+check('第 1 张仍写明是「要修改的这张」', textOf(tree).includes('要修改的这张'))
+check(
+  '提示说清要求、参考图、尺寸都填回来了',
+  toastText(tree).includes('填回面板') &&
+    toastText(tree).includes('参考图') &&
+    toastText(tree).includes('尺寸'),
+  toastText(tree),
+)
+
+// ---- ⑤ 编号：每次不同，旧编号不继承
+const refilledSeed = seedSelect(tree)
+check(
+  '填回后编号是「每次不同」',
+  Boolean(refilledSeed) && refilledSeed.props.value === 'random',
+  String(refilledSeed && refilledSeed.props.value),
+)
+check(
+  '编号框是空的（原来的 8888 不继承）',
+  findAll(tree, (node) => node.type === 'input' && node.props.placeholder === '编号').every(
+    (node) => String(node.props.value) === '',
+  ),
+  JSON.stringify(
+    findAll(tree, (node) => node.type === 'input' && node.props.placeholder === '编号').map(
+      (node) => node.props.value,
+    ),
+  ),
+)
+check('提示里说清编号不沿用', toastText(tree).includes('编号不沿用'), toastText(tree))
+
+// ---- ⑥ 取回失败不能把面板里已有的内容清空
+copyReply = { status: 500, width: 0, height: 0, fail: [] }
+const refillAgain = rowButton(tree, '100.99.63.62', '填回面板')
+if (refillAgain) refillAgain.props.onClick()
+await settleRefs()
+tree = paint()
+check('副本全丢时，面板里已经放好的照片还在', refRowCount(tree) === 2, String(refRowCount(tree)))
+check(
+  '副本全丢时如实说要重新选',
+  toastText(tree).includes('参考图没能取回，需要重新选'),
+  toastText(tree),
+)
+check('副本全丢时没有声称参考图已填回', !toastText(tree).includes('参考图、尺寸'), toastText(tree))
+const keptNote = fieldByLabel(tree, '再补充具体要求')
+check(
+  '副本全丢时，当时的要求照样填回来',
+  Boolean(keptNote) && keptNote.props.value === '把背景换成海边',
+  String(keptNote && keptNote.props.value),
+)
+
+// ---- ⑦ 文生图的失败记录：描述与尺寸回来，没有参考图可填
+copyReply = { status: 200, width: 640, height: 512, fail: [] }
+JOBS.body = {
+  active: [],
+  recent: [
+    failedJob({
+      id: 't-1',
+      error: '文生图那次没成功',
+      refUrls: [],
+      request: { mode: 'text2image', prompt: '一只橘猫坐在窗台上', size: '1024x1024', seed: 4242 },
+    }),
+  ],
+}
+tree = await openRecent(await mount())
+const textFill = rowButton(tree, '文生图那次没成功', '填回面板')
+if (textFill) textFill.props.onClick()
+await settleRefs()
+tree = paint()
+const textBack = fieldByLabel(tree, '你想画什么')
+check(
+  '文生图的描述回到了草稿',
+  Boolean(textBack) && textBack.props.value === '一只橘猫坐在窗台上',
+  String(textBack && textBack.props.value),
+)
+check(
+  '文生图的尺寸回到 1:1 / 1024×1024',
+  sizeLineOf(tree).includes('1:1') && sizeLineOf(tree).includes('1024×1024'),
+  sizeLineOf(tree),
+)
+check(
+  '文生图没有参考图可填，就不冒充填回了图',
+  toastText(tree).includes('描述') && !toastText(tree).includes('参考图'),
+  toastText(tree),
+)
+
+// ---- ⑧ 只有失败的那一行有这么两个按钮
+JOBS.body = {
+  active: [],
+  recent: [
+    failedJob({ id: 'done-1', status: 'done', error: '跑完了的那条' }),
+    failedJob({ id: 'cancel-1', status: 'canceled', error: '取消掉的那条' }),
+    failedJob({ id: 'wait-1', status: 'unretrieved', error: '等着取回的那条', remoteId: 'r-1' }),
+    failedJob({ id: 'f-2', error: '又一条没成功的' }),
+  ],
+}
+tree = await openRecent(await mount())
+check(
+  '成功 / 取消 / 待取回的记录上没有「重试」',
+  [ '跑完了的那条', '取消掉的那条', '等着取回的那条' ].every((text) => !rowButton(tree, text, '重试')),
+  ['跑完了的那条', '取消掉的那条', '等着取回的那条'].map((text) => textOf(jobsRow(tree, text))).join(' | '),
+)
+check(
+  '成功 / 取消 / 待取回的记录上没有「填回面板」',
+  [ '跑完了的那条', '取消掉的那条', '等着取回的那条' ].every((text) => !rowButton(tree, text, '填回面板')),
+)
+check(
+  '对照：同一屏里失败的那条两个按钮都在',
+  Boolean(rowButton(tree, '又一条没成功的', '重试')) &&
+    Boolean(rowButton(tree, '又一条没成功的', '填回面板')),
+)
+check(
+  '待取回的那行照旧给「继续取回」',
+  Boolean(rowButton(tree, '等着取回的那条', '继续取回')),
+  textOf(jobsRow(tree, '等着取回的那条')),
+)
+
+// 服务端说不能原样重提，而且没留下请求：两个按钮都不该凭空出现。
+JOBS.body = {
+  active: [],
+  recent: [failedJob({ id: 'f-3', error: '没有留下参数的那条', retryable: false, request: undefined })],
+}
+tree = await openRecent(await mount())
+check(
+  '不能原样重提、也没留下参数时，两个按钮都不出现',
+  !rowButton(tree, '没有留下参数的那条', '重试') &&
+    !rowButton(tree, '没有留下参数的那条', '填回面板'),
+  textOf(jobsRow(tree, '没有留下参数的那条')),
+)
+
+// 旧版本写下的记录里 request 是空壳：没有东西可填，就不给入口去清空面板。
+JOBS.body = {
+  active: [],
+  recent: [failedJob({ id: 'f-5', error: '旧版本留下的空记录', retryable: false, refUrls: [], request: {} })],
+}
+tree = await openRecent(await mount())
+check(
+  'request 只是空壳时不给「填回面板」',
+  !rowButton(tree, '旧版本留下的空记录', '填回面板'),
+  textOf(jobsRow(tree, '旧版本留下的空记录')),
+)
+
+// ---- ⑨ 连副本地址都没留下：说「没能取回」，不能说成填回来了
+copyReply = { status: 200, width: 640, height: 512, fail: [] }
+JOBS.body = {
+  active: [],
+  recent: [
+    failedJob({
+      id: 'f-4',
+      error: '参考图丢了的那条',
+      refUrls: [],
+      request: {
+        mode: 'image2image',
+        note: '把天空换成晚霞',
+        size: '1024x1024',
+        presetId: '',
+        verbatim: true,
+        references: 2,
+        roles: ['subject', 'scene'],
+        seed: 777,
+      },
+    }),
+  ],
+}
+tree = await openRecent(await mount())
+const lostFill = rowButton(tree, '参考图丢了的那条', '填回面板')
+if (lostFill) lostFill.props.onClick()
+await settleRefs()
+tree = paint()
+check(
+  '没有副本地址时如实说参考图没能取回',
+  toastText(tree).includes('参考图没能取回，需要重新选'),
+  toastText(tree),
+)
+check(
+  '没有副本地址时没有声称参考图已填回来',
+  !toastText(tree).includes('参考图、尺寸'),
+  toastText(tree),
+)
+check('没有副本地址时列表里不会凭空出现图', refRowCount(tree) === 0, String(refRowCount(tree)))
+const lostNote = fieldByLabel(tree, '完整指令')
+check(
+  '直发的记录填回后按「原样发」显示它自己的整段指令',
+  Boolean(lostNote) && lostNote.props.value === '把天空换成晚霞',
+  String(lostNote && lostNote.props.value),
 )
 
 // ------------------------------------------- 提交按钮固定在左列底部（样式契约）

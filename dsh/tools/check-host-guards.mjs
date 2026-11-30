@@ -13,6 +13,9 @@
  *      the sidecar and comes back with the gallery row, so "redo with these
  *      settings" can put the photos back with the job they had. A result without
  *      references has no such field at all.
+ *   5. 提交阶段有总预算 — a task that cannot reach the queue fails in about 30 秒
+ *      instead of six minutes, says why, and keeps its request so the very same
+ *      body can be sent again with one click, under the same Idempotency-Key.
  *
  * A fake image service, a throwaway HOME and a throwaway output directory are
  * used throughout, so nothing here touches the user's real settings, gallery or
@@ -32,6 +35,10 @@ import path from 'node:path'
 // the production interval. Nothing here needs a small value for
 // GLOW_STATUS_FAILURES, so that knob is left alone.
 process.env.GLOW_POLL_MS = '100'
+// The submit phase is 30 s long in production; here it is 1.5 s, so "an
+// unreachable queue gives up on time" is a real-time check that still runs in
+// seconds. The retry backoff is second-scale, so three tries fit inside it.
+process.env.GLOW_SUBMIT_BUDGET_MS = '1500'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'glow-guards-home-'))
 process.env.USERPROFILE = home
@@ -59,11 +66,21 @@ const EDIT_TASK_ID = 'task-edit-1'
 let serviceUrl = ''
 let downloads = 0
 
+/**
+ * Every POST this service received, in order, with the Idempotency-Key it
+ * carried. A retry is only safe while that key stays the same, so the check has
+ * to see what actually left the plugin.
+ */
+const submits = []
+
 const service = http.createServer((req, res) => {
   const chunks = []
   req.on('data', (chunk) => chunks.push(chunk))
   req.on('end', () => {
     const url = req.url || ''
+    if (req.method === 'POST') {
+      submits.push({ path: url, key: String(req.headers['idempotency-key'] || '') })
+    }
 
     if (req.method === 'GET' && /\/result(-2)?\.png$/.test(url)) {
       downloads += 1
@@ -739,6 +756,219 @@ check(
     sidecarOf(archivable)?.archived === true,
   JSON.stringify(sidecarOf(archivable)),
 )
+
+// ============================================ 7) 提交阶段有总预算，失败能重试
+
+/**
+ * A port nothing listens on: bound, read, then closed again. A connect there is
+ * refused at once — the "服务没起来" case the user actually meets, and the one
+ * that used to cost five minutes of silence.
+ */
+async function closedPort() {
+  const probe = http.createServer(() => {})
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const port = probe.address().port
+  await new Promise((resolve) => probe.close(resolve))
+  return port
+}
+
+const deadBase = `http://127.0.0.1:${await closedPort()}`
+response = await call('/settings', { imageApiMode: 'queue', imageBaseUrl: deadBase })
+check(
+  '把队列地址指到一个没人监听的端口',
+  response.status === 200 && response.json?.settings?.imageBaseUrl === deadBase,
+  `${response.status} ${response.text}`,
+)
+
+const FAILED_PROMPT = '提交失败要能一键重试'
+const submitStart = Date.now()
+const failing = await call('/generate', { prompt: FAILED_PROMPT, size: '1024x1024', n: 1 })
+check('连不上队列时任务照常受理', failing.status === 200 && Boolean(failing.json?.job?.id), failing.text)
+const failedId = failing.json?.job?.id || ''
+const failedJob = await waitFor(async () => {
+  const job = await findJob(failedId)
+  return job && job.status === 'failed' ? job : null
+}, 35000)
+const submitTookMs = Date.now() - submitStart
+const failedError = String(failedJob?.error || '')
+check('连不上队列时任务很快变成失败', Boolean(failedJob), JSON.stringify(failedJob && failedJob.status))
+check('整个提交阶段在 35 秒内结束', submitTookMs <= 35000, `用了 ${Math.round(submitTookMs / 1000)} 秒`)
+check('失败文案说清是没提交到队列', failedError.includes('没能提交到队列服务'), failedError)
+check(
+  '失败文案带出服务原始错误',
+  failedError.includes('连不上队列服务') && failedError.includes(deadBase),
+  failedError,
+)
+check('失败文案带出秒数而不是「一直没成功」', /秒/.test(failedError), failedError)
+check('提交阶段确实重试过', Number((/试了 (\d+) 次/.exec(failedError) || [])[1]) >= 2, failedError)
+
+const failedDetail = await call(`/jobs/${encodeURIComponent(failedId)}`)
+const failedView = failedDetail.json?.job || {}
+check('失败任务标记为可重试', failedView.retryable === true, JSON.stringify(failedView.retryable))
+check(
+  '失败任务仍然带着回填用的参数',
+  failedView.request?.prompt === FAILED_PROMPT && failedView.request?.mode === 'text2image',
+  JSON.stringify(failedView.request),
+)
+check('jobView 里没有 submit 字段', !('submit' in failedView), Object.keys(failedView).join(','))
+check(
+  '返回体里没有 multipart 和请求头',
+  !/multipart|idempotency-key/i.test(failedDetail.text),
+  failedDetail.text.slice(0, 200),
+)
+const recentWhileFailed = (await call('/jobs')).json?.recent || []
+
+// The durable record is what survives a restart. It has to carry the user's own
+// wording and the roles, or "填回面板" after a restart reopens an empty box; and
+// it must never claim to be retryable — the submit body is gone.
+const taskRecordPath = path.join(home, '.glow', 'tasks', `${failedId}.json`)
+// The record is written off the request path, so give it a moment to land.
+await waitFor(() => (fs.existsSync(taskRecordPath) ? true : null), 4000)
+let taskRecord = null
+try {
+  taskRecord = JSON.parse(fs.readFileSync(taskRecordPath, 'utf8'))
+} catch {
+  taskRecord = null
+}
+check('失败任务在磁盘上留了记录', Boolean(taskRecord), taskRecordPath)
+check(
+  '磁盘记录存了用户原话与用途（重启后也能填回）',
+  Boolean(taskRecord) &&
+    typeof taskRecord.note === 'string' &&
+    Array.isArray(taskRecord.roles) &&
+    'verbatim' in taskRecord,
+  JSON.stringify(taskRecord && { note: taskRecord.note, roles: taskRecord.roles, verbatim: taskRecord.verbatim }),
+)
+
+// A text prompt has no wording or roles of its own, so the case that matters is
+// an edit that never made it to the queue: its record must carry both, or a
+// restart reopens the requirement box empty.
+const FAILED_EDIT_NOTE = '把背景换成海边'
+const submitEdit = await call('/edit', {
+  refs: [{ role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],
+  note: FAILED_EDIT_NOTE,
+  presetId: 'bg-replace',
+  size: '896x1216',
+})
+check('编辑任务在连不上时也照常受理', submitEdit.status === 200 && Boolean(submitEdit.json?.job?.id), submitEdit.text)
+const failedEditId = submitEdit.json?.job?.id || ''
+const failedEditJob = await waitFor(async () => {
+  const job = await findJob(failedEditId)
+  return job && job.status === 'failed' ? job : null
+}, 35000)
+check('编辑任务同样在预算内失败', Boolean(failedEditJob), JSON.stringify(failedEditJob && failedEditJob.status))
+check(
+  '失败编辑的视图里带着要求与用途',
+  Boolean(failedEditJob) &&
+    failedEditJob.request?.note === FAILED_EDIT_NOTE &&
+    JSON.stringify(failedEditJob.request?.roles) === JSON.stringify(['subject']),
+  JSON.stringify(failedEditJob && failedEditJob.request),
+)
+const failedEditRecordPath = path.join(home, '.glow', 'tasks', `${failedEditId}.json`)
+await waitFor(() => (fs.existsSync(failedEditRecordPath) ? true : null), 4000)
+let failedEditRecord = null
+try {
+  failedEditRecord = JSON.parse(fs.readFileSync(failedEditRecordPath, 'utf8'))
+} catch {
+  failedEditRecord = null
+}
+check(
+  '失败编辑的磁盘记录存下了原话与用途',
+  Boolean(failedEditRecord) &&
+    failedEditRecord.note === FAILED_EDIT_NOTE &&
+    JSON.stringify(failedEditRecord.roles) === JSON.stringify(['subject']) &&
+    failedEditRecord.verbatim === false,
+  JSON.stringify(failedEditRecord && { note: failedEditRecord.note, roles: failedEditRecord.roles }),
+)
+check(
+  '失败的记录留在最近列表里',
+  recentWhileFailed.some((job) => job.id === failedId),
+  JSON.stringify(recentWhileFailed.map((job) => job.id)),
+)
+
+// The queue comes back. A retry must now send the very same request again, and
+// it must do so under the key the failed task was built with.
+response = await call('/settings', { imageBaseUrl: serviceUrl })
+check(
+  '队列地址恢复',
+  response.status === 200 && response.json?.settings?.imageBaseUrl === serviceUrl,
+  `${response.status} ${response.text}`,
+)
+const retryKey = `glow-${failedId}`
+const submitsBeforeRetry = submits.length
+response = await call('/jobs/retry', { id: failedId })
+const retriedId = response.json?.job?.id || ''
+check('队列恢复后可以重试', response.status === 200 && Boolean(retriedId), `${response.status} ${response.text}`)
+check('重试返回新的任务号', Boolean(retriedId) && retriedId !== failedId, `${failedId} → ${retriedId}`)
+check(
+  '重试任务回到排队或进行中',
+  response.json?.job?.status === 'queued' || response.json?.job?.status === 'running',
+  String(response.json?.job?.status),
+)
+check('重试任务带着原来的参数', response.json?.job?.request?.prompt === FAILED_PROMPT, JSON.stringify(response.json?.job?.request))
+
+const retrySubmits = await waitFor(() => {
+  const hits = submits.slice(submitsBeforeRetry).filter((entry) => entry.key === retryKey)
+  return hits.length >= 1 ? hits : null
+}, 20000)
+check('重试把原来的提交又发了一次', Array.isArray(retrySubmits), JSON.stringify(submits.slice(submitsBeforeRetry)))
+check(
+  '重试用的是原来的 Idempotency-Key',
+  Array.isArray(retrySubmits) && retrySubmits.every((entry) => entry.key === retryKey),
+  JSON.stringify((retrySubmits || []).map((entry) => entry.key)),
+)
+const recentAfterRetry = (await call('/jobs')).json?.recent || []
+const activeAfterRetry = (await call('/jobs')).json?.active || []
+check(
+  '重试之后原失败记录还在最近列表里',
+  recentAfterRetry.some((job) => job.id === failedId),
+  JSON.stringify(recentAfterRetry.map((job) => job.id)),
+)
+check(
+  '重试任务自己也在列表里',
+  recentAfterRetry.some((job) => job.id === retriedId) || activeAfterRetry.some((job) => job.id === retriedId),
+  JSON.stringify([...recentAfterRetry, ...activeAfterRetry].map((job) => job.id)),
+)
+
+// Asking again must not turn into a second request on the service: one key is
+// one task over there. This fake service answers every submit with the same task
+// id on purpose (the "same batch collected twice" check above needs that), so how
+// many pictures a duplicated submit would produce cannot be counted here — the
+// key is what decides it, and it stays the same.
+response = await call('/jobs/retry', { id: failedId })
+const retriedAgainId = response.json?.job?.id || ''
+check('再重试一次同样被受理', response.status === 200 && Boolean(retriedAgainId), `${response.status} ${response.text}`)
+check(
+  '两次重试是各自的本地任务号',
+  Boolean(retriedAgainId) && retriedAgainId !== retriedId && retriedAgainId !== failedId,
+  `${retriedId} / ${retriedAgainId}`,
+)
+const bothRetries = await waitFor(() => {
+  const hits = submits.slice(submitsBeforeRetry).filter((entry) => entry.key === retryKey)
+  return hits.length >= 2 ? hits : null
+}, 20000)
+check('两次重试都提交了', Array.isArray(bothRetries), JSON.stringify(submits.slice(submitsBeforeRetry)))
+check(
+  '两次提交带的是同一个 Idempotency-Key',
+  Array.isArray(bothRetries) && bothRetries.length === 2,
+  JSON.stringify((bothRetries || []).map((entry) => entry.key)),
+)
+check(
+  '没有为第二次重试另造一个 key',
+  Array.isArray(bothRetries) && bothRetries.every((entry) => entry.key === retryKey),
+  JSON.stringify((bothRetries || []).map((entry) => entry.key)),
+)
+
+response = await call('/jobs/retry', { id: 'job-does-not-exist' })
+check('重试不存在的任务返回 404', response.status === 404, `${response.status} ${response.text}`)
+check('404 说清找不到这个任务', String(response.json?.error || '').includes('找不到这个任务'), response.text)
+
+// A finished task has nothing left to send: retrying it must not be offered.
+const doneView = await findJob(jobId)
+check('做完的任务不标记为可重试', doneView?.retryable === false, JSON.stringify(doneView?.retryable))
+response = await call('/jobs/retry', { id: jobId })
+check('重试已完成的任务返回 409', response.status === 409, `${response.status} ${response.text}`)
+check('409 说明可以填回面板再提交', String(response.json?.error || '').includes('填回面板'), response.text)
 
 // -------------------------------------------------------------------- 收尾
 

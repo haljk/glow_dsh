@@ -89,11 +89,22 @@ const QUEUE = {
   /** The service polls its own worker every 3 s; 4 s keeps us from queueing up. */
   pollIntervalMs: envInt('GLOW_POLL_MS', 4000),
   submitTimeoutMs: 30000,
+  /**
+   * The whole submit phase, not one request: a task that cannot reach the queue
+   * gives up about this fast. Nothing else is bounded by it — a task the queue
+   * accepted is followed for as long as the queue keeps it. Waiting for a full
+   * queue is not a failure and does not spend this budget.
+   */
+  submitBudgetMs: envInt('GLOW_SUBMIT_BUDGET_MS', 30000),
   statusTimeoutMs: 20000,
   resultTimeoutMs: 180000,
   /** Our own concurrency cap — the service allows 64, but one app must not fill it. */
   maxPending: 20,
-  maxSubmitAttempts: 6,
+  /**
+   * Tries inside that budget. Four second-scale tries ride out a blink; the
+   * budget above is what really ends an unreachable queue.
+   */
+  maxSubmitAttempts: 4,
   /**
    * Consecutive unreadable status reads — at 4 s apart, ~3 min — before we stop
    * following a task. This budget is about the connection, not about the task
@@ -110,11 +121,11 @@ const QUEUE = {
 }
 
 /**
- * The two knobs above can be overridden from the environment so the checks in
- * `tools/` can drive the slow paths — 45 unreadable reads, 4 s apart — in a
- * couple of seconds. Both are unset in normal runs, where the values above are
- * the ones that ship. The floor matters: a stray `GLOW_POLL_MS=1` on someone's
- * machine would turn the poller into a request flood.
+ * The three knobs above can be overridden from the environment so the checks in
+ * `tools/` can drive the slow paths — 45 unreadable reads, 4 s apart, or a 30 s
+ * submit budget — in a couple of seconds. All are unset in normal runs, where the
+ * values above are the ones that ship. The floor matters: a stray `GLOW_POLL_MS=1`
+ * on someone's machine would turn the poller into a request flood.
  */
 function envInt(name, fallback, floor = 50) {
   const raw = Number(process.env[name])
@@ -1292,7 +1303,9 @@ export function apply(ctx, config) {
     const res = await requestQueue('POST', job.submit.path, {
       headers: job.submit.headers,
       body: job.submit.body,
-      timeoutMs: QUEUE.submitTimeoutMs,
+      // One try never outlives the submit budget: the last attempt has to end
+      // with the budget instead of sitting out a full 30 s on top of it.
+      timeoutMs: Math.min(QUEUE.submitTimeoutMs, Math.max(1, submitBudgetLeft(job))),
     })
     const text = res.body.toString('utf8')
     if (res.status === 429) {
@@ -1503,11 +1516,15 @@ export function apply(ctx, config) {
     return `等了 ${Math.round(cfg.imageTimeoutMs / 60000)} 分钟还没拿到结果`
   }
 
-  function finishJob(job, status, error) {
+  function finishJob(job, status, error, options = {}) {
     job.status = status
     job.error = error || ''
     job.finishedAt = Date.now()
-    job.submit = null
+    // A submit that ran out of time or out of tries keeps its body: the panel can
+    // send the very same request again — same Idempotency-Key — without the user
+    // rebuilding it. Every other ending drops it, so a multipart buffer does not
+    // sit in memory for a task nobody will ever retry.
+    if (!options.keepSubmit) job.submit = null
     // Every ending goes through here, so this is the one place a task record
     // has to be written down.
     void persistTaskRecord(job)
@@ -1562,6 +1579,10 @@ export function apply(ctx, config) {
       // Result is still on the server and this plugin stopped watching: the panel
       // offers 继续取回, which works because the task id survived.
       resumable: job.status === 'unretrieved' && Boolean(job.remoteId),
+      // Only a submit that never reached the queue can be sent again, and only
+      // while its body is still here. `submit` itself never leaves this function:
+      // it holds a multipart body and request headers.
+      retryable: job.status === 'failed' && Boolean(job.submit && job.submit.kind === 'queue'),
       refUrls: taskRefUrls(job),
       mode: cfg.imageApiMode,
       request: job.request,
@@ -1718,6 +1739,12 @@ export function apply(ctx, config) {
       prompt: String(request.prompt || ''),
       presetId: String(request.presetId || ''),
       size: String(request.size || ''),
+      // Kept so "填回面板" still works after a restart: an edit refills the
+      // requirement box from the user's own words, not from the composed prompt,
+      // and the roles say what each photo was for.
+      note: String(request.note || ''),
+      verbatim: request.verbatim === true,
+      roles: usableRefRoles(request.roles),
       count: Number(request.batch) || items.length || 1,
       error: job.error || '',
       resultNames: items.map((item) => String(item && item.name ? item.name : '')).filter(Boolean),
@@ -2003,6 +2030,8 @@ export function apply(ctx, config) {
       // A record whose result is still on the server can be picked up again; the
       // panel offers 继续取回 for exactly this status.
       resumable: record.status === 'unretrieved' && Boolean(record.remoteId),
+      // A record on disk has no submit body left, so it can never be retried.
+      retryable: false,
       refUrls: (Array.isArray(record.referenceFiles) ? record.referenceFiles : [])
         .map((name) => /^ref-(\d+)\.png$/.exec(String(name)))
         .filter(Boolean)
@@ -2011,6 +2040,11 @@ export function apply(ctx, config) {
       request: {
         mode: record.kind,
         prompt: String(record.prompt || ''),
+        // The user's own wording and the roles, when the record was written by a
+        // version that saved them; older records simply have no note to fill in.
+        note: String(record.note || ''),
+        verbatim: record.verbatim === true,
+        roles: usableRefRoles(record.roles),
         size: String(record.size || ''),
         presetId: String(record.presetId || ''),
         batch: Number(record.count) || 1,
@@ -2157,6 +2191,27 @@ export function apply(ctx, config) {
     finishJob(job, 'failed', timeoutNote())
   }
 
+  /** When this task's submit phase began; the submit budget counts from here. */
+  function submitPhaseStart(job) {
+    return Number(job.submitStartedAt) || job.createdAt || Date.now()
+  }
+
+  /** How much of the submit budget is left, in milliseconds. */
+  function submitBudgetLeft(job) {
+    return submitPhaseStart(job) + QUEUE.submitBudgetMs - Date.now()
+  }
+
+  /**
+   * Plain words for "the queue never took this task". The last service error is
+   * carried verbatim: that is what tells the user whether the address is wrong
+   * or the network is.
+   */
+  function submitFailureNote(job, error) {
+    const seconds = Math.max(1, Math.round((Date.now() - submitPhaseStart(job)) / 1000))
+    const tries = Math.max(1, Number(job.attempts) || 1)
+    return `${seconds} 秒内试了 ${tries} 次都没能提交到队列服务：${error.message}`
+  }
+
   /** Re-submit with the same Idempotency-Key so a retry cannot produce a second image. */
   async function submitPending() {
     const pending = pendingJobs()
@@ -2175,6 +2230,9 @@ export function apply(ctx, config) {
         continue
       }
       if (job.notBefore && Date.now() < job.notBefore) continue
+      // The first try is what starts the clock: waiting for a local slot is not
+      // the user's network being down, so it must not spend the budget.
+      if (!job.submitStartedAt) job.submitStartedAt = Date.now()
       slots -= 1
       try {
         const accepted = await submitQueueJob(job)
@@ -2211,17 +2269,32 @@ export function apply(ctx, config) {
           finishJob(job, 'failed', error.message)
           continue
         }
-        // A full queue is a wait, not a failure: it must not spend the retry budget.
+        // A full queue is a wait, not a failure: it must not spend the retry
+        // budget, and it must not spend the submit budget either. The queue
+        // answered, so the connection is fine; the wait `Retry-After` asks for
+        // pushes the deadline out by the same amount, which is why a task can
+        // still take its full 30 s once the queue has room again.
         if (error.retryAfterMs) {
+          job.submitStartedAt = Number(job.submitStartedAt || Date.now()) + error.retryAfterMs
           job.notBefore = Date.now() + error.retryAfterMs
           job.note = `队列已满，约 ${Math.max(1, Math.round(error.retryAfterMs / 1000))} 秒后自动重试`
           continue
         }
         job.attempts = (job.attempts || 0) + 1
-        const wait = Math.min(60000, 2000 * Math.pow(2, job.attempts))
+        // Two ways to stop, both about the submit phase only — the task is still
+        // waiting to be sent, so nothing was generated and nothing is owed.
+        const left = submitBudgetLeft(job)
+        if (left <= 0 || job.attempts >= QUEUE.maxSubmitAttempts) {
+          // The body is kept: the same request can go out again from the panel,
+          // under the same Idempotency-Key, once the queue is reachable.
+          finishJob(job, 'failed', submitFailureNote(job, error), { keepSubmit: true })
+          continue
+        }
+        // Second-scale backoff: this phase is measured in seconds, so the next
+        // try is soon — and never later than the budget allows.
+        const wait = Math.min(left, 1000 * Math.pow(2, job.attempts - 1))
         job.notBefore = Date.now() + wait
         job.note = `${error.message}（约 ${Math.max(1, Math.round(wait / 1000))} 秒后自动重试）`
-        if (job.attempts >= QUEUE.maxSubmitAttempts) finishJob(job, 'failed', `提交一直没成功：${error.message}`)
       }
     }
   }
@@ -2293,6 +2366,44 @@ export function apply(ctx, config) {
 
   function newJobId() {
     return `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  }
+
+  /**
+   * Send a failed submit again — as a new task.
+   *
+   * Only the submit phase can be retried, and only while its body is still here:
+   * that request never reached the queue, so no work was started and no image is
+   * owed. The body goes out untouched, with its original Idempotency-Key, which
+   * is what keeps a second try from becoming a second picture on the service.
+   *
+   * The new task gets its own local id on purpose: the old one is already in the
+   * recent list as failed, and two rows sharing one id would each describe a
+   * different state, which is worse than either.
+   */
+  function retryJob(jobId) {
+    const source = jobs.get(String(jobId || ''))
+    if (!source) throw new HttpError(404, '找不到这个任务')
+    if (source.status !== 'failed' || !source.submit || source.submit.kind !== 'queue') {
+      throw new HttpError(409, '这条不能重试，可以从记录里把参数填回面板再提交')
+    }
+    const now = Date.now()
+    const job = {
+      id: newJobId(),
+      kind: source.kind,
+      status: 'queued',
+      label: source.label,
+      createdAt: now,
+      // A retry is a new wait with a new budget, not the leftovers of the old one.
+      submitStartedAt: now,
+      idemKey: source.idemKey,
+      attempts: 0,
+      notBefore: 0,
+      request: source.request,
+      refImages: source.refImages,
+      taskRefFiles: Array.isArray(source.taskRefFiles) ? source.taskRefFiles.slice() : [],
+      submit: source.submit,
+    }
+    return enqueueJob(job)
   }
 
   // ---------------------------------------------------------------- dispatch
@@ -3032,6 +3143,11 @@ export function apply(ctx, config) {
           throw new HttpError(outcome && outcome.missing ? 404 : 409, reason)
         }
         sendJson(res, 200, { job: outcome.job, already: Boolean(outcome.already) })
+        return
+      }
+      if (sub === 'jobs/retry') {
+        const body = await readJsonBody(req)
+        sendJson(res, 200, { job: retryJob(String(body?.id || '')) })
         return
       }
       if (sub === 'favorites') {
