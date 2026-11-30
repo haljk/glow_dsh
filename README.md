@@ -21,11 +21,15 @@
 
 ```powershell
 cd dsh
-npm run verify        # 语法检查 + 全部回归脚本，几秒内跑完
+npm run verify        # 语法检查 + 全部回归脚本，483 项，约 20 秒
 ```
 
 装进 DSH：在「插件」页面用「添加插件」选 **`dsh/` 子目录**（不是仓库根目录），刷新页面后左侧出现「阁楼」。
 配置、三种出图场景、已知限制见 [dsh/README.md](dsh/README.md) 与 [dsh/DESIGN.md](dsh/DESIGN.md)。
+
+> 改完代码怎么生效：**改了 `dsh/index.js` 必须重启 DSH**（Host 半边只在启动时加载，刷新页面不会重载）；
+> 只改 `dsh/client.js` 刷新页面即可。只刷新不重启会留下「界面是新的、后端是旧的」半新状态。
+> 详见 [dsh/README.md](dsh/README.md) 的「维护与发布」。
 
 **安卓版**：
 
@@ -63,18 +67,18 @@ repo: add a root README that says which half lives where
 **插件升版是硬要求**：只要提交里改动了 `dsh/` 下任一文件，同一条提交必须同时做到两件事——把 `dsh/package.json` 的 `version` 往前升一位，并在 [CHANGELOG.md](CHANGELOG.md) 的「DSH 插件」一节补一条同名标题。装了钩子之后这两条不满足就提交不了。
 
 - 升哪一位：修复 → 补丁位；新增能力 → 次版本位；改对外契约 / 破坏兼容 → 主版本位。
-- 手动检查（不看暂存区、看整个工作区）：`cd dsh; npm run version:check`。
+- 手动检查（对照 HEAD，暂存与未暂存的改动都算）：`cd dsh; npm run version:check`。
 - 唯一的例外是确认这次不该留在版本史上（例如纯错别字），可临时 `GLOW_SKIP_VERSION_CHECK=1` 提交，但要在提交信息里说明原因。
-- 打 tag：插件发版用 `dsh-v1.1.0`，安卓发版用 `v1.1.x`。**先构建出真实版本号，再按它打 tag** —— 现有 `v1.1.53` 指向的提交按脚本重算是 `1.1.54`，就是先打 tag 后构建造成的错位。
+- 打 tag：插件发版按 `dsh-v<版本号>` 命名（如 `dsh-v1.2.2`；目前还没打过插件 tag，仓库里只有安卓的 `v1.1.53`），安卓发版用 `v1.1.x`。**先构建出真实版本号，再按它打 tag** —— 现有 `v1.1.53` 指向的提交按脚本重算是 `1.1.54`，就是先打 tag 后构建造成的错位。
 
 ## 每台机器做一次
 
 ```powershell
 cd dsh
-npm run hooks:install     # 装两个提交前钩子：版本没升、或标题没写范围，就不让提交
+npm run hooks:install     # 装两个提交钩子
 ```
 
-两个钩子都只有几行，规则分别写在 `tools/check-version.mjs`（版本与变更记录）和 `tools/check-subject.mjs`（标题格式）里；要改规则改这两个文件即可。
+两个钩子各三行，规则分别写在 `tools/check-version.mjs`（`pre-commit`：版本与变更记录）和 `tools/check-subject.mjs`（`commit-msg`：标题必须是 `范围: 结果`）里；要改规则改这两个文件即可。
 
 ## 文档在哪
 

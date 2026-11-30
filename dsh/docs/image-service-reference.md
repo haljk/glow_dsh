@@ -99,7 +99,9 @@ Long waits are the interesting hazard, because three defaults quietly kill them:
 
 The plugin addresses all three: everything image-related goes through
 `node:http` with short explicit timeouts, generations are background tasks the
-page polls at 2.5 s, and unfinished task ids are written to `~/.glow/jobs.json`
+panel polls at 2.5 s while it is open (once it closes, a window-level watcher
+takes over the same `/jobs` read every 4 s, so a finished picture is still
+announced), and unfinished task ids are written to `~/.glow/jobs.json`
 so a restart resumes polling instead of starting over.
 
 ## Response shape
@@ -181,8 +183,9 @@ Behaviour worth designing around:
   with `Retry-After: 30`. Retrying the same body under the same
   `Idempotency-Key` header cannot produce a second image.
 - **Poll is cheap; waiting is not the client's job.** Every request returns in
-  about a second, so a 4 s poll interval costs nothing and no socket has to stay
-  open for the five minutes an edit takes.
+  about a second, so the 2.5 s panel poll (or the 4 s watcher poll once the panel
+  is closed) costs nothing and no socket has to stay open for the five minutes an
+  edit takes.
 - `response_format` is accepted and ignored: the queue always answers with its
   own `result.png` URL.
 - `Idempotency-Key` is a real header here (up to 128 chars); reuse it when
