@@ -6,6 +6,7 @@ import dev.haljk.glow.core.Density
 import dev.haljk.glow.core.Role
 import dev.haljk.glow.data.GalleryItem
 import dev.haljk.glow.data.GalleryStore
+import dev.haljk.glow.data.JobRequest
 import dev.haljk.glow.data.ResultScenario
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -118,19 +119,42 @@ class RedoTest {
     }
 
     @Test
-    fun `redo with the copies gone says so and leaves the photos alone`() {
+    fun `redo with no copies in hand says so and leaves the attached photos alone`() {
         val app = app()
         seedEdit(store(app), "c-1", keepCopies = false)
         val vm = GlowViewModel(app)
         vm.refreshGallery()
+        vm.addRefs(listOf("content://what-the-user-picked"))
         val item = requireNotNull(vm.activeItems.firstOrNull { it.name == "c-1.png" })
 
         vm.redoWith(item)
 
-        assertTrue("no invented photos", vm.refs.isEmpty())
+        assertEquals("the user's own photo must survive a failed restore", 1, vm.refs.size)
+        assertEquals("content://what-the-user-picked", vm.refs.single().uri)
         assertTrue(
             "it has to say the photos need picking again, not pretend it worked",
             vm.message.orEmpty().contains("照片需要你重新选一次"),
+        )
+    }
+
+    @Test
+    fun `redo with one copy missing reports how many are still missing`() {
+        val app = app()
+        val store = store(app)
+        seedEdit(store, "d-1")
+        val vm = GlowViewModel(app)
+        vm.refreshGallery()
+        val item = requireNotNull(vm.activeItems.firstOrNull { it.name == "d-1.png" })
+        assertEquals(2, item.refFiles.size)
+        // One of the two copies is gone; the record still lists both.
+        File(File(app.filesDir, "gallery"), item.refFiles[1]).delete()
+
+        vm.redoWith(item)
+
+        assertEquals("only the copy that still exists", 1, vm.refs.size)
+        assertEquals(
+            "已取回 1 张参考图，还差 1 张需要你重新选",
+            vm.message,
         )
     }
 
@@ -149,5 +173,25 @@ class RedoTest {
         assertEquals(Role.SUBJECT, vm.refs.single().role)
         assertTrue(vm.refs.single().uri.startsWith("file://"))
         assertEquals("已作为素材加入，可以继续在这张图上改", vm.message)
+    }
+
+    @Test
+    fun `a request carries its round's conditions through the intent json`() {
+        val request = JobRequest(
+            mode = JobRequest.MODE_EDIT,
+            prompt = "以 <Picture 1> 为主体……",
+            note = "换成咖啡馆背景",
+            presetId = "bg-replace",
+            size = "896x1216",
+            seed = 12_345L,
+            count = 1,
+            referenceUris = listOf("file:///data/user/0/dev.haljk.glow/files/gallery/a-1.ref-1.png"),
+            summary = "精修 · 1 张",
+            scenario = ResultScenario.COMBINE,
+            refRoles = listOf(Role.SUBJECT.id, Role.SCENE.id),
+            verbatim = true,
+        )
+
+        assertEquals(request, JobRequest.fromJson(request.toJson()))
     }
 }

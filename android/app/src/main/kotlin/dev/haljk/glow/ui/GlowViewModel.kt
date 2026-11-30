@@ -216,6 +216,10 @@ class GlowViewModel(
             summary = pending.summary,
             resumeRemoteId = pending.remoteId,
             idempotencyKey = pending.idempotencyKey,
+            // Carried through the resume as well: a result collected after the process died
+            // is the same kind of work and must be remembered that way.
+            scenario = pending.scenario,
+            verbatim = pending.verbatim,
         )
         submitting = true
         return try {
@@ -290,6 +294,10 @@ class GlowViewModel(
             resumeRemoteId = record.remoteId,
             resumeTaskId = record.id,
             idempotencyKey = "",
+            // The record knows whether it was an edit, not which edit mode; recording 精修
+            // keeps its redo on the edit screen instead of the text one.
+            scenario = ResultScenario.effective("", record.isEdit),
+            verbatim = false,
         )
         return try {
             GenerationService.start(getApplication(), request)
@@ -607,37 +615,46 @@ class GlowViewModel(
 
     private fun restoreReferences(item: GalleryItem) {
         val limit = maxRefs
-        val wanted = originalFilesOf(item).take(limit)
-        val restored = wanted.mapIndexedNotNull { index, pair ->
-            pair.first.takeIf { it.isFile }?.let { file ->
+        // The record lists what was attached, whether or not the copy still exists; comparing
+        // that against what could actually be read is the only way to say "还差 M 张".
+        val declared = expectedReferences(item)
+        val wanted = declared.take(limit)
+        val restored = wanted.withIndex().mapNotNull { (index, expected) ->
+            expected.file.takeIf { it.isFile }?.let { file ->
                 RefSlot(
                     uri = android.net.Uri.fromFile(file).toString(),
-                    role = pair.second?.let { Role.fromId(it) }
+                    role = expected.roleId?.let { Role.fromId(it) }
                         ?: if (index == 0) Role.SUBJECT else Role.SCENE,
                 )
             }
         }
         if (restored.isEmpty()) {
+            // Nothing in hand: leave whatever the user already attached exactly as it is.
             post("已把当时的要求、尺寸和编号填回来；照片需要你重新选一次")
             return
         }
         refs = restored
         loadDimensions(restored)
         val missing = wanted.size - restored.size
-        post(
-            if (missing > 0) "已取回 ${restored.size} 张参考图，还差 $missing 张需要你重新选"
-            else "已把当时的要求、参考图、尺寸和编号填回来",
-        )
+        val dropped = declared.size - wanted.size
+        val notes = mutableListOf<String>()
+        notes += if (missing > 0) "已取回 ${restored.size} 张参考图，还差 $missing 张需要你重新选"
+        else "已把当时的要求、参考图、尺寸和编号填回来"
+        if (dropped > 0) notes += "另外 $dropped 张没填回来（最多 $limit 张）"
+        post(notes.joinToString("；"))
     }
 
-    /** The original photos behind a result: its own copies first, then the task directory. */
-    private fun originalFilesOf(item: GalleryItem): List<Pair<File, String?>> {
-        val gallery = item.refFiles.mapIndexedNotNull { index, name ->
-            galleryStore.fileOf(name).takeIf { it.isFile }?.let { it to item.refRoles.getOrNull(index) }
+    /** One reference the record says was attached, and the role it was given. */
+    private data class ExpectedRef(val file: File, val roleId: String?)
+
+    /** What the result says it was made from: its own copies first, then the task directory. */
+    private fun expectedReferences(item: GalleryItem): List<ExpectedRef> {
+        val gallery = item.refFiles.mapIndexed { index, name ->
+            ExpectedRef(galleryStore.fileOf(name), item.refRoles.getOrNull(index))
         }
         if (gallery.isNotEmpty()) return gallery
         val record = taskStore.findByResult(item.name) ?: return emptyList()
-        return taskStore.referenceFiles(record.id).map { it to null }
+        return taskStore.referenceFiles(record.id).map { ExpectedRef(it, null) }
     }
 
     /**

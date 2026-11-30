@@ -328,6 +328,14 @@ data class PendingJob(
      * the result is stored without a copy as before.
      */
     val referenceUris: List<String> = emptyList(),
+    /**
+     * The round's conditions, so a resumed job is recorded as the same kind of work.
+     *
+     * Without these, 杀进程重开 or 继续取回 produced results remembered as 文生图: their
+     * 按这张重做 would jump to the text screen and drop the photos.
+     */
+    val scenario: String = "",
+    val verbatim: Boolean = false,
 )
 
 class PendingJobStore(private val directory: File) {
@@ -349,6 +357,8 @@ class PendingJobStore(private val directory: File) {
                 put("isEdit", job.isEdit)
                 put("idempotencyKey", job.idempotencyKey)
                 put("referenceUris", JSONArray(job.referenceUris))
+                put("scenario", job.scenario)
+                put("verbatim", job.verbatim)
             }.toString(2),
         )
     }.isSuccess
@@ -373,6 +383,8 @@ class PendingJobStore(private val directory: File) {
             referenceUris = json.optJSONArray("referenceUris")?.let { array ->
                 buildList { for (i in 0 until array.length()) add(array.optString(i)) }
             } ?: emptyList(),
+            scenario = json.optString("scenario", ""),
+            verbatim = json.optBoolean("verbatim", false),
         )
     }.getOrNull()
 

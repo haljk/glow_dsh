@@ -37,8 +37,11 @@ data class JobRequest(
      * means "make one up when submitting".
      */
     val idempotencyKey: String = "",
-    /** text / retouch / combine; see [ResultScenario]. Recorded so 重做 returns to this mode. */
-    val scenario: String = ResultScenario.TEXT,
+    /**
+     * text / retouch / combine; see [ResultScenario]. Empty means "not stated" — a resumed
+     * job rebuilt from an older pending file — and the service then falls back to the mode.
+     */
+    val scenario: String = "",
     /** Role id per reference photo, in the order they are sent. */
     val refRoles: List<String> = emptyList(),
     /** True when the instruction is the user's own text with no template around it. */
@@ -93,7 +96,7 @@ data class JobRequest(
                 resumeRemoteId = json.optString("resumeRemoteId", ""),
                 resumeTaskId = json.optString("resumeTaskId", ""),
                 idempotencyKey = json.optString("idempotencyKey", ""),
-                scenario = json.optString("scenario", ResultScenario.TEXT),
+                scenario = json.optString("scenario", ""),
                 refRoles = json.optJSONArray("refRoles")?.let { array ->
                     buildList { for (i in 0 until array.length()) add(array.optString(i)) }
                 } ?: emptyList(),

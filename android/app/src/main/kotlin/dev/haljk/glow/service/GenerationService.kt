@@ -30,6 +30,7 @@ import dev.haljk.glow.data.QueueResultItem
 import dev.haljk.glow.data.QueueRetriable
 import dev.haljk.glow.data.QueueState
 import dev.haljk.glow.data.RefImage
+import dev.haljk.glow.data.ResultScenario
 import dev.haljk.glow.data.Settings
 import dev.haljk.glow.data.SettingsStore
 import dev.haljk.glow.data.TaskStore
@@ -210,6 +211,8 @@ class GenerationService : Service() {
                 isEdit = request.isEdit,
                 idempotencyKey = idempotencyKey,
                 referenceUris = request.referenceUris,
+                scenario = request.scenario,
+                verbatim = request.verbatim,
             ),
         )
 
@@ -467,7 +470,10 @@ class GenerationService : Service() {
                 // The conditions of this round are written onto the result itself: 重做 reads
                 // them back, and without them a redo would re-wrap the wording in a template
                 // it was written without, or send a 合成 result back into 精修.
-                scenario = request.scenario,
+                // A resumed request carries no scenario when it came from an older pending
+                // file; the mode fallback keeps a recovered 精修 result from being recorded
+                // as a plain generation.
+                scenario = ResultScenario.effective(request.scenario, request.isEdit),
                 refRoles = request.refRoles,
                 verbatim = request.verbatim,
             )

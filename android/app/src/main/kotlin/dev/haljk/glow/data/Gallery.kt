@@ -22,6 +22,21 @@ object ResultScenario {
     const val TEXT = "text"
     const val RETOUCH = "retouch"
     const val COMBINE = "combine"
+
+    /**
+     * The mode to record for a result, tolerating a record that never named one.
+     *
+     * An empty value means "unknown": sidecars written before this field existed, and the
+     * pending file of a job that was resumed. Falling back to the job's own mode keeps a
+     * recovered 精修 result from being remembered as 文生图 — which would make 按这张重做
+     * drop the photos and re-send a composed instruction as a plain description.
+     * 精修 and 合成 cannot be told apart from the flag alone, so an unknown edit is recorded
+     * as 精修: the closer of the two, and the one reachable by a single tap.
+     */
+    fun effective(scenario: String, isEdit: Boolean): String = when (scenario) {
+        TEXT, RETOUCH, COMBINE -> scenario
+        else -> if (isEdit) RETOUCH else TEXT
+    }
 }
 
 data class GalleryItem(
@@ -240,11 +255,12 @@ class GalleryStore(private val directory: File) {
             archived = json?.optBoolean("archived", false) ?: false,
             refFiles = refs,
             isEdit = inferredEdit,
-            // Old sidecars have none of these: a result without the field came from 文生图
-            // and had no named photos, which is exactly what the defaults say.
-            scenario = json?.optString("scenario", "")?.ifEmpty {
-                if (inferredEdit) ResultScenario.RETOUCH else ResultScenario.TEXT
-            } ?: if (inferredEdit) ResultScenario.RETOUCH else ResultScenario.TEXT,
+            // Old sidecars name no scenario: an edit is recorded as 精修, a plain generation
+            // as 文生图. Nothing is rewritten on disk — 重做 just needs a usable mode.
+            scenario = ResultScenario.effective(
+                json?.optString("scenario", "").orEmpty(),
+                inferredEdit,
+            ),
             refRoles = json?.optJSONArray("refRoles")?.let { array ->
                 buildList { for (i in 0 until array.length()) add(array.optString(i)) }
             } ?: emptyList(),
