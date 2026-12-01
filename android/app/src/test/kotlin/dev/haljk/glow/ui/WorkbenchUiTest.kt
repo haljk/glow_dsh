@@ -9,7 +9,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import dev.haljk.glow.data.JobRegistry
 import dev.haljk.glow.ui.theme.GlowTheme
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,6 +44,49 @@ class WorkbenchUiTest {
         compose.setContent { GlowTheme { GlowApp(vm) } }
         compose.waitForIdle()
         return vm
+    }
+
+    @After
+    fun clearRegistry() {
+        // The registry is process-wide; a finished job left behind would leak into the
+        // next test's screen.
+        JobRegistry.clear()
+    }
+
+    private fun seedFinishedJob() {
+        JobRegistry.start("t-1", "生成 · 1 张", 1)
+        JobRegistry.submitted("job-1")
+        JobRegistry.finish(1, listOf("20261130-1.png"))
+    }
+
+    /**
+     * 已生成 belongs at the top.
+     *
+     * It used to sit in the bottom bar, which is the strip the keyboard fights over: the
+     * bar grew by a keyboard's height and left a solid band over the instruction box, and
+     * the primary action disappeared for as long as the message stayed.
+     */
+    @Test
+    fun `a finished job reports at the top and leaves the primary action at the bottom`() {
+        seedFinishedJob()
+        launch()
+
+        compose.onNodeWithText("已生成").assertIsDisplayed()
+        compose.onNodeWithText("查看").assertIsDisplayed()
+        compose.onNodeWithText("生成图片").assertIsDisplayed()
+    }
+
+    @Test
+    fun `the finished strip withdraws by itself`() {
+        seedFinishedJob()
+        launch()
+        compose.onNodeWithText("已生成").assertIsDisplayed()
+
+        // No 关闭 to hunt for: it goes away on its own.
+        compose.mainClock.advanceTimeBy(11_000)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("已生成").assertDoesNotExist()
     }
 
     @Test

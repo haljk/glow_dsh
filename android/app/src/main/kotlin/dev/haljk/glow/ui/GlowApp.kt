@@ -31,13 +31,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -98,6 +102,7 @@ import androidx.compose.ui.focus.focusRequester
 import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.FavoriteStore
 import dev.haljk.glow.data.JobRegistry
+import kotlinx.coroutines.delay
 import dev.haljk.glow.ui.theme.ContentMaxWidth
 import dev.haljk.glow.ui.theme.glow
 
@@ -214,10 +219,20 @@ private fun WorkbenchScreen(
     var progressMinimized by remember(job?.id) { mutableStateOf(false) }
     val newestItemId = vm.activeItems.firstOrNull()?.name
     LaunchedEffect(job?.id, job?.stage) {
-        if (job?.stage == JobRegistry.Stage.FAILED) {
-            val reason = job?.message?.takeIf { it.isNotBlank() } ?: "这次没生成成功"
-            snackbar.showSnackbar(message = reason, actionLabel = "重试", duration = SnackbarDuration.Long)
-            JobRegistry.clear()
+        when (job?.stage) {
+            JobRegistry.Stage.FAILED -> {
+                val reason = job?.message?.takeIf { it.isNotBlank() } ?: "这次没生成成功"
+                snackbar.showSnackbar(message = reason, actionLabel = "重试", duration = SnackbarDuration.Long)
+                JobRegistry.clear()
+            }
+            // 已生成 withdraws by itself: the message said everything it had to say, and
+            // making the user tap 关闭 to get the screen back was the other half of the
+            // complaint. The result is already on the shelf above.
+            JobRegistry.Stage.DONE -> {
+                delay(DONE_STRIP_VISIBLE_MILLIS)
+                if (JobRegistry.current.value?.id == job?.id) JobRegistry.clear()
+            }
+            else -> Unit
         }
     }
 
@@ -275,76 +290,62 @@ private fun WorkbenchScreen(
                         // an invisible edge; the outline role is the 3:1 boundary.
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
                 )
+                JobStatusStrip(
+                    job = job,
+                    showProgress = job?.isActive == true && !progressMinimized,
+                    newestItemId = newestItemId,
+                    onOpenItem = onOpenItem,
+                    onBackground = { progressMinimized = true },
+                    onCancel = {
+                        JobRegistry.requestCancel()
+                        vm.post("如果还在排队，会取消；已经开跑就停止等待，结果跑完会自动保存")
+                    },
+                    onRetrieve = { vm.recoverPending() },
+                )
             }
         },
         bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
-                Column(Modifier.fillMaxWidth().imePadding()) {
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        // Bar and page are 1.08:1 apart, so scrolled text was cut by
-                        // an invisible edge; the outline role is the 3:1 boundary.
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                    )
+            // Only the action lives down here now. The status strip moved under the title
+            // bar: the bottom is the strip the keyboard fights over, and a running job, a
+            // finished one and an open keyboard could not share it (a finished job left a
+            // keyboard-height band of solid surface sitting over the editor).
+            //
+            // The inset padding sits OUTSIDE the surface on purpose: if the platform reports
+            // a taller keyboard than it draws, the surplus stays transparent instead of
+            // turning into a coloured band.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+            ) {
+                Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                         Column(
                             Modifier
                                 .widthIn(max = ContentMaxWidth)
                                 .fillMaxWidth()
-                                .navigationBarsPadding()
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                         ) {
-                            when {
-                                // Running: the bar becomes the progress surface.
-                                busy && !progressMinimized -> JobProgressBar(
-                                    job!!,
-                                    onBackground = { progressMinimized = true },
-                                    onCancel = {
-                                        JobRegistry.requestCancel()
-                                        vm.post("如果还在排队，会取消；已经开跑就停止等待，结果跑完会自动保存")
-                                    },
+                            if (blocked != null) {
+                                Text(
+                                    blocked,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                job != null && job!!.stage == JobRegistry.Stage.UNRETRIEVED ->
-                                    JobRetrieveBar(
-                                        snapshot = job!!,
-                                        onRetrieve = { vm.recoverPending() },
-                                        onDismiss = { JobRegistry.clear() },
-                                    )
-                                job != null && job!!.stage == JobRegistry.Stage.DONE ->
-                                    JobDoneBar(
-                                        onView = newestItemId?.let { name -> { onOpenItem(name) } },
-                                        onDismiss = { JobRegistry.clear() },
-                                    )
-                                else -> {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 20.dp),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        if (blocked != null) {
-                                            Text(
-                                                blocked,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    PrimaryAction(
-                                        label = when {
-                                            vm.scenario == Scenario.TEXT -> "生成图片"
-                                            vm.scenario == Scenario.RETOUCH -> "开始精修"
-                                            else -> "开始合成"
-                                        },
-                                        enabled = blocked == null,
-                                        busy = false,
-                                        onClick = { vm.submit() },
-                                    )
-                                }
+                                Spacer(Modifier.height(6.dp))
                             }
+                            PrimaryAction(
+                                label = when {
+                                    vm.scenario == Scenario.TEXT -> "生成图片"
+                                    vm.scenario == Scenario.RETOUCH -> "开始精修"
+                                    else -> "开始合成"
+                                },
+                                enabled = blocked == null,
+                                busy = false,
+                                onClick = { vm.submit() },
+                            )
                         }
                     }
                 }
@@ -1487,44 +1488,157 @@ private fun JobQueueScreen(
     }
 }
 
+/** How long 已生成 stays before it withdraws by itself. */
+private const val DONE_STRIP_VISIBLE_MILLIS = 10_000L
+
 /**
- * The bar for a task the server still owns but we could not finish collecting.
+ * Job state, in one line under the title bar.
  *
- * Deliberately not styled as an error: nothing failed, the phone lost the connection
- * (or the process) at the wrong moment, and the task id is on disk. 继续取回 therefore
- * re-attaches to the very same server-side task instead of paying for a second生成.
+ * It used to live in the bottom bar, which is exactly the strip the keyboard and the
+ * editor fight over: a running job, a finished one and an open keyboard could not share
+ * it — a finished job left a keyboard-height band of solid surface sitting over the
+ * editor, and the only way to get that space back was to tap 关闭. Status is something you
+ * read, so it belongs at the top; the bottom is left to the one control the thumb reaches
+ * for. 已生成 also withdraws by itself after [DONE_STRIP_VISIBLE_MILLIS].
  */
 @Composable
-private fun JobRetrieveBar(
-    snapshot: JobRegistry.Snapshot,
+private fun JobStatusStrip(
+    job: JobRegistry.Snapshot?,
+    showProgress: Boolean,
+    newestItemId: String?,
+    onOpenItem: (String) -> Unit,
+    onBackground: () -> Unit,
+    onCancel: () -> Unit,
     onRetrieve: () -> Unit,
-    onDismiss: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth()) {
-        Text("结果还在服务端，没取回来", style = MaterialTheme.typography.titleSmall)
-        Text(
-            snapshot.message.ifBlank { "任务还在服务端，随时可以取回" },
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = onRetrieve,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) { Text("继续取回") }
-            Button(
-                onClick = onDismiss,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-            ) { Text("以后再说") }
+    val stage = job?.stage
+    val running = showProgress && job != null && job.isActive
+    val visible = running || stage == JobRegistry.Stage.UNRETRIEVED || stage == JobRegistry.Stage.DONE
+    if (!visible) return
+
+    // A running job needs a clock that keeps moving: the elapsed time is the only proof
+    // that the thing is alive.
+    var now by remember(job?.id) { mutableStateOf(System.currentTimeMillis()) }
+    if (running) {
+        LaunchedEffect(job?.id) {
+            while (true) {
+                delay(1000)
+                now = System.currentTimeMillis()
+            }
         }
     }
+
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+        )
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier
+                    .widthIn(max = ContentMaxWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                when {
+                    running && job != null -> RunningStrip(
+                        job = job,
+                        now = now,
+                        onBackground = onBackground,
+                        onCancel = onCancel,
+                    )
+
+                    stage == JobRegistry.Stage.UNRETRIEVED && job != null -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("结果还在服务端", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                job.message.ifBlank { "任务在服务端，随时可以取回" },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(onClick = onRetrieve, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text("继续取回", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+
+                    else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "已生成",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { newestItemId?.let(onOpenItem) },
+                            enabled = newestItemId != null,
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) { Text("查看", color = MaterialTheme.colorScheme.primary) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunningStrip(
+    job: JobRegistry.Snapshot,
+    now: Long,
+    onBackground: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val elapsed = ((now - job.startedAt) / 1000).coerceAtLeast(0).toInt()
+    val title = when (job.stage) {
+        JobRegistry.Stage.QUEUED ->
+            if (job.queuePosition > 0) "排队中 · 第 ${job.queuePosition} 位" else "排队中"
+
+        JobRegistry.Stage.RUNNING ->
+            if (job.percent > 0) "正在生成 · ${job.percent}%" else "正在生成"
+
+        else -> "正在处理"
+    }
+    val timing = if (job.etaSeconds > 0) {
+        "约剩 ${mmss(job.etaSeconds)} · 已用 ${mmss(elapsed)}"
+    } else {
+        "已用 ${mmss(elapsed)}"
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    timing,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // 后台 hides the strip; the chip in the title bar keeps the job reachable.
+            TextButton(onClick = onBackground, modifier = Modifier.heightIn(min = 44.dp)) {
+                Text("后台", color = MaterialTheme.colorScheme.primary)
+            }
+            TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 44.dp)) {
+                Text("取消", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        if (job.percent > 0) {
+            LinearProgressIndicator(
+                progress = { job.percent / 100f },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+            )
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+        }
+    }
+}
+
+private fun mmss(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    return "${safe / 60}:${(safe % 60).toString().padStart(2, '0')}"
 }
 
 /**
