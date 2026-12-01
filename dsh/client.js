@@ -325,18 +325,20 @@ window.__ModuleLoader__.load({
     // -------------------------------------------------------------- pdf export
 
     /**
-     * One A4 page in points. Every exported page is a picture of exactly this
-     * shape, so the reader never lays anything out — which is also why Chinese
-     * needs no embedded font: the words are already painted into the image.
+     * One A4 page in points. A page carries nothing but a picture — no title,
+     * no caption — so the reader lays nothing out, which is also why Chinese
+     * needs no embedded font: the ink is already in the image.
      */
-    const PDF_PAGE = { width: 595, height: 842, margin: 24 }
+    const PDF_PAGE = { width: 595, height: 842 }
     /** Clarity: the page raster's long edge, and so the picture's ceiling too. */
     const PDF_TIERS = [
       { id: 'phone', label: '手机看', maxEdge: 1600 },
       { id: 'full', label: '原始', maxEdge: 2560 },
     ]
-    /** One export carries this many pictures at most. */
-    const PDF_BATCH_LIMIT = 50
+    /** One file carries this many pictures; a longer pick becomes more files. */
+    const PDF_GROUP_SIZE = 50
+    /** A gap between two files: a burst of downloads reads as a pop-up storm. */
+    const PDF_GAP_MS = 300
     /** 范围：the three values the history route already understands. */
     const EXPORT_RANGES = [
       { id: '0', label: '未归档' },
@@ -355,19 +357,13 @@ window.__ModuleLoader__.load({
         '-' + pad(date.getHours()) + pad(date.getMinutes())
     }
 
-    function pdfFileName(count, now) {
-      return '阁楼导出-' + pdfStamp(now || new Date()) + '-' + count + '张.pdf'
-    }
-
-    /** When a picture was made, in the words the line under it uses. */
-    function pdfDate(stamp) {
-      const value = Number(stamp)
-      if (!value) return ''
-      const date = new Date(value)
-      if (Number.isNaN(date.getTime())) return ''
-      const pad = (n) => String(n).padStart(2, '0')
-      return date.getFullYear() + '年' + (date.getMonth() + 1) + '月' + date.getDate() + '日 ' +
-        pad(date.getHours()) + ':' + pad(date.getMinutes())
+    /**
+     * `阁楼导出-20261201-1315-12张.pdf`, and when the pick needed more than one
+     * file `阁楼导出-20261201-1315-第1组共3组-50张.pdf`, so they sort together.
+     */
+    function pdfFileName(count, now, group) {
+      const part = group ? '第' + group.index + '组共' + group.total + '组-' : ''
+      return '阁楼导出-' + pdfStamp(now || new Date()) + '-' + part + count + '张.pdf'
     }
 
     /** Bytes of an ASCII string: the PDF body carries nothing else. */
@@ -465,6 +461,11 @@ window.__ModuleLoader__.load({
       setTimeout(() => URL.revokeObjectURL(url), 0)
     }
 
+    /** Hold the next download back a moment, so the browser sees them one by one. */
+    function pdfPause(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms))
+    }
+
     /** A blank A4 page at the chosen clarity, measured in canvas pixels. */
     function blankPage(tier) {
       const height = tier.maxEdge
@@ -476,7 +477,7 @@ window.__ModuleLoader__.load({
       if (!context) throw new Error('这台设备画不出图来')
       context.fillStyle = '#ffffff'
       context.fillRect(0, 0, width, height)
-      return { canvas, context, width, height, unit: height / PDF_PAGE.height }
+      return { canvas, context, width, height }
     }
 
     /** The JPEG bytes of one finished page. */
@@ -499,112 +500,24 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /** Break `text` into at most `limit` lines that fit `width` pixels. */
-    function wrapText(context, text, width, limit) {
-      const chars = Array.from(String(text || ''))
-      const lines = []
-      let line = ''
-      for (let index = 0; index < chars.length; index += 1) {
-        const next = line + chars[index]
-        if (line && context.measureText(next).width > width) {
-          lines.push(line)
-          if (lines.length === limit) {
-            // No room left: the last line ends with an ellipsis.
-            lines[limit - 1] = lines[limit - 1].slice(0, -1) + '…'
-            return lines
-          }
-          line = chars[index]
-        } else {
-          line = next
-        }
-      }
-      if (line) lines.push(line)
-      return lines
-    }
-
-    /** What a page says under its picture: when, how big, how long, what was asked. */
-    function captionOf(item) {
-      const parts = []
-      const date = pdfDate(item.createdAt)
-      if (date) parts.push(date)
-      if (item.size) parts.push(prettySize(item.size))
-      if (item.seconds) parts.push('用时 ' + formatDuration(item.seconds))
-      const asked = humanisePrompt(item.note || item.prompt || '')
-      return { meta: parts.join(' · '), asked: String(asked).trim() }
-    }
-
-    /** The page of one result: the picture as large as the page allows. */
-    function paintResultPage(item, bitmap, tier) {
+    /**
+     * The page of one picture, and nothing else: no caption, no label, no rule.
+     * The picture keeps its shape and is made as large as the sheet allows, so
+     * it touches two opposite edges and is never cropped.
+     */
+    function paintImagePage(bitmap, tier) {
       const page = blankPage(tier)
-      const { context, width, height, unit } = page
-      const margin = Math.round(PDF_PAGE.margin * unit)
-      const leading = Math.round(15 * unit)
-      const textWidth = width - margin * 2
-      const caption = captionOf(item)
-      context.font = Math.round(11 * unit) + 'px sans-serif'
-      const lines = []
-      if (caption.meta) lines.push(caption.meta)
-      if (caption.asked) lines.push(...wrapText(context, caption.asked, textWidth, 2))
-      const captionHeight = lines.length * leading + Math.round(6 * unit)
-      // The picture takes what is left: scaled to fit, never cropped.
-      const boxHeight = height - margin * 2 - captionHeight
-      const fit = Math.min(textWidth / bitmap.width, boxHeight / bitmap.height)
+      const { context, width, height } = page
+      const fit = Math.min(width / bitmap.width, height / bitmap.height)
       const drawWidth = Math.max(1, Math.round(bitmap.width * fit))
       const drawHeight = Math.max(1, Math.round(bitmap.height * fit))
       context.drawImage(
         bitmap,
         Math.round((width - drawWidth) / 2),
-        margin + Math.round((boxHeight - drawHeight) / 2),
+        Math.round((height - drawHeight) / 2),
         drawWidth,
         drawHeight,
       )
-      context.fillStyle = '#333333'
-      context.textBaseline = 'top'
-      let y = height - margin - lines.length * leading
-      for (const line of lines) {
-        context.fillText(line, margin, y)
-        y += leading
-      }
-      return pageJpeg(page)
-    }
-
-    /** The page of one result's original: left the source, right the outcome. */
-    function paintComparePage(item, original, bitmap, tier) {
-      const page = blankPage(tier)
-      const { context, width, height, unit } = page
-      const margin = Math.round(PDF_PAGE.margin * unit)
-      const gap = Math.round(16 * unit)
-      const labelHeight = Math.round(22 * unit)
-      const caption = captionOf(item)
-      const footHeight = caption.meta ? Math.round(18 * unit) : 0
-      const columnWidth = (width - margin * 2 - gap) / 2
-      const boxTop = margin + labelHeight
-      const boxHeight = height - boxTop - margin - footHeight
-      context.fillStyle = '#333333'
-      context.textBaseline = 'top'
-      const labels = ['原图', '结果']
-      const images = [original, bitmap]
-      for (let index = 0; index < 2; index += 1) {
-        const left = margin + index * (columnWidth + gap)
-        context.font = Math.round(12 * unit) + 'px sans-serif'
-        const labelWidth = context.measureText(labels[index]).width
-        context.fillText(labels[index], Math.round(left + (columnWidth - labelWidth) / 2), margin)
-        const image = images[index]
-        const fit = Math.min(columnWidth / image.width, boxHeight / image.height)
-        const drawWidth = Math.max(1, Math.round(image.width * fit))
-        const drawHeight = Math.max(1, Math.round(image.height * fit))
-        context.drawImage(
-          image,
-          Math.round(left + (columnWidth - drawWidth) / 2),
-          boxTop + Math.round((boxHeight - drawHeight) / 2),
-          drawWidth,
-          drawHeight,
-        )
-      }
-      if (caption.meta) {
-        context.font = Math.round(9 * unit) + 'px sans-serif'
-        context.fillText(caption.meta, margin, height - margin - footHeight)
-      }
       return pageJpeg(page)
     }
 
@@ -3812,25 +3725,13 @@ window.__ModuleLoader__.load({
           })
         }
 
-        /** 全选：当前范围里的全部，连同之前勾的；超过上限只留前 50 张。 */
+        /** 全选：当前范围里的全部，连同之前勾的；选择不设上限，导出时按组分文件。 */
         function pickAll() {
           if (batchBusyRef.current) return
           const next = Object.assign({}, batchPicked)
-          let room = PDF_BATCH_LIMIT - Object.keys(next).length
-          let clipped = 0
-          for (const item of batchItems) {
-            if (next[item.name]) continue
-            if (room > 0) {
-              next[item.name] = item
-              room -= 1
-            } else {
-              clipped += 1
-            }
-          }
+          for (const item of batchItems) next[item.name] = item
           setBatchPicked(next)
-          setBatchNote(
-            clipped > 0 ? '一次最多导出 ' + PDF_BATCH_LIMIT + ' 张，已选前 ' + PDF_BATCH_LIMIT + ' 张' : '',
-          )
+          setBatchNote('')
         }
 
         function clearPicked() {
@@ -3852,18 +3753,20 @@ window.__ModuleLoader__.load({
           return bitmap
         }
 
-        /** The 1–2 pages of one result: the picture, then its comparison. */
+        /**
+         * The pages of one result: its original first (only the first one, the
+         * same one the viewer's comparison shows), then the result itself.
+         */
         async function pagesOf(item, tier) {
           const result = await fetchBitmap(item.fileUrl)
           try {
-            const pages = [await paintResultPage(item, result, tier)]
-            // Only the first original, exactly like the viewer's comparison.
+            const pages = []
             const refUrl = refCopyUrlsOf(item)[0]
             if (refUrl) {
               try {
                 const original = await fetchBitmap(refUrl)
                 try {
-                  pages.push(await paintComparePage(item, original, result, tier))
+                  pages.push(await paintImagePage(original, tier))
                 } finally {
                   if (original.close) original.close()
                 }
@@ -3871,6 +3774,7 @@ window.__ModuleLoader__.load({
                 // The original is gone: the result page still stands on its own.
               }
             }
+            pages.push(await paintImagePage(result, tier))
             return pages
           } finally {
             if (result.close) result.close()
@@ -3878,50 +3782,70 @@ window.__ModuleLoader__.load({
         }
 
         /**
-         * Paint every picked picture into its own page and hand back one PDF.
-         * A picture that cannot be read is skipped and named: one dead file must
-         * not cost the user the other forty-nine.
+         * Paint every picked picture, then hand the files over: one PDF per
+         * `PDF_GROUP_SIZE` pictures, each after a short gap, so a long pick
+         * still arrives in files a reader can open. A picture that cannot be
+         * read is skipped and named: one dead file must not cost the user the
+         * other fifty.
          */
         async function exportBatch() {
           if (batchBusyRef.current) return
-          const pickedAll = Object.keys(batchPicked).map((name) => batchPicked[name])
-          // Picking across ranges can add up past the ceiling. Say so instead of
-          // quietly shipping fewer pages than the user ticked.
-          const overLimit = Math.max(0, pickedAll.length - PDF_BATCH_LIMIT)
-          const wanted = pickedAll.slice(0, PDF_BATCH_LIMIT)
-          if (wanted.length === 0) return
+          const picked = Object.keys(batchPicked).map((name) => batchPicked[name])
+          if (picked.length === 0) return
           const tier = pdfTier(batchTier)
+          // Fixed-size slices, not grouping by a key: every file gets 50 (or 1).
+          const groups = []
+          for (let at = 0; at < picked.length; at += PDF_GROUP_SIZE) {
+            groups.push(picked.slice(at, at + PDF_GROUP_SIZE))
+          }
+          const now = new Date()
           batchBusyRef.current = true
           setBatchBusy(true)
-          const pages = []
           const missing = []
           let exported = 0
+          let files = 0
           try {
-            for (let index = 0; index < wanted.length; index += 1) {
-              const item = wanted[index]
-              setBatchNote('正在导出 ' + (index + 1) + '/' + wanted.length + '…')
-              try {
-                const itemPages = await pagesOf(item, tier)
-                pages.push(...itemPages)
-                exported += 1
-              } catch {
-                missing.push(item.name)
+            for (let group = 0; group < groups.length; group += 1) {
+              const slice = groups[group]
+              const pages = []
+              let taken = 0
+              for (let index = 0; index < slice.length; index += 1) {
+                const item = slice[index]
+                setBatchNote(
+                  '正在导出 ' + (group + 1) + '/' + groups.length + ' 份 · 第 ' +
+                    (index + 1) + '/' + slice.length + ' 张…',
+                )
+                try {
+                  pages.push(...(await pagesOf(item, tier)))
+                  taken += 1
+                } catch {
+                  missing.push(item.name)
+                }
               }
+              if (pages.length === 0) continue
+              // One file at a time: the gap is what keeps the browser from
+              // treating the whole batch as a pop-up storm.
+              if (files > 0) await pdfPause(PDF_GAP_MS)
+              savePdfFile(
+                buildPdf(pages),
+                pdfFileName(taken, now, groups.length > 1 ? { index: group + 1, total: groups.length } : null),
+              )
+              files += 1
+              exported += taken
             }
-            if (pages.length === 0) {
+            if (files === 0) {
               failToast('一张都没取到，没有导出：' + missing.slice(0, 3).join('、'))
               return
             }
-            savePdfFile(buildPdf(pages), pdfFileName(exported))
             setBatchOn(false)
             setBatchPicked({})
             setBatchNote('')
-            const over = overLimit > 0 ? '，超出一次上限的 ' + overLimit + ' 张没有导出' : ''
+            const counts = '已导出 ' + exported + ' 张，共 ' + files + ' 份'
             if (missing.length > 0) {
               const names = missing.slice(0, 3).join('、') + (missing.length > 3 ? ' 等' : '')
-              failToast('已导出 ' + exported + ' 张，' + missing.length + ' 张没取到（' + names + '）' + over)
+              failToast(counts + '，' + missing.length + ' 张没取到（' + names + '）')
             } else {
-              notify('已导出 ' + exported + ' 张' + over)
+              notify(counts)
             }
           } finally {
             batchBusyRef.current = false
@@ -4109,7 +4033,7 @@ window.__ModuleLoader__.load({
               {
                 type: 'button', className: 'mw-btn tiny', style: { marginLeft: 'auto' },
                 'aria-pressed': batchOn, disabled: batchBusy,
-                title: batchOn ? '退出勾选，回到看图的用法' : '勾几张，拼成一个 PDF（手机上好翻）',
+                title: batchOn ? '退出勾选，回到看图的用法' : '勾几张，拼成 PDF（每 50 张一份，手机上好翻）',
                 onClick: toggleBatch,
               },
               '批量导出',

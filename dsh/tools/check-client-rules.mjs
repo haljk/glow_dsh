@@ -213,6 +213,10 @@ globalThis.window = {
  * An exported PDF page is a picture painted on a canvas. This fake DOM has no
  * real canvas, so here is the smallest one that lets the panel's own code run:
  * it records what was drawn and written, and hands a fixed fake JPEG back.
+ *
+ * A draw is recorded with the picture's source address and the rectangle it was
+ * given, so the assertions can tell the original page from the result page and
+ * measure how much of the sheet the picture took.
  */
 const canvasPages = []
 const downloads = []
@@ -231,8 +235,16 @@ function fakeCanvas() {
         fillStyle: '#000000',
         font: '10px sans-serif',
         textBaseline: 'alphabetic',
-        drawImage(image, ...rest) {
-          canvas.draws.push({ image, args: rest })
+        drawImage(image, dx, dy, dw, dh) {
+          canvas.draws.push({
+            src: String((image && image.src) || ''),
+            w: Number(image && image.width) || 0,
+            h: Number(image && image.height) || 0,
+            dx,
+            dy,
+            dw,
+            dh,
+          })
         },
         fillRect() {},
         fillText(text, x, y) {
@@ -263,7 +275,9 @@ function fakeCanvas() {
         type,
         quality,
         texts: canvas.texts.slice(),
-        draws: canvas.draws.length,
+        // How many times the page asked for text: a page of pictures only is 0.
+        fillTexts: canvas.texts.length,
+        draws: canvas.draws.slice(),
         bytes,
       })
       setTimeout(() => {
@@ -411,7 +425,8 @@ globalThis.URL.revokeObjectURL = (url) => {
 /** Drawing needs the size first: read it off the fake PNG header. */
 globalThis.createImageBitmap = async (blob) => {
   const size = pngSizeOfBytes(blob && blob.bytes)
-  return { width: size.w, height: size.h, close() {} }
+  // The address rides along, so a drawn page can be traced back to its file.
+  return { width: size.w, height: size.h, src: String((blob && blob.url) || ''), close() {} }
 }
 
 /**
@@ -524,7 +539,7 @@ globalThis.fetch = async (url, init) => {
       ok: true,
       status: 200,
       text: async () => '',
-      blob: async () => ({ size: bytes.length, type: 'image/png', bytes }),
+      blob: async () => ({ size: bytes.length, type: 'image/png', bytes, url: target }),
     }
   }
   const payload = JSON.stringify(reply.body || {})
@@ -2100,14 +2115,15 @@ function barButton(tree, label) {
 
 /**
  * The export runs fetch → blob → bitmap → canvas → toBlob → PDF → download, so
- * waiting a fixed number of turns would be a guess. Wait until the file exists.
+ * waiting a fixed number of turns would be a guess. Wait until the expected
+ * number of files exists — a long pick is several files, each after a pause —
+ * then give the download's own clean-up timer a turn to fire.
  */
-async function settleExport(before, rounds = 900) {
+async function settleExport(before, expect = 1, rounds = 4000) {
   for (let round = 0; round < rounds; round += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0))
-    if (blobUrls.length > before) {
-      // One more turn, so the download's own clean-up timer can fire.
-      await new Promise((resolve) => setTimeout(resolve, 0))
+    if (blobUrls.length >= before + expect) {
+      for (let quiet = 0; quiet < 3; quiet += 1) await new Promise((resolve) => setTimeout(resolve, 0))
       return
     }
   }
@@ -2168,6 +2184,30 @@ function pdfStreamProblem(text) {
 /** Text drawn on every page, in the order the pages were painted. */
 function paintedTexts() {
   return canvasPages.reduce((list, page) => list.concat(page.texts.map((entry) => entry.text)), [])
+}
+
+/** How many times the pages asked for text at all: pictures only means 0. */
+function paintedTextCalls() {
+  return canvasPages.reduce((sum, page) => sum + page.fillTexts, 0)
+}
+
+/** Which file each page drew, in page order; '' when a page drew nothing. */
+function pageSources(pages = canvasPages) {
+  return pages.map((page) => (page.draws[0] && page.draws[0].src) || '')
+}
+
+/** The n-th file of one export: its bytes, its download name and its pages. */
+function fileAt(start, index) {
+  const entry = blobUrls[start + index]
+  const download = downloads[start + index]
+  const bytes = (entry && entry.blob && entry.blob.bytes) || new Uint8Array(0)
+  return {
+    name: String((download && download.download) || ''),
+    type: String((entry && entry.blob && entry.blob.type) || ''),
+    href: String((download && download.href) || ''),
+    bytes,
+    pdf: pdfCounts(bytes),
+  }
 }
 
 /**
@@ -2275,7 +2315,7 @@ tree = paint()
 check('「清空」回到 0 张', batchText(tree).includes('已选 0 张'), batchText(tree))
 check('「清空」后导出按钮禁用', barButton(tree, '导出 PDF').props.disabled === true)
 
-// ---- ④ 导出两张（其中一张有参考图）：结果页 + 对比页 = 3 页
+// ---- ④ 导出两张（其中一张有参考图）：一页一张图 = 3 页，参考图排在那张结果前
 barButton(tree, '全选').props.onClick()
 tree = paint()
 const readsBefore = fileReads()
@@ -2284,7 +2324,7 @@ barButton(tree, '导出 PDF').props.onClick()
 await settleExport(blobsBefore)
 tree = paint()
 check('导出后退出勾选模式', !batchBar(tree), batchText(tree))
-check('导出后提示「已导出 2 张」', toastText(tree).includes('已导出 2 张'), toastText(tree))
+check('导出后提示「已导出 2 张，共 1 份」', toastText(tree).includes('已导出 2 张，共 1 份'), toastText(tree))
 check(
   '每张结果图都请求了 /file/<名字>',
   requests.includes('/api/glow/file/export-cat.png') && requests.includes('/api/glow/file/export-sea.png'),
@@ -2297,33 +2337,78 @@ const pdfBlob = lastBlob()
 check('产生了一个 application/pdf 的 blob', Boolean(pdfBlob) && pdfBlob.blob.type === 'application/pdf', String(pdfBlob && pdfBlob.blob.type))
 const pdfDownload = lastDownload()
 check(
-  '文件名是「阁楼导出-YYYYMMDD-HHmm-N张.pdf」',
+  '单份时文件名是「阁楼导出-YYYYMMDD-HHmm-N张.pdf」',
   Boolean(pdfDownload) && /^阁楼导出-\d{8}-\d{4}-2张\.pdf$/.test(pdfDownload.download),
   String(pdfDownload && pdfDownload.download),
 )
 check('文件名里带着张数', Boolean(pdfDownload) && pdfDownload.download.includes('2张'), String(pdfDownload && pdfDownload.download))
+check('单份时文件名不带组号', Boolean(pdfDownload) && !pdfDownload.download.includes('组'), String(pdfDownload && pdfDownload.download))
 check('下载用的是那个 blob 地址', Boolean(pdfDownload) && pdfDownload.href === pdfBlob.url, String(pdfDownload && pdfDownload.href))
 check('下载完把 blob 地址撤掉了', Boolean(pdfBlob) && pdfBlob.revoked === true, String(pdfBlob && pdfBlob.revoked))
 
 const pdf = pdfCounts(pdfBlob.blob.bytes)
 check('PDF 以 %PDF- 开头', pdf.text.startsWith('%PDF-'), pdf.text.slice(0, 8))
 check('PDF 以 %%EOF 结尾', pdf.text.endsWith('%%EOF'), pdf.text.slice(-8))
-check('两张结果 + 一张对比页 = 3 页', pdf.pages === 3, String(pdf.pages))
+check('两张结果 + 一张参考页 = 3 页', pdf.pages === 3, String(pdf.pages))
 check('3 页各带一张图（/Subtype /Image）', pdf.images === 3, String(pdf.images))
 check('xref 的偏移量对得上每个对象', pdfXrefProblem(pdf.text) === '', pdfXrefProblem(pdf.text))
 check('每个 stream 的 /Length 与实际字节一致', pdfStreamProblem(pdf.text) === '', pdfStreamProblem(pdf.text))
 check('每页都带着 JPEG 字节', pdfBlob.blob.size > 3 * 200, String(pdfBlob.blob.size))
 
-const allTexts = paintedTexts()
-check('说明里有尺寸', allTexts.some((text) => text.includes('1024×1024')), allTexts.join(' | '))
+check('页面上一个文字都没画（fillText 调用 0 次）', paintedTextCalls() === 0, String(paintedTextCalls()))
+check('画过的字符里也没有说明、日期或「原图 / 结果」', paintedTexts().length === 0, paintedTexts().join(' | '))
 check(
-  '说明里有日期',
-  allTexts.some((text) => /^\d{4}年\d{1,2}月\d{1,2}日 \d{2}:\d{2}/.test(text)),
-  allTexts.join(' | '),
+  '每页只画一张图，没有别的',
+  canvasPages.length === 3 && canvasPages.every((page) => page.draws.length === 1),
+  canvasPages.map((page) => page.draws.length).join(' '),
 )
-check('说明里有当时的要求', allTexts.some((text) => text.includes('把背景换成海边')), allTexts.join(' | '))
-check('说明里有当时的描述', allTexts.some((text) => text.includes('一只橘猫坐在窗台上')), allTexts.join(' | '))
-check('对比页上方标了「原图」和「结果」', allTexts.includes('原图') && allTexts.includes('结果'), allTexts.join(' | '))
+const drawnOrder = pageSources()
+check(
+  '参考图那一页排在结果页前面',
+  drawnOrder[1] === '/api/glow/file/export-sea.ref-1.png' && drawnOrder[2] === '/api/glow/file/export-sea.png',
+  drawnOrder.join(' | '),
+)
+check(
+  '没有参考图的那张只有结果这一页',
+  drawnOrder[0] === '/api/glow/file/export-cat.png',
+  drawnOrder.join(' | '),
+)
+check(
+  '图片等比放大到「至少一边顶到页面边」',
+  canvasPages.every((page) => {
+    const draw = page.draws[0]
+    return draw && (draw.dw === page.width || draw.dh === page.height)
+  }),
+  canvasPages.map((page) => {
+    const draw = page.draws[0] || {}
+    return draw.dw + '×' + draw.dh + ' in ' + page.width + '×' + page.height
+  }).join(' '),
+)
+check(
+  '图片居中：四周留白均分',
+  canvasPages.every((page) => {
+    const draw = page.draws[0]
+    if (!draw) return false
+    const centredX = Math.abs(draw.dx - (page.width - draw.dw) / 2) <= 1
+    const centredY = Math.abs(draw.dy - (page.height - draw.dh) / 2) <= 1
+    return centredX && centredY
+  }),
+  canvasPages.map((page) => {
+    const draw = page.draws[0] || {}
+    return draw.dx + ',' + draw.dy
+  }).join(' '),
+)
+check(
+  '图片没有超出页面（不裁切）',
+  canvasPages.every((page) => {
+    const draw = page.draws[0]
+    return draw && draw.dw <= page.width && draw.dh <= page.height && draw.dx >= 0 && draw.dy >= 0
+  }),
+  canvasPages.map((page) => {
+    const draw = page.draws[0] || {}
+    return draw.dw + '×' + draw.dh
+  }).join(' '),
+)
 check(
   '每页都是 A4 比例',
   canvasPages.every((page) => Math.abs(page.width / page.height - 595 / 842) < 0.01),
@@ -2364,6 +2449,25 @@ check(
   canvasPages.length > 0 && canvasPages.every((page) => Math.max(page.width, page.height) === 2560),
   canvasPages.map((page) => page.width + '×' + page.height).join(' '),
 )
+
+// ---- ④c 有参考图和没参考图各一张：第 1 页参考图、第 2 页结果、第 3 页另一张的结果
+canvasPages.length = 0
+historyWith([EXPORT_SEA, EXPORT_CAT])
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+barButton(tree, '全选').props.onClick()
+tree = paint()
+const orderBefore = blobUrls.length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(orderBefore)
+const orderPdf = pdfCounts(lastBlob().blob.bytes)
+const orderSources = pageSources()
+check('一张有参考图 + 一张没有 → 共 3 页', orderPdf.pages === 3, String(orderPdf.pages))
+check('第 1 页画的是参考图', orderSources[0] === '/api/glow/file/export-sea.ref-1.png', orderSources.join(' | '))
+check('第 2 页画的是结果图', orderSources[1] === '/api/glow/file/export-sea.png', orderSources.join(' | '))
+check('第 3 页才是另一张的结果', orderSources[2] === '/api/glow/file/export-cat.png', orderSources.join(' | '))
 
 // ---- ⑤ 两张都没有参考图：2 页
 canvasPages.length = 0
@@ -2457,12 +2561,12 @@ tree = paint()
 check('归档的那张也真的取了图', requests.includes('/api/glow/file/archived-sea.png'), requests.slice(-4).join(' '))
 check('一张未归档 + 一张已归档一起导出', toastText(tree).includes('已导出 2 张'), toastText(tree))
 check(
-  '跨范围导出照样算上对比页',
+  '跨范围导出照样把参考图排在结果前一页',
   pdfCounts(lastBlob().blob.bytes).pages === 3,
   String(pdfCounts(lastBlob().blob.bytes).pages),
 )
 
-// ---- ⑧ 超过 50 张：只带走前 50 张，并说明白
+// ---- ⑧ 51 张：全选不截断，导出时按 50 张一份切成两个文件
 replies.archived = { status: 200, body: { items: [] } }
 const many = []
 for (let index = 0; index < 51; index += 1) {
@@ -2481,17 +2585,19 @@ await settle()
 tree = paint()
 barButton(tree, '全选').props.onClick()
 tree = paint()
+check('51 张全选后是「已选 51 张」，不再截断', batchText(tree).includes('已选 51 张'), batchText(tree))
 check(
-  '超过 50 张时说明「一次最多导出 50 张，已选前 50 张」',
-  batchText(tree).includes('一次最多导出 50 张，已选前 50 张'),
+  '操作条上不再有「一次最多导出 / 已选前 50 张」这类话',
+  !batchText(tree).includes('一次最多') && !batchText(tree).includes('已选前'),
   batchText(tree),
 )
-check('已选正好 50 张', batchText(tree).includes('已选 50 张'), batchText(tree))
 const manyReads = requests.filter((url) => url.startsWith('/api/glow/file/many-')).length
 const manyBefore = blobUrls.length
+const manyDownloads = downloads.length
 barButton(tree, '导出 PDF').props.onClick()
 tree = paint()
-check('处理期间操作条上写着进度「正在导出 1/50…」', batchText(tree).includes('正在导出 1/50…'), batchText(tree))
+check('处理期间操作条上写着「正在导出 1/2 份」', batchText(tree).includes('正在导出 1/2 份'), batchText(tree))
+check('处理期间写着这一份里的第几张「第 1/50 张」', batchText(tree).includes('第 1/50 张'), batchText(tree))
 check(
   '处理期间导出按钮变成「正在导出…」且不能点',
   Boolean(barButton(tree, '正在导出…')) && barButton(tree, '正在导出…').props.disabled === true,
@@ -2502,19 +2608,88 @@ check(
   Boolean(barButton(tree, '全部')) && barButton(tree, '全部').props.disabled === true,
   String(barButton(tree, '全部') && barButton(tree, '全部').props.disabled),
 )
-await settleExport(manyBefore)
+await settleExport(manyBefore, 2)
 tree = paint()
 const manyReadCount = requests.filter((url) => url.startsWith('/api/glow/file/many-')).length - manyReads
-check('只取了前 50 张的图', manyReadCount === 50, String(manyReadCount))
+check('51 张的图全取回来了', manyReadCount === 51, String(manyReadCount))
+check('两次下载都发生了', downloads.length - manyDownloads === 2, String(downloads.length - manyDownloads))
+const groupOne = fileAt(manyBefore, 0)
+const groupTwo = fileAt(manyBefore, 1)
+check('第一份是 50 页', groupOne.pdf.pages === 50, String(groupOne.pdf.pages))
+check('第二份是剩下的 1 页', groupTwo.pdf.pages === 1, String(groupTwo.pdf.pages))
 check(
-  'PDF 里正好 50 页',
-  pdfCounts(lastBlob().blob.bytes).pages === 50,
-  String(pdfCounts(lastBlob().blob.bytes).pages),
+  '第一份文件名带「第1组共2组-50张」',
+  /^阁楼导出-\d{8}-\d{4}-第1组共2组-50张\.pdf$/.test(groupOne.name),
+  groupOne.name,
 )
-check('提示说导出了 50 张', toastText(tree).includes('已导出 50 张'), toastText(tree))
+check(
+  '第二份文件名带「第2组共2组-1张」',
+  /^阁楼导出-\d{8}-\d{4}-第2组共2组-1张\.pdf$/.test(groupTwo.name),
+  groupTwo.name,
+)
+check('两份文件名用的是同一个时间戳', groupOne.name.slice(0, 18) === groupTwo.name.slice(0, 18), groupOne.name + ' / ' + groupTwo.name)
+check(
+  '两份各自下载自己的 blob 地址',
+  groupOne.href !== '' && groupTwo.href !== '' && groupOne.href !== groupTwo.href,
+  groupOne.href + ' / ' + groupTwo.href,
+)
+check(
+  '两份都是 application/pdf',
+  groupOne.type === 'application/pdf' && groupTwo.type === 'application/pdf',
+  groupOne.type + ' / ' + groupTwo.type,
+)
+check(
+  '两份的 xref 偏移量都对得上',
+  pdfXrefProblem(groupOne.pdf.text) === '' && pdfXrefProblem(groupTwo.pdf.text) === '',
+  pdfXrefProblem(groupOne.pdf.text) + pdfXrefProblem(groupTwo.pdf.text),
+)
+check(
+  '两份的 /Length 都与实际字节一致',
+  pdfStreamProblem(groupOne.pdf.text) === '' && pdfStreamProblem(groupTwo.pdf.text) === '',
+  pdfStreamProblem(groupOne.pdf.text) + pdfStreamProblem(groupTwo.pdf.text),
+)
+check('结束时提示是「已导出 51 张，共 2 份」', toastText(tree).includes('已导出 51 张，共 2 份'), toastText(tree))
+check('提示里没有「超出」这类话', !toastText(tree).includes('超出'), toastText(tree))
+check('提示里没有「一次最多」这类话', !toastText(tree).includes('一次最多'), toastText(tree))
 
-// ---- ⑨ 手动跨范围勾超过上限：导出时只带前 50 张，并且明说「超出的没导出」
-// 「全选」会自己截断所以有提示；手动一张张勾却没人拦，这层截断最容易悄悄吞掉东西。
+// ---- ⑧b 120 张：切成 50 / 50 / 20 三份，组号与总组数都对得上
+const crowd = []
+for (let index = 0; index < 120; index += 1) {
+  crowd.push({
+    ...EXPORT_CAT,
+    name: 'crowd-' + index + '.png',
+    fileUrl: '/api/glow/file/crowd-' + index + '.png',
+  })
+}
+historyWith(crowd)
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+barButton(tree, '全选').props.onClick()
+tree = paint()
+check('120 张全选也是「已选 120 张」', batchText(tree).includes('已选 120 张'), batchText(tree))
+const crowdBefore = blobUrls.length
+const crowdDownloads = downloads.length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(crowdBefore, 3)
+const crowdFiles = [fileAt(crowdBefore, 0), fileAt(crowdBefore, 1), fileAt(crowdBefore, 2)]
+check('120 张切成 3 份、三次下载', downloads.length - crowdDownloads === 3, String(downloads.length - crowdDownloads))
+check(
+  '三份的页数是 50 / 50 / 20',
+  crowdFiles.map((file) => file.pdf.pages).join('/') === '50/50/20',
+  crowdFiles.map((file) => file.pdf.pages).join('/'),
+)
+check(
+  '三份的文件名是「第1组共3组-50张」「第2组共3组-50张」「第3组共3组-20张」',
+  crowdFiles.every((file, index) =>
+    new RegExp('第' + (index + 1) + '组共3组-' + [50, 50, 20][index] + '张\\.pdf$').test(file.name)),
+  crowdFiles.map((file) => file.name).join(' | '),
+)
+
+// ---- ⑨ 手动一张张勾到 51 张，其中一张取不到：照样分两份，缺的影响它那一份
+// 手动勾选最容易悄悄吞东西，所以这里连页数、文件名里的张数都要对得上。
+copyReply = { status: 200, width: 1200, height: 900, fail: ['many-0.png'] }
 historyWith(many)
 tree = await mount()
 buttonByText(tree, '批量导出').props.onClick()
@@ -2530,48 +2705,24 @@ for (let index = 0; index < many.length; index += 1) {
 }
 check('手动勾满 51 张', batchText(tree).includes('已选 51 张'), batchText(tree))
 const manualBefore = blobUrls.length
-const manualReads = requests.filter((url) => url.startsWith('/api/glow/file/many-')).length
+const manualDownloads = downloads.length
 barButton(tree, '导出 PDF').props.onClick()
-await settleExport(manualBefore)
+await settleExport(manualBefore, 2)
 tree = paint()
-const manualReadCount = requests.filter((url) => url.startsWith('/api/glow/file/many-')).length - manualReads
-check('手动超选时也只取前 50 张的图', manualReadCount === 50, String(manualReadCount))
+const manualOne = fileAt(manualBefore, 0)
+const manualTwo = fileAt(manualBefore, 1)
+check('缺的那张不进 PDF：第一份 49 页', manualOne.pdf.pages === 49, String(manualOne.pdf.pages))
+check('第二份照常是 1 页', manualTwo.pdf.pages === 1, String(manualTwo.pdf.pages))
+check('文件名按实际进去的张数写「第1组共2组-49张」', /第1组共2组-49张\.pdf$/.test(manualOne.name), manualOne.name)
+check('两份都下载了', downloads.length - manualDownloads === 2, String(downloads.length - manualDownloads))
+check('提示说清导出了 50 张、共 2 份', toastText(tree).includes('已导出 50 张，共 2 份'), toastText(tree))
 check(
-  '手动超选时 PDF 是 50 页',
-  pdfCounts(lastBlob().blob.bytes).pages === 50,
-  String(pdfCounts(lastBlob().blob.bytes).pages),
-)
-check(
-  '手动超选时明说「超出一次上限的 1 张没有导出」',
-  toastText(tree).includes('超出一次上限的 1 张没有导出'),
+  '提示同时说清有 1 张没取到并点了名字',
+  toastText(tree).includes('1 张没取到') && toastText(tree).includes('many-0.png'),
   toastText(tree),
 )
-
-// 同一条提示还有「有图取不到」的分支：两个信息必须都能同时看到，
-// 否则用户只会被告知「50 张导出了」，不知道还有 1 张因为超上限没进来。
-copyReply = { status: 200, width: 1200, height: 900, fail: ['many-0.png'] }
-historyWith(many)
-tree = await mount()
-buttonByText(tree, '批量导出').props.onClick()
-await settle()
-tree = paint()
-for (let index = 0; index < many.length; index += 1) {
-  const box = findAll(
-    tree,
-    (node) => node.type === 'button' && node.props.role === 'checkbox' && node.props['aria-label'] === '选中这张',
-  )[index]
-  if (box) box.props.onClick()
-  tree = paint()
-}
-const mixBefore = blobUrls.length
-barButton(tree, '导出 PDF').props.onClick()
-await settleExport(mixBefore)
-tree = paint()
-check(
-  '有图取不到时，「没取到」与「超出上限」两句话同时出现',
-  toastText(tree).includes('没取到') && toastText(tree).includes('超出一次上限的 1 张没有导出'),
-  toastText(tree),
-)
+check('提示里没有「超出上限」', !toastText(tree).includes('超出'), toastText(tree))
+copyReply = { status: 200, width: 1200, height: 900, fail: [] }
 
 // ---------------------------------------------------------------------- 收尾
 
