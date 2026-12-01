@@ -3198,8 +3198,20 @@ window.__ModuleLoader__.load({
         // ---- 任务区：进行中（进度 / 排队 / 取消）+ 最近记录（跨重启仍在）
         // Three rows is about what fits above the fold; the rest is one click away.
         const ACTIVE_PREVIEW = 3
-        const activeShown = activeOpen ? activeJobs : activeJobs.slice(0, ACTIVE_PREVIEW)
-        const activeFolded = activeJobs.length - ACTIVE_PREVIEW
+        // 显示顺序就是执行顺序：正在做的钉在最上面，其余按提交先后往下排，
+        // 所以最后提交的那条沉到最底——折叠掉的也正是它。
+        const activeOrdered = React.useMemo(
+          () =>
+            activeJobs.slice().sort((a, b) => {
+              const runningA = a.status === 'running' ? 0 : 1
+              const runningB = b.status === 'running' ? 0 : 1
+              if (runningA !== runningB) return runningA - runningB
+              return (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)
+            }),
+          [activeJobs],
+        )
+        const activeShown = activeOpen ? activeOrdered : activeOrdered.slice(0, ACTIVE_PREVIEW)
+        const activeFolded = activeOrdered.length - ACTIVE_PREVIEW
         const activeBox = activeJobs.length
           ? h(
               'div',

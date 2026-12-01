@@ -757,6 +757,42 @@ check(
   textOf(tree).slice(0, 160),
 )
 
+// ---- ②b 顺序＝执行顺序：正在做的最上面，最后提交的沉到最底并被折叠
+JOBS.body = {
+  active: [
+    { id: 'q-old', status: 'queued', createdAt: 1000, note: '最早提交的那条' },
+    { id: 'q-mid', status: 'queued', createdAt: 2000, note: '中间提交的那条' },
+    { id: 'r-now', status: 'running', createdAt: 1500, percent: 40, note: '正在做的那条' },
+    { id: 'q-new', status: 'queued', createdAt: 3000, note: '最后提交的那条' },
+  ],
+  recent: [],
+}
+tree = await mount()
+const jobRowTexts = () => rowsOf(tree, 'mw-job').map((row) => textOf(row))
+check(
+  '正在做的那条排在最上面',
+  jobRowTexts()[0]?.includes('正在做的那条'),
+  JSON.stringify(jobRowTexts()),
+)
+check(
+  '中间那两行按提交先后排（早的在上）',
+  jobRowTexts()[1]?.includes('最早提交的那条') && jobRowTexts()[2]?.includes('中间提交的那条'),
+  JSON.stringify(jobRowTexts()),
+)
+check(
+  '最后提交的那条被折叠掉',
+  !textOf(tree).includes('最后提交的那条'),
+  textOf(tree).slice(0, 200),
+)
+press(tree, '展开另外 1 个')
+tree = paint()
+check(
+  '展开后最后提交的那条在最底下',
+  jobRowTexts()[3]?.includes('最后提交的那条'),
+  JSON.stringify(jobRowTexts()),
+)
+JOBS.body = { active: [], recent: [] }
+
 // ---- ③ 直接发完整指令默认勾选（这个开关只在改图 / 合并里有）
 JOBS.body = { active: [], recent: [] }
 tree = await mount()
