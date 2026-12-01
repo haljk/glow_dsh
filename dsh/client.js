@@ -322,6 +322,292 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // -------------------------------------------------------------- pdf export
+
+    /**
+     * One A4 page in points. Every exported page is a picture of exactly this
+     * shape, so the reader never lays anything out — which is also why Chinese
+     * needs no embedded font: the words are already painted into the image.
+     */
+    const PDF_PAGE = { width: 595, height: 842, margin: 24 }
+    /** Clarity: the page raster's long edge, and so the picture's ceiling too. */
+    const PDF_TIERS = [
+      { id: 'phone', label: '手机看', maxEdge: 1600 },
+      { id: 'full', label: '原始', maxEdge: 2560 },
+    ]
+    /** One export carries this many pictures at most. */
+    const PDF_BATCH_LIMIT = 50
+    /** 范围：the three values the history route already understands. */
+    const EXPORT_RANGES = [
+      { id: '0', label: '未归档' },
+      { id: '1', label: '已归档' },
+      { id: 'all', label: '全部' },
+    ]
+
+    function pdfTier(id) {
+      return PDF_TIERS.find((tier) => tier.id === id) || PDF_TIERS[0]
+    }
+
+    /** `20261201-1315`: the stamp in the download's name. */
+    function pdfStamp(date) {
+      const pad = (n) => String(n).padStart(2, '0')
+      return String(date.getFullYear()) + pad(date.getMonth() + 1) + pad(date.getDate()) +
+        '-' + pad(date.getHours()) + pad(date.getMinutes())
+    }
+
+    function pdfFileName(count, now) {
+      return '阁楼导出-' + pdfStamp(now || new Date()) + '-' + count + '张.pdf'
+    }
+
+    /** When a picture was made, in the words the line under it uses. */
+    function pdfDate(stamp) {
+      const value = Number(stamp)
+      if (!value) return ''
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return ''
+      const pad = (n) => String(n).padStart(2, '0')
+      return date.getFullYear() + '年' + (date.getMonth() + 1) + '月' + date.getDate() + '日 ' +
+        pad(date.getHours()) + ':' + pad(date.getMinutes())
+    }
+
+    /** Bytes of an ASCII string: the PDF body carries nothing else. */
+    function asciiBytes(text) {
+      const bytes = new Uint8Array(text.length)
+      for (let index = 0; index < text.length; index += 1) bytes[index] = text.charCodeAt(index) & 0xff
+      return bytes
+    }
+
+    /**
+     * A PDF 1.4 file with one full-page JPEG per page.
+     *
+     * Written by hand because the plugin ships without dependencies. The one
+     * thing that makes a reader refuse the file is a wrong offset in the xref
+     * table, so every offset is measured while the bytes are appended instead
+     * of being computed afterwards.
+     *
+     * `pages` is [{ bytes, width, height }]: JPEG data plus its pixel size.
+     */
+    function buildPdf(pages) {
+      const chunks = []
+      let total = 0
+      const put = (bytes) => {
+        chunks.push(bytes)
+        total += bytes.length
+      }
+      const putText = (text) => put(asciiBytes(text))
+      const offsets = []
+      /** Append one object; `stream` (when given) becomes its only stream. */
+      const object = (id, head, stream) => {
+        offsets[id] = total
+        putText(id + ' 0 obj\n' + head)
+        if (stream) {
+          putText('\nstream\n')
+          put(stream)
+          putText('\nendstream')
+        }
+        putText('\nendobj\n')
+      }
+
+      putText('%PDF-1.4\n')
+      // High bytes in a comment line tell tools the file is binary.
+      put(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]))
+      object(1, '<< /Type /Catalog /Pages 2 0 R >>')
+      const kids = pages.map((page, index) => (3 + index * 3) + ' 0 R')
+      object(2, '<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + pages.length + ' >>')
+      pages.forEach((page, index) => {
+        const pageId = 3 + index * 3
+        const contentId = pageId + 1
+        const imageId = pageId + 2
+        object(
+          pageId,
+          '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PDF_PAGE.width + ' ' + PDF_PAGE.height +
+            '] /Resources << /XObject << /Im0 ' + imageId + ' 0 R >> >> /Contents ' + contentId + ' 0 R >>',
+        )
+        // The JPEG already is the whole page: stretch it over the full MediaBox.
+        const content = asciiBytes(
+          'q\n' + PDF_PAGE.width + ' 0 0 ' + PDF_PAGE.height + ' 0 0 cm\n/Im0 Do\nQ\n',
+        )
+        object(contentId, '<< /Length ' + content.length + ' >>', content)
+        object(
+          imageId,
+          '<< /Type /XObject /Subtype /Image /Width ' + page.width + ' /Height ' + page.height +
+            ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' +
+            page.bytes.length + ' >>',
+          page.bytes,
+        )
+      })
+      const count = 2 + pages.length * 3
+      const startxref = total
+      putText('xref\n0 ' + (count + 1) + '\n0000000000 65535 f \n')
+      for (let id = 1; id <= count; id += 1) {
+        putText(String(offsets[id]).padStart(10, '0') + ' 00000 n \n')
+      }
+      putText('trailer\n<< /Size ' + (count + 1) + ' /Root 1 0 R >>\nstartxref\n' + startxref + '\n%%EOF')
+
+      const bytes = new Uint8Array(total)
+      let at = 0
+      for (const chunk of chunks) {
+        bytes.set(chunk, at)
+        at += chunk.length
+      }
+      return bytes
+    }
+
+    /** Hand the bytes over as a file; `application/pdf` is what a phone opens. */
+    function savePdfFile(bytes, name) {
+      const blob = new Blob([bytes], { type: 'application/pdf' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = name
+      link.click()
+      // The address only has to outlive the moment the download starts.
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+    }
+
+    /** A blank A4 page at the chosen clarity, measured in canvas pixels. */
+    function blankPage(tier) {
+      const height = tier.maxEdge
+      const width = Math.round((height * PDF_PAGE.width) / PDF_PAGE.height)
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('这台设备画不出图来')
+      context.fillStyle = '#ffffff'
+      context.fillRect(0, 0, width, height)
+      return { canvas, context, width, height, unit: height / PDF_PAGE.height }
+    }
+
+    /** The JPEG bytes of one finished page. */
+    function pageJpeg(page) {
+      return new Promise((resolve, reject) => {
+        page.canvas.toBlob(
+          (blob) => {
+            if (!blob || typeof blob.arrayBuffer !== 'function') {
+              reject(new Error('这一页没能变成图片'))
+              return
+            }
+            blob.arrayBuffer().then(
+              (buffer) => resolve({ bytes: new Uint8Array(buffer), width: page.width, height: page.height }),
+              reject,
+            )
+          },
+          'image/jpeg',
+          0.82,
+        )
+      })
+    }
+
+    /** Break `text` into at most `limit` lines that fit `width` pixels. */
+    function wrapText(context, text, width, limit) {
+      const chars = Array.from(String(text || ''))
+      const lines = []
+      let line = ''
+      for (let index = 0; index < chars.length; index += 1) {
+        const next = line + chars[index]
+        if (line && context.measureText(next).width > width) {
+          lines.push(line)
+          if (lines.length === limit) {
+            // No room left: the last line ends with an ellipsis.
+            lines[limit - 1] = lines[limit - 1].slice(0, -1) + '…'
+            return lines
+          }
+          line = chars[index]
+        } else {
+          line = next
+        }
+      }
+      if (line) lines.push(line)
+      return lines
+    }
+
+    /** What a page says under its picture: when, how big, how long, what was asked. */
+    function captionOf(item) {
+      const parts = []
+      const date = pdfDate(item.createdAt)
+      if (date) parts.push(date)
+      if (item.size) parts.push(prettySize(item.size))
+      if (item.seconds) parts.push('用时 ' + formatDuration(item.seconds))
+      const asked = humanisePrompt(item.note || item.prompt || '')
+      return { meta: parts.join(' · '), asked: String(asked).trim() }
+    }
+
+    /** The page of one result: the picture as large as the page allows. */
+    function paintResultPage(item, bitmap, tier) {
+      const page = blankPage(tier)
+      const { context, width, height, unit } = page
+      const margin = Math.round(PDF_PAGE.margin * unit)
+      const leading = Math.round(15 * unit)
+      const textWidth = width - margin * 2
+      const caption = captionOf(item)
+      context.font = Math.round(11 * unit) + 'px sans-serif'
+      const lines = []
+      if (caption.meta) lines.push(caption.meta)
+      if (caption.asked) lines.push(...wrapText(context, caption.asked, textWidth, 2))
+      const captionHeight = lines.length * leading + Math.round(6 * unit)
+      // The picture takes what is left: scaled to fit, never cropped.
+      const boxHeight = height - margin * 2 - captionHeight
+      const fit = Math.min(textWidth / bitmap.width, boxHeight / bitmap.height)
+      const drawWidth = Math.max(1, Math.round(bitmap.width * fit))
+      const drawHeight = Math.max(1, Math.round(bitmap.height * fit))
+      context.drawImage(
+        bitmap,
+        Math.round((width - drawWidth) / 2),
+        margin + Math.round((boxHeight - drawHeight) / 2),
+        drawWidth,
+        drawHeight,
+      )
+      context.fillStyle = '#333333'
+      context.textBaseline = 'top'
+      let y = height - margin - lines.length * leading
+      for (const line of lines) {
+        context.fillText(line, margin, y)
+        y += leading
+      }
+      return pageJpeg(page)
+    }
+
+    /** The page of one result's original: left the source, right the outcome. */
+    function paintComparePage(item, original, bitmap, tier) {
+      const page = blankPage(tier)
+      const { context, width, height, unit } = page
+      const margin = Math.round(PDF_PAGE.margin * unit)
+      const gap = Math.round(16 * unit)
+      const labelHeight = Math.round(22 * unit)
+      const caption = captionOf(item)
+      const footHeight = caption.meta ? Math.round(18 * unit) : 0
+      const columnWidth = (width - margin * 2 - gap) / 2
+      const boxTop = margin + labelHeight
+      const boxHeight = height - boxTop - margin - footHeight
+      context.fillStyle = '#333333'
+      context.textBaseline = 'top'
+      const labels = ['原图', '结果']
+      const images = [original, bitmap]
+      for (let index = 0; index < 2; index += 1) {
+        const left = margin + index * (columnWidth + gap)
+        context.font = Math.round(12 * unit) + 'px sans-serif'
+        const labelWidth = context.measureText(labels[index]).width
+        context.fillText(labels[index], Math.round(left + (columnWidth - labelWidth) / 2), margin)
+        const image = images[index]
+        const fit = Math.min(columnWidth / image.width, boxHeight / image.height)
+        const drawWidth = Math.max(1, Math.round(image.width * fit))
+        const drawHeight = Math.max(1, Math.round(image.height * fit))
+        context.drawImage(
+          image,
+          Math.round(left + (columnWidth - drawWidth) / 2),
+          boxTop + Math.round((boxHeight - drawHeight) / 2),
+          drawWidth,
+          drawHeight,
+        )
+      }
+      if (caption.meta) {
+        context.font = Math.round(9 * unit) + 'px sans-serif'
+        context.fillText(caption.meta, margin, height - margin - footHeight)
+      }
+      return pageJpeg(page)
+    }
+
     // ----------------------------------------------------------------- style
 
     const CSS = `
@@ -502,7 +788,7 @@ window.__ModuleLoader__.load({
 .mw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
 .mw-card { border: 1px solid transparent; border-radius: 20px; overflow: hidden;
   background: var(--dsw-alias-bg-layer-1); display: flex; flex-direction: column;
-  box-shadow: 0 2px 10px var(--mw-shadow); }
+  box-shadow: 0 2px 10px var(--mw-shadow); position: relative; }
 /* 深色下阴影看不见，改用 1px 发丝线；边框一直占位，切换主题不跳版 */
 @media (prefers-color-scheme: dark) {
   .mw-card { box-shadow: none; border-color: var(--mw-hair); }
@@ -522,6 +808,37 @@ window.__ModuleLoader__.load({
 .mw-sec:first-child { margin-top: 0; }
 .mw-empty { color: var(--dsw-alias-label-secondary); font-size: 14px; padding: 40px 20px;
   text-align: center; border: 1px dashed var(--mw-hair); border-radius: 20px; }
+
+/* ---- 批量导出：卡片左上角的勾选框 + 结果区底部的操作条 */
+/* 命中区 28px：手机上拇指点得到，勾选框本身按字号缩放 */
+.mw-check { position: absolute; inset-block-start: 8px; inset-inline-start: 8px; z-index: 1;
+  box-sizing: border-box; width: 28px; height: 28px; padding: 0; display: grid;
+  place-items: center; font: inherit; font-size: 16px; line-height: 1; cursor: pointer;
+  border-radius: 999px; border: 1px solid var(--mw-edge);
+  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-brand-primary); }
+.mw-check[aria-checked='true'] { background: var(--dsw-alias-brand-primary);
+  border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-layer-1); }
+.mw-check:disabled { cursor: not-allowed; opacity: .5; }
+/* 勾选模式下点缩略图是选中，不是放大 */
+.mw-picking .mw-thumbbtn { cursor: pointer; }
+/* 吸在结果区底部：列表再长，「导出 PDF」也不用翻回去找 */
+.mw-batchbar { position: sticky; bottom: 0; z-index: 5; margin-top: 22px;
+  padding: 10px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--mw-edge);
+  border-radius: 16px; box-shadow: 0 8px 24px var(--mw-shadow); }
+.mw-batchbar .mw-batchcount { font-size: 12px; font-weight: 600; white-space: nowrap; }
+.mw-batchbar .mw-hint { margin-top: 0; }
+.mw-batchbar .mw-btn.primary { margin-left: auto; }
+.mw-seg { display: inline-flex; border: 1px solid var(--mw-edge); border-radius: 10px;
+  overflow: hidden; }
+.mw-segbtn { font: inherit; font-size: 12px; cursor: pointer; padding: 5px 9px;
+  min-height: 28px; border: none; background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary); }
+.mw-segbtn[aria-pressed='true'] { background: var(--mw-fill); color: var(--dsw-alias-label-primary);
+  font-weight: 600; }
+.mw-segbtn:disabled { cursor: not-allowed; opacity: .5; }
+/* 操作条占住底部时，提示条抬高一层，免得盖住「导出 PDF」 */
+.mw-root.mw-batch .mw-toasts { bottom: 84px; }
 
 /* ---- 任务：进行中 + 最近记录 */
 .mw-job { display: flex; align-items: flex-start; gap: 10px; font-size: 14px;
@@ -3437,18 +3754,208 @@ window.__ModuleLoader__.load({
             )
           : null
 
+        // ---- 批量导出：勾几张，拼成一个 PDF（手机上好翻）
+        // Selection is keyed by picture name, not by list position: switching the
+        // range reloads the list, and what was picked in the previous range has
+        // to stay picked.
+        const [batchOn, setBatchOn] = React.useState(false)
+        const [batchRange, setBatchRange] = React.useState('0')
+        const [batchItems, setBatchItems] = React.useState([])
+        const [batchPicked, setBatchPicked] = React.useState({})
+        const [batchBusy, setBatchBusy] = React.useState(false)
+        const [batchNote, setBatchNote] = React.useState('')
+        const [batchTier, setBatchTier] = React.useState('phone')
+        // One export at a time: the ref answers before the state has landed.
+        const batchBusyRef = React.useRef(false)
+        const batchPickedList = Object.keys(batchPicked).map((name) => batchPicked[name])
+
+        function loadBatch(range) {
+          setBatchRange(range)
+          setBatchItems([])
+          setBatchNote('读取中…')
+          return call('/history?limit=200&archived=' + range)
+            .then((data) => {
+              setBatchItems(Array.isArray(data.items) ? data.items : [])
+              setBatchNote('')
+            })
+            .catch((err) => {
+              setBatchItems([])
+              setBatchNote('读不到列表：' + err.message)
+            })
+        }
+
+        function enterBatch() {
+          setBatchPicked({})
+          setBatchOn(true)
+          loadBatch(batchRange)
+        }
+
+        function exitBatch() {
+          if (batchBusyRef.current) return
+          setBatchOn(false)
+          setBatchPicked({})
+          setBatchNote('')
+        }
+
+        function toggleBatch() {
+          if (batchOn) exitBatch()
+          else enterBatch()
+        }
+
+        function pickItem(item) {
+          if (batchBusyRef.current) return
+          setBatchPicked((current) => {
+            const next = Object.assign({}, current)
+            if (next[item.name]) delete next[item.name]
+            else next[item.name] = item
+            return next
+          })
+        }
+
+        /** 全选：当前范围里的全部，连同之前勾的；超过上限只留前 50 张。 */
+        function pickAll() {
+          if (batchBusyRef.current) return
+          const next = Object.assign({}, batchPicked)
+          let room = PDF_BATCH_LIMIT - Object.keys(next).length
+          let clipped = 0
+          for (const item of batchItems) {
+            if (next[item.name]) continue
+            if (room > 0) {
+              next[item.name] = item
+              room -= 1
+            } else {
+              clipped += 1
+            }
+          }
+          setBatchPicked(next)
+          setBatchNote(
+            clipped > 0 ? '一次最多导出 ' + PDF_BATCH_LIMIT + ' 张，已选前 ' + PDF_BATCH_LIMIT + ' 张' : '',
+          )
+        }
+
+        function clearPicked() {
+          if (batchBusyRef.current) return
+          setBatchPicked({})
+          setBatchNote('')
+        }
+
+        /** A picture on disk, ready to be drawn; throws when it cannot be read. */
+        async function fetchBitmap(url) {
+          const res = await fetch(url)
+          if (!res.ok) throw new Error('HTTP ' + res.status)
+          const blob = await res.blob()
+          const bitmap = await createImageBitmap(blob)
+          if (!bitmap || !bitmap.width || !bitmap.height) {
+            if (bitmap && bitmap.close) bitmap.close()
+            throw new Error('这张图读不出尺寸')
+          }
+          return bitmap
+        }
+
+        /** The 1–2 pages of one result: the picture, then its comparison. */
+        async function pagesOf(item, tier) {
+          const result = await fetchBitmap(item.fileUrl)
+          try {
+            const pages = [await paintResultPage(item, result, tier)]
+            // Only the first original, exactly like the viewer's comparison.
+            const refUrl = refCopyUrlsOf(item)[0]
+            if (refUrl) {
+              try {
+                const original = await fetchBitmap(refUrl)
+                try {
+                  pages.push(await paintComparePage(item, original, result, tier))
+                } finally {
+                  if (original.close) original.close()
+                }
+              } catch {
+                // The original is gone: the result page still stands on its own.
+              }
+            }
+            return pages
+          } finally {
+            if (result.close) result.close()
+          }
+        }
+
+        /**
+         * Paint every picked picture into its own page and hand back one PDF.
+         * A picture that cannot be read is skipped and named: one dead file must
+         * not cost the user the other forty-nine.
+         */
+        async function exportBatch() {
+          if (batchBusyRef.current) return
+          const pickedAll = Object.keys(batchPicked).map((name) => batchPicked[name])
+          // Picking across ranges can add up past the ceiling. Say so instead of
+          // quietly shipping fewer pages than the user ticked.
+          const overLimit = Math.max(0, pickedAll.length - PDF_BATCH_LIMIT)
+          const wanted = pickedAll.slice(0, PDF_BATCH_LIMIT)
+          if (wanted.length === 0) return
+          const tier = pdfTier(batchTier)
+          batchBusyRef.current = true
+          setBatchBusy(true)
+          const pages = []
+          const missing = []
+          let exported = 0
+          try {
+            for (let index = 0; index < wanted.length; index += 1) {
+              const item = wanted[index]
+              setBatchNote('正在导出 ' + (index + 1) + '/' + wanted.length + '…')
+              try {
+                const itemPages = await pagesOf(item, tier)
+                pages.push(...itemPages)
+                exported += 1
+              } catch {
+                missing.push(item.name)
+              }
+            }
+            if (pages.length === 0) {
+              failToast('一张都没取到，没有导出：' + missing.slice(0, 3).join('、'))
+              return
+            }
+            savePdfFile(buildPdf(pages), pdfFileName(exported))
+            setBatchOn(false)
+            setBatchPicked({})
+            setBatchNote('')
+            const over = overLimit > 0 ? '，超出一次上限的 ' + overLimit + ' 张没有导出' : ''
+            if (missing.length > 0) {
+              const names = missing.slice(0, 3).join('、') + (missing.length > 3 ? ' 等' : '')
+              failToast('已导出 ' + exported + ' 张，' + missing.length + ' 张没取到（' + names + '）' + over)
+            } else {
+              notify('已导出 ' + exported + ' 张' + over)
+            }
+          } finally {
+            batchBusyRef.current = false
+            setBatchBusy(false)
+          }
+        }
+
         function renderCard(item, list, index) {
           const refCountOf = Array.isArray(item.refFiles) ? item.refFiles.filter(Boolean).length : 0
+          const picked = Boolean(batchPicked[item.name])
           return h(
             'div',
             { key: item.name, className: 'mw-card' },
+            batchOn
+              ? h(
+                  'button',
+                  {
+                    type: 'button', className: 'mw-check', role: 'checkbox',
+                    'aria-checked': picked, 'aria-label': '选中这张',
+                    title: picked ? '取消选中这张' : '选中这张',
+                    disabled: batchBusy,
+                    onClick: () => pickItem(item),
+                  },
+                  picked ? '✓' : '',
+                )
+              : null,
             h(
               'button',
               {
                 type: 'button', className: 'mw-thumbbtn',
-                title: '点一下放大查看',
-                'aria-label': '放大查看这张图片',
-                onClick: () => openViewer(list, index),
+                // In picking mode the picture is a checkbox, not a door.
+                title: batchOn ? '点一下选中或取消' : '点一下放大查看',
+                'aria-label': batchOn ? '点一下选中或取消' : '放大查看这张图片',
+                onClick: () => (batchOn ? pickItem(item) : openViewer(list, index)),
               },
               h(Img, {
                 className: 'mw-thumbimg', src: item.fileUrl,
@@ -3517,13 +4024,97 @@ window.__ModuleLoader__.load({
         }
 
         const historyOnly = history.filter((entry) => !results.some((item) => item.name === entry.name))
+        const gridClass = batchOn ? 'mw-grid mw-picking' : 'mw-grid'
+
+        // ---- 批量导出的操作条：数量、全选 / 清空、范围、清晰度、取消、导出
+        const batchBar = !batchOn
+          ? null
+          : h(
+              'div',
+              { className: 'mw-batchbar', role: 'region', 'aria-label': '批量导出' },
+              h('span', { className: 'mw-batchcount' }, '已选 ' + batchPickedList.length + ' 张'),
+              h(
+                'button',
+                { type: 'button', className: 'mw-btn tiny', disabled: batchBusy, onClick: pickAll },
+                '全选',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny',
+                  disabled: batchBusy || batchPickedList.length === 0, onClick: clearPicked,
+                },
+                '清空',
+              ),
+              h('span', { className: 'mw-hint' }, '范围'),
+              h(
+                'span',
+                { className: 'mw-seg', role: 'group', 'aria-label': '导出范围' },
+                EXPORT_RANGES.map((range) =>
+                  h(
+                    'button',
+                    {
+                      key: range.id, type: 'button', className: 'mw-segbtn',
+                      'aria-pressed': batchRange === range.id, disabled: batchBusy,
+                      onClick: () => loadBatch(range.id),
+                    },
+                    range.label,
+                  ),
+                ),
+              ),
+              h('span', { className: 'mw-hint' }, '清晰度：'),
+              h(
+                'span',
+                { className: 'mw-seg', role: 'group', 'aria-label': '清晰度' },
+                PDF_TIERS.map((tier) =>
+                  h(
+                    'button',
+                    {
+                      key: tier.id, type: 'button', className: 'mw-segbtn',
+                      'aria-pressed': batchTier === tier.id, disabled: batchBusy,
+                      onClick: () => setBatchTier(tier.id),
+                    },
+                    tier.label,
+                  ),
+                ),
+              ),
+              batchNote ? h('span', { className: 'mw-hint' }, batchNote) : null,
+              h(
+                'button',
+                { type: 'button', className: 'mw-btn tiny', disabled: batchBusy, onClick: exitBatch },
+                '取消',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny primary',
+                  disabled: batchBusy || batchPickedList.length === 0,
+                  onClick: exportBatch,
+                },
+                batchBusy ? '正在导出…' : '导出 PDF',
+              ),
+            )
 
         const resultsPane = h(
           'section',
           { className: 'mw-results' },
           pollError ? h('div', { className: 'mw-err' }, pollError + '（可以点右上角齿轮里的「重新检查服务」，或刷新页面）') : null,
           h('div', { ref: jobsAnchor }, jobsBox),
-          h('div', { className: 'mw-sec' }, t('results.current')),
+          h(
+            'div',
+            { className: 'mw-sec' },
+            t('results.current'),
+            h(
+              'button',
+              {
+                type: 'button', className: 'mw-btn tiny', style: { marginLeft: 'auto' },
+                'aria-pressed': batchOn, disabled: batchBusy,
+                title: batchOn ? '退出勾选，回到看图的用法' : '勾几张，拼成一个 PDF（手机上好翻）',
+                onClick: toggleBatch,
+              },
+              '批量导出',
+            ),
+          ),
           results.length === 0
             ? h(
                 'div',
@@ -3532,7 +4123,7 @@ window.__ModuleLoader__.load({
                   ? '正在做，好了会自动出现在这里。'
                   : '还没有结果。左边选一个方式，再点最下面的按钮。',
               )
-            : h('div', { className: 'mw-grid' }, results.map((item, index) => renderCard(item, results, index))),
+            : h('div', { className: gridClass }, results.map((item, index) => renderCard(item, results, index))),
           h(
             'div',
             { className: 'mw-sec' },
@@ -3555,7 +4146,7 @@ window.__ModuleLoader__.load({
                   ),
                 )
               : h('div', { className: 'mw-hint' }, '还没有历史记录。')
-            : h('div', { className: 'mw-grid' }, historyOnly.map((item, index) => renderCard(item, historyOnly, index))),
+            : h('div', { className: gridClass }, historyOnly.map((item, index) => renderCard(item, historyOnly, index))),
           h(
             'div',
             { className: 'mw-sec' },
@@ -3580,12 +4171,13 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'mw-hint' }, '归档箱是空的。点任意结果上的「归档」可以把它们收进来。')
                   : h(
                       'div',
-                      { className: 'mw-grid' },
+                      { className: gridClass },
                       archivedItems.map((item, index) => renderCard(item, archivedItems, index)),
                     )
             : null,
           caps && caps.outputDir ? h('div', { className: 'mw-sec' }, '图片存在这里') : null,
           caps && caps.outputDir ? h('div', { className: 'mw-path mw-mono' }, caps.outputDir) : null,
+          batchBar,
         )
 
         const footer = h(
@@ -4347,7 +4939,7 @@ window.__ModuleLoader__.load({
           'div',
           // `data-glow-root` + tabIndex -1 give the window-wide notice somewhere
           // to land focus after it opens this panel and removes itself.
-          { className: 'mw-root', ref: rootRef, 'data-glow-root': '', tabIndex: -1 },
+          { className: batchOn ? 'mw-root mw-batch' : 'mw-root', ref: rootRef, 'data-glow-root': '', tabIndex: -1 },
           h('style', null, CSS),
           head,
           h(

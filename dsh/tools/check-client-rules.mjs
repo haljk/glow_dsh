@@ -209,15 +209,98 @@ globalThis.window = {
   removeEventListener() {},
 }
 
+/**
+ * An exported PDF page is a picture painted on a canvas. This fake DOM has no
+ * real canvas, so here is the smallest one that lets the panel's own code run:
+ * it records what was drawn and written, and hands a fixed fake JPEG back.
+ */
+const canvasPages = []
+const downloads = []
+const blobUrls = []
+
+function fakeCanvas() {
+  const canvas = {
+    tagName: 'CANVAS',
+    width: 300,
+    height: 150,
+    draws: [],
+    texts: [],
+    getContext(kind) {
+      if (kind !== '2d') return null
+      const context = {
+        fillStyle: '#000000',
+        font: '10px sans-serif',
+        textBaseline: 'alphabetic',
+        drawImage(image, ...rest) {
+          canvas.draws.push({ image, args: rest })
+        },
+        fillRect() {},
+        fillText(text, x, y) {
+          canvas.texts.push({ text: String(text), x, y, font: this.font })
+        },
+        // Stable and predictable: ten pixels a character, so wrapping does not
+        // depend on any real font.
+        measureText(text) {
+          return { width: String(text).length * 10 }
+        },
+        save() {},
+        restore() {},
+        scale() {},
+        translate() {},
+      }
+      return context
+    },
+    toDataURL(type) {
+      // Pasting a picture comes through here: a PNG header carrying the size.
+      const bytes = pngBytes(canvas.width, canvas.height)
+      return 'data:' + (type || 'image/png') + ';base64,' + Buffer.from(bytes).toString('base64')
+    },
+    toBlob(callback, type, quality) {
+      const bytes = fakeJpeg()
+      canvasPages.push({
+        width: canvas.width,
+        height: canvas.height,
+        type,
+        quality,
+        texts: canvas.texts.slice(),
+        draws: canvas.draws.length,
+        bytes,
+      })
+      setTimeout(() => {
+        callback({
+          type: type || 'image/jpeg',
+          size: bytes.length,
+          bytes,
+          arrayBuffer: async () => bytes.slice().buffer,
+        })
+      }, 0)
+    },
+  }
+  return canvas
+}
+
+/** A fixed fake JPEG: only the length and the opening bytes have to be stable. */
+function fakeJpeg() {
+  const bytes = new Uint8Array(200)
+  bytes.set([0xff, 0xd8, 0xff, 0xe0], 0)
+  return bytes
+}
+
 globalThis.document = {
   head: { appendChild() {} },
   body: { isConnected: true },
   activeElement: null,
   createElement(tag) {
+    const name = String(tag).toUpperCase()
+    if (name === 'CANVAS') return fakeCanvas()
     return {
-      tagName: String(tag).toUpperCase(),
+      tagName: name,
       textContent: '',
       setAttribute() {},
+      click() {
+        // A download is one click on <a download>: record what was handed over.
+        downloads.push({ href: this.href, download: this.download })
+      },
       remove() {
         this.isConnected = false
       },
@@ -248,13 +331,18 @@ function pngBytes(width, height) {
   return bytes
 }
 
+/** The size a PNG header declares, or 0×0 when the bytes carry none. */
+function pngSizeOfBytes(bytes) {
+  const view = Buffer.from(bytes || new Uint8Array(0))
+  if (view.length < 24 || view.toString('latin1', 12, 16) !== 'IHDR') return { w: 0, h: 0 }
+  return { w: view.readUInt32BE(16), h: view.readUInt32BE(20) }
+}
+
 /** The size a data URL's PNG header declares, or 0×0 when it carries none. */
 function pngSizeOf(dataUrl) {
   const comma = String(dataUrl || '').indexOf(',')
   if (comma < 0) return { w: 0, h: 0 }
-  const bytes = Buffer.from(String(dataUrl).slice(comma + 1), 'base64')
-  if (bytes.length < 24 || bytes.toString('latin1', 12, 16) !== 'IHDR') return { w: 0, h: 0 }
-  return { w: bytes.readUInt32BE(16), h: bytes.readUInt32BE(20) }
+  return pngSizeOfBytes(Buffer.from(String(dataUrl).slice(comma + 1), 'base64'))
 }
 
 globalThis.FileReader = class {
@@ -281,6 +369,49 @@ globalThis.Image = class {
       if (this.onload) this.onload()
     }, 0)
   }
+}
+
+/**
+ * The export packs its JPEGs into a Blob and downloads it through a blob: URL.
+ * Neither exists here, so both are stubbed — and both keep what they were given,
+ * so the assertions can read the bytes that would have reached the browser.
+ */
+globalThis.Blob = class {
+  constructor(parts, options) {
+    const list = (parts || []).map((part) => (part instanceof Uint8Array ? part : new Uint8Array(part)))
+    const total = list.reduce((sum, part) => sum + part.length, 0)
+    const bytes = new Uint8Array(total)
+    let at = 0
+    for (const part of list) {
+      bytes.set(part, at)
+      at += part.length
+    }
+    this.bytes = bytes
+    this.size = total
+    this.type = (options && options.type) || ''
+  }
+
+  async arrayBuffer() {
+    return this.bytes.slice().buffer
+  }
+}
+
+let blobSeq = 0
+globalThis.URL.createObjectURL = (blob) => {
+  blobSeq += 1
+  const url = 'blob:fake/' + blobSeq
+  blobUrls.push({ url, blob })
+  return url
+}
+globalThis.URL.revokeObjectURL = (url) => {
+  const entry = blobUrls.find((item) => item.url === url)
+  if (entry) entry.revoked = true
+}
+
+/** Drawing needs the size first: read it off the fake PNG header. */
+globalThis.createImageBitmap = async (blob) => {
+  const size = pngSizeOfBytes(blob && blob.bytes)
+  return { width: size.w, height: size.h, close() {} }
 }
 
 /**
@@ -359,7 +490,20 @@ globalThis.fetch = async (url, init) => {
   }
   let reply = { status: 200, body: {} }
   if (target.startsWith('/api/glow/history')) {
-    reply = /archived=1/.test(target) ? replies.archived : replies.history
+    if (/archived=all/.test(target)) {
+      // 全部 is both lists together, the way the host route answers it.
+      reply = {
+        status: 200,
+        body: {
+          items: ((replies.history.body && replies.history.body.items) || []).concat(
+            (replies.archived.body && replies.archived.body.items) || [],
+          ),
+          counts: replies.history.body && replies.history.body.counts,
+        },
+      }
+    } else {
+      reply = /archived=1/.test(target) ? replies.archived : replies.history
+    }
   } else if (target.startsWith('/api/glow/favorites')) {
     reply = replies.favorites
   } else if (target.startsWith('/api/glow/capabilities')) {
@@ -1916,6 +2060,517 @@ check(
   '窄屏吸底不会把滚进来的控件藏在按钮后面',
   /scroll-padding-bottom:\s*\d+px/.test(narrowCss),
   narrowCss.slice(0, 120),
+)
+
+// ------------------------------- 批量导出：勾几张，拼成一个 PDF（手机上好翻）
+
+/**
+ * The export is the one promise that cannot be checked by looking at the screen:
+ * what the user gets is a file. So the fake DOM above hands back a canvas, a
+ * Blob and a blob: address, and the assertions below read the bytes that would
+ * have reached the browser.
+ */
+
+/** Every result card, picking mode or not. */
+function cardsOf(tree) {
+  return findAll(tree, (node) => String(node.props.className || '').split(/\s+/).includes('mw-card'))
+}
+
+/** The checkboxes in the cards' top-left corners. */
+function checkboxesOf(tree) {
+  return findAll(tree, (node) => node.type === 'button' && node.props.role === 'checkbox')
+}
+
+/** The operation bar under the results. */
+function batchBar(tree) {
+  return findAll(tree, (node) => String(node.props.className || '').split(/\s+/).includes('mw-batchbar'))[0]
+}
+
+function batchText(tree) {
+  const bar = batchBar(tree)
+  return bar ? textOf(bar) : ''
+}
+
+/** A button inside the operation bar, by its exact label. */
+function barButton(tree, label) {
+  const bar = batchBar(tree)
+  if (!bar) return undefined
+  return findAll(bar, (node) => node.type === 'button' && textOf(node) === label)[0]
+}
+
+/**
+ * The export runs fetch → blob → bitmap → canvas → toBlob → PDF → download, so
+ * waiting a fixed number of turns would be a guess. Wait until the file exists.
+ */
+async function settleExport(before, rounds = 900) {
+  for (let round = 0; round < rounds; round += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (blobUrls.length > before) {
+      // One more turn, so the download's own clean-up timer can fire.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return
+    }
+  }
+}
+
+/** Page and image counts of a PDF, counted the way a reader walks it. */
+function pdfCounts(bytes) {
+  const text = Buffer.from(bytes).toString('latin1')
+  return {
+    text,
+    pages: (text.match(/\/Type \/Page\b/g) || []).length,
+    images: (text.match(/\/Subtype \/Image/g) || []).length,
+  }
+}
+
+/**
+ * Walk the cross-reference table the way a reader does: every `n` entry has to
+ * point at the object it names. A wrong offset is the one defect that makes a
+ * reader refuse the whole file, so it is measured instead of eyeballed.
+ */
+function pdfXrefProblem(text) {
+  const start = Number((/startxref\s+(\d+)\s+%%EOF$/.exec(text) || [])[1])
+  if (!Number.isFinite(start)) return 'startxref 读不出来'
+  if (text.slice(start, start + 4) !== 'xref') return 'startxref 没指向 xref 表'
+  const table = /^xref\s+0 (\d+)\s+([\s\S]*?)trailer/.exec(text.slice(start))
+  if (!table) return 'xref 表读不出来'
+  const count = Number(table[1])
+  const rows = table[2].split('\n').filter((row) => row !== '')
+  if (rows.length !== count) return 'xref 有 ' + rows.length + ' 行，应为 ' + count
+  for (let id = 1; id < count; id += 1) {
+    const row = rows[id]
+    if (!/^\d{10} 00000 n $/.test(row)) return '第 ' + id + ' 行格式不对：' + JSON.stringify(row)
+    const offset = Number(row.slice(0, 10))
+    if (!text.startsWith(id + ' 0 obj', offset)) return '第 ' + id + ' 个对象的偏移量不对'
+  }
+  return ''
+}
+
+/**
+ * Every stream declares the number of bytes a reader will skip. A `/Length` that
+ * does not match the bytes is the other way to make a reader give up, so it is
+ * measured too.
+ */
+function pdfStreamProblem(text) {
+  const pattern = /\/Length (\d+) >>\nstream\n/g
+  let match = pattern.exec(text)
+  while (match) {
+    const declared = Number(match[1])
+    const start = match.index + match[0].length
+    const end = text.indexOf('\nendstream', start)
+    if (end < 0) return '有 stream 没有 endstream'
+    if (end - start !== declared) return '声明 ' + declared + ' 字节，实际 ' + (end - start)
+    match = pattern.exec(text)
+  }
+  return ''
+}
+
+/** Text drawn on every page, in the order the pages were painted. */
+function paintedTexts() {
+  return canvasPages.reduce((list, page) => list.concat(page.texts.map((entry) => entry.text)), [])
+}
+
+/**
+ * The last file handed to the browser. An empty stand-in keeps a missing export
+ * a clean failed assertion instead of a crash in the middle of the group.
+ */
+function lastBlob() {
+  return blobUrls[blobUrls.length - 1] || {
+    url: '',
+    revoked: false,
+    blob: { type: '', size: 0, bytes: new Uint8Array(0) },
+  }
+}
+
+function lastDownload() {
+  return downloads[downloads.length - 1] || { href: '', download: '' }
+}
+
+/** One plain result, made on a July afternoon so the date is timezone-proof. */
+const EXPORT_CAT = {
+  name: 'export-cat.png',
+  mode: 'text2image',
+  size: '1024x1024',
+  prompt: '一只橘猫坐在窗台上',
+  createdAt: Date.UTC(2026, 6, 15, 4, 0),
+  seconds: 72,
+  fileUrl: '/api/glow/file/export-cat.png',
+  archived: false,
+}
+/** One edited result, with the original kept beside it. */
+const EXPORT_SEA = {
+  name: 'export-sea.png',
+  mode: 'image2image',
+  size: '896x1216',
+  note: '把背景换成海边',
+  createdAt: Date.UTC(2026, 6, 15, 5, 0),
+  seconds: 156,
+  fileUrl: '/api/glow/file/export-sea.png',
+  archived: false,
+  references: 1,
+  refFiles: ['export-sea.ref-1.png'],
+}
+
+const fileReads = () => requests.filter((url) => url.startsWith('/api/glow/file/')).length
+
+copyReply = { status: 200, width: 1200, height: 900, fail: [] }
+JOBS.body = { active: [], recent: [] }
+replies.favorites = { status: 200, body: { items: [] } }
+replies.archived = { status: 200, body: { items: [] } }
+historyWith([EXPORT_CAT, EXPORT_SEA])
+canvasPages.length = 0
+tree = await mount()
+
+// ---- ① 进入勾选模式：每张卡片一个勾选框，点一下就是「已选 1 张」
+const batchEntry = buttonByText(tree, '批量导出')
+check('结果区标题行有「批量导出」', Boolean(batchEntry), textOf(tree).slice(0, 120))
+check('没进入勾选模式时卡片上没有勾选框（对照）', checkboxesOf(tree).length === 0, String(checkboxesOf(tree).length))
+if (batchEntry) batchEntry.props.onClick()
+await settle()
+tree = paint()
+check(
+  '进入勾选模式后每张卡片都有勾选框',
+  checkboxesOf(tree).length === 2 && checkboxesOf(tree).length === cardsOf(tree).length,
+  checkboxesOf(tree).length + ' 个勾选框 / ' + cardsOf(tree).length + ' 张卡片',
+)
+const firstBox = checkboxesOf(tree)[0]
+check(
+  '勾选框是 button[role=checkbox]',
+  Boolean(firstBox) && firstBox.type === 'button' && firstBox.props.type === 'button' && firstBox.props.role === 'checkbox',
+  String(firstBox && firstBox.props.role),
+)
+check('勾选框带 aria-checked=false', Boolean(firstBox) && firstBox.props['aria-checked'] === false, String(firstBox && firstBox.props['aria-checked']))
+check('勾选框有中文标签「选中这张」', Boolean(firstBox) && firstBox.props['aria-label'] === '选中这张', String(firstBox && firstBox.props['aria-label']))
+check('操作条默认写「已选 0 张」', batchText(tree).includes('已选 0 张'), batchText(tree))
+check(
+  '没选任何一张时「导出 PDF」禁用',
+  Boolean(barButton(tree, '导出 PDF')) && barButton(tree, '导出 PDF').props.disabled === true,
+  String(barButton(tree, '导出 PDF') && barButton(tree, '导出 PDF').props.disabled),
+)
+firstBox.props.onClick()
+tree = paint()
+check('点一下勾选框，操作条显示「已选 1 张」', batchText(tree).includes('已选 1 张'), batchText(tree))
+check('勾上之后 aria-checked 变 true', checkboxesOf(tree)[0].props['aria-checked'] === true, String(checkboxesOf(tree)[0].props['aria-checked']))
+check('勾上之后「导出 PDF」可以点', barButton(tree, '导出 PDF').props.disabled === false)
+
+// ---- ② 勾选模式下点缩略图是选中，不是打开看图器
+const secondThumb = thumbButton(tree, 1)
+check('勾选模式下缩略图还在', Boolean(secondThumb))
+if (secondThumb) secondThumb.props.onClick()
+tree = paint()
+check(
+  '勾选模式下点缩略图不打开看图器',
+  !textOf(tree).includes('滚轮或 + / − 缩放'),
+  textOf(tree).slice(0, 160),
+)
+check('勾选模式下点缩略图是选中第二张', batchText(tree).includes('已选 2 张'), batchText(tree))
+
+// ---- ③ 全选 / 清空
+barButton(tree, '全选').props.onClick()
+tree = paint()
+check('「全选」选中当前范围的全部', batchText(tree).includes('已选 2 张'), batchText(tree))
+check('「全选」后导出按钮可以点', barButton(tree, '导出 PDF').props.disabled === false)
+barButton(tree, '清空').props.onClick()
+tree = paint()
+check('「清空」回到 0 张', batchText(tree).includes('已选 0 张'), batchText(tree))
+check('「清空」后导出按钮禁用', barButton(tree, '导出 PDF').props.disabled === true)
+
+// ---- ④ 导出两张（其中一张有参考图）：结果页 + 对比页 = 3 页
+barButton(tree, '全选').props.onClick()
+tree = paint()
+const readsBefore = fileReads()
+const blobsBefore = blobUrls.length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(blobsBefore)
+tree = paint()
+check('导出后退出勾选模式', !batchBar(tree), batchText(tree))
+check('导出后提示「已导出 2 张」', toastText(tree).includes('已导出 2 张'), toastText(tree))
+check(
+  '每张结果图都请求了 /file/<名字>',
+  requests.includes('/api/glow/file/export-cat.png') && requests.includes('/api/glow/file/export-sea.png'),
+  requests.slice(-4).join(' '),
+)
+check('参考图也取回来了', requests.includes('/api/glow/file/export-sea.ref-1.png'), requests.slice(-4).join(' '))
+check('一共取 3 次图（两张结果 + 一张参考）', fileReads() - readsBefore === 3, String(fileReads() - readsBefore))
+
+const pdfBlob = lastBlob()
+check('产生了一个 application/pdf 的 blob', Boolean(pdfBlob) && pdfBlob.blob.type === 'application/pdf', String(pdfBlob && pdfBlob.blob.type))
+const pdfDownload = lastDownload()
+check(
+  '文件名是「阁楼导出-YYYYMMDD-HHmm-N张.pdf」',
+  Boolean(pdfDownload) && /^阁楼导出-\d{8}-\d{4}-2张\.pdf$/.test(pdfDownload.download),
+  String(pdfDownload && pdfDownload.download),
+)
+check('文件名里带着张数', Boolean(pdfDownload) && pdfDownload.download.includes('2张'), String(pdfDownload && pdfDownload.download))
+check('下载用的是那个 blob 地址', Boolean(pdfDownload) && pdfDownload.href === pdfBlob.url, String(pdfDownload && pdfDownload.href))
+check('下载完把 blob 地址撤掉了', Boolean(pdfBlob) && pdfBlob.revoked === true, String(pdfBlob && pdfBlob.revoked))
+
+const pdf = pdfCounts(pdfBlob.blob.bytes)
+check('PDF 以 %PDF- 开头', pdf.text.startsWith('%PDF-'), pdf.text.slice(0, 8))
+check('PDF 以 %%EOF 结尾', pdf.text.endsWith('%%EOF'), pdf.text.slice(-8))
+check('两张结果 + 一张对比页 = 3 页', pdf.pages === 3, String(pdf.pages))
+check('3 页各带一张图（/Subtype /Image）', pdf.images === 3, String(pdf.images))
+check('xref 的偏移量对得上每个对象', pdfXrefProblem(pdf.text) === '', pdfXrefProblem(pdf.text))
+check('每个 stream 的 /Length 与实际字节一致', pdfStreamProblem(pdf.text) === '', pdfStreamProblem(pdf.text))
+check('每页都带着 JPEG 字节', pdfBlob.blob.size > 3 * 200, String(pdfBlob.blob.size))
+
+const allTexts = paintedTexts()
+check('说明里有尺寸', allTexts.some((text) => text.includes('1024×1024')), allTexts.join(' | '))
+check(
+  '说明里有日期',
+  allTexts.some((text) => /^\d{4}年\d{1,2}月\d{1,2}日 \d{2}:\d{2}/.test(text)),
+  allTexts.join(' | '),
+)
+check('说明里有当时的要求', allTexts.some((text) => text.includes('把背景换成海边')), allTexts.join(' | '))
+check('说明里有当时的描述', allTexts.some((text) => text.includes('一只橘猫坐在窗台上')), allTexts.join(' | '))
+check('对比页上方标了「原图」和「结果」', allTexts.includes('原图') && allTexts.includes('结果'), allTexts.join(' | '))
+check(
+  '每页都是 A4 比例',
+  canvasPages.every((page) => Math.abs(page.width / page.height - 595 / 842) < 0.01),
+  canvasPages.map((page) => page.width + '×' + page.height).join(' '),
+)
+check(
+  '手机看档的长边不超过 1600',
+  canvasPages.every((page) => Math.max(page.width, page.height) <= 1600),
+  canvasPages.map((page) => Math.max(page.width, page.height)).join(' '),
+)
+check(
+  '每页都按 JPEG 0.82 压（不是 PNG，手机上才小）',
+  canvasPages.every((page) => page.type === 'image/jpeg' && page.quality === 0.82),
+  canvasPages.map((page) => page.type + '@' + page.quality).join(' '),
+)
+
+// ---- ④b 清晰度切到「原始」：页面栅格跟着变长边
+canvasPages.length = 0
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+check(
+  '默认清晰度是「手机看」',
+  Boolean(barButton(tree, '手机看')) && barButton(tree, '手机看').props['aria-pressed'] === true,
+  batchText(tree),
+)
+barButton(tree, '原始').props.onClick()
+tree = paint()
+check('可以切到「原始」', barButton(tree, '原始').props['aria-pressed'] === true, batchText(tree))
+barButton(tree, '全选').props.onClick()
+tree = paint()
+const tierBefore = blobUrls.length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(tierBefore)
+check(
+  '「原始」档的页面长边是 2560',
+  canvasPages.length > 0 && canvasPages.every((page) => Math.max(page.width, page.height) === 2560),
+  canvasPages.map((page) => page.width + '×' + page.height).join(' '),
+)
+
+// ---- ⑤ 两张都没有参考图：2 页
+canvasPages.length = 0
+historyWith([
+  EXPORT_CAT,
+  { ...EXPORT_CAT, name: 'export-hill.png', fileUrl: '/api/glow/file/export-hill.png', prompt: '山上的那张' },
+])
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+barButton(tree, '全选').props.onClick()
+tree = paint()
+const plainBefore = blobUrls.length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(plainBefore)
+const plain = pdfCounts(lastBlob().blob.bytes)
+check('两张都没有参考图 → 2 页', plain.pages === 2, String(plain.pages))
+check('两张都没有参考图 → 2 张图', plain.images === 2, String(plain.images))
+
+// ---- ⑥ 有一张取不到：跳过它，其余照常导出
+copyReply = { status: 200, width: 1200, height: 900, fail: ['export-sea.png'] }
+canvasPages.length = 0
+historyWith([EXPORT_CAT, EXPORT_SEA])
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+barButton(tree, '全选').props.onClick()
+tree = paint()
+const partialBefore = blobUrls.length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(partialBefore)
+tree = paint()
+check('有图取不到时其余照常导出', toastText(tree).includes('已导出 1 张'), toastText(tree))
+check('提示里说清有几张没取到', toastText(tree).includes('1 张没取到'), toastText(tree))
+check('提示里点了那张的名字', toastText(tree).includes('export-sea.png'), toastText(tree))
+check('整批没有因此失败（文件照样给了）', blobUrls.length > partialBefore, String(blobUrls.length - partialBefore))
+const partial = pdfCounts(lastBlob().blob.bytes)
+check('页数相应减少（只剩取到的那一张）', partial.pages === 1, String(partial.pages))
+copyReply = { status: 200, width: 1200, height: 900, fail: [] }
+
+// ---- ⑦ 切范围：已选的不丢（按名字记账），已归档的也能选中并导出
+replies.archived = {
+  status: 200,
+  body: {
+    items: [{ ...EXPORT_SEA, name: 'archived-sea.png', fileUrl: '/api/glow/file/archived-sea.png', archived: true }],
+  },
+}
+historyWith([EXPORT_CAT])
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+checkboxesOf(tree)[0].props.onClick()
+tree = paint()
+check('先在未归档里勾上一张', batchText(tree).includes('已选 1 张'), batchText(tree))
+const rangeFrom = requests.length
+barButton(tree, '已归档').props.onClick()
+await settle()
+tree = paint()
+check(
+  '切到「已归档」请求的是 archived=1',
+  requests.slice(rangeFrom).some((url) => url.includes('/history?') && url.includes('archived=1')),
+  requests.slice(rangeFrom).join(' '),
+)
+check(
+  '切范围时带上了上限',
+  requests.slice(rangeFrom).some((url) => url.includes('/history?') && /limit=\d+/.test(url)),
+  requests.slice(rangeFrom).join(' '),
+)
+check('切范围后已选的那张仍然算数', batchText(tree).includes('已选 1 张'), batchText(tree))
+barButton(tree, '全部').props.onClick()
+await settle()
+tree = paint()
+check(
+  '切到「全部」请求的是 archived=all',
+  requests.slice(rangeFrom).some((url) => url.includes('archived=all')),
+  requests.slice(rangeFrom).join(' '),
+)
+barButton(tree, '已归档').props.onClick()
+await settle()
+tree = paint()
+barButton(tree, '全选').props.onClick()
+tree = paint()
+check('已归档的那张也能选进来', batchText(tree).includes('已选 2 张'), batchText(tree))
+const archivedBefore = blobUrls.length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(archivedBefore)
+tree = paint()
+check('归档的那张也真的取了图', requests.includes('/api/glow/file/archived-sea.png'), requests.slice(-4).join(' '))
+check('一张未归档 + 一张已归档一起导出', toastText(tree).includes('已导出 2 张'), toastText(tree))
+check(
+  '跨范围导出照样算上对比页',
+  pdfCounts(lastBlob().blob.bytes).pages === 3,
+  String(pdfCounts(lastBlob().blob.bytes).pages),
+)
+
+// ---- ⑧ 超过 50 张：只带走前 50 张，并说明白
+replies.archived = { status: 200, body: { items: [] } }
+const many = []
+for (let index = 0; index < 51; index += 1) {
+  many.push({
+    ...EXPORT_CAT,
+    name: 'many-' + index + '.png',
+    fileUrl: '/api/glow/file/many-' + index + '.png',
+    prompt: '第 ' + (index + 1) + ' 张',
+    createdAt: EXPORT_CAT.createdAt + index * 1000,
+  })
+}
+historyWith(many)
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+barButton(tree, '全选').props.onClick()
+tree = paint()
+check(
+  '超过 50 张时说明「一次最多导出 50 张，已选前 50 张」',
+  batchText(tree).includes('一次最多导出 50 张，已选前 50 张'),
+  batchText(tree),
+)
+check('已选正好 50 张', batchText(tree).includes('已选 50 张'), batchText(tree))
+const manyReads = requests.filter((url) => url.startsWith('/api/glow/file/many-')).length
+const manyBefore = blobUrls.length
+barButton(tree, '导出 PDF').props.onClick()
+tree = paint()
+check('处理期间操作条上写着进度「正在导出 1/50…」', batchText(tree).includes('正在导出 1/50…'), batchText(tree))
+check(
+  '处理期间导出按钮变成「正在导出…」且不能点',
+  Boolean(barButton(tree, '正在导出…')) && barButton(tree, '正在导出…').props.disabled === true,
+  String(barButton(tree, '正在导出…') && barButton(tree, '正在导出…').props.disabled),
+)
+check(
+  '处理期间范围切换也禁用',
+  Boolean(barButton(tree, '全部')) && barButton(tree, '全部').props.disabled === true,
+  String(barButton(tree, '全部') && barButton(tree, '全部').props.disabled),
+)
+await settleExport(manyBefore)
+tree = paint()
+const manyReadCount = requests.filter((url) => url.startsWith('/api/glow/file/many-')).length - manyReads
+check('只取了前 50 张的图', manyReadCount === 50, String(manyReadCount))
+check(
+  'PDF 里正好 50 页',
+  pdfCounts(lastBlob().blob.bytes).pages === 50,
+  String(pdfCounts(lastBlob().blob.bytes).pages),
+)
+check('提示说导出了 50 张', toastText(tree).includes('已导出 50 张'), toastText(tree))
+
+// ---- ⑨ 手动跨范围勾超过上限：导出时只带前 50 张，并且明说「超出的没导出」
+// 「全选」会自己截断所以有提示；手动一张张勾却没人拦，这层截断最容易悄悄吞掉东西。
+historyWith(many)
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+for (let index = 0; index < many.length; index += 1) {
+  const box = findAll(
+    tree,
+    (node) => node.type === 'button' && node.props.role === 'checkbox' && node.props['aria-label'] === '选中这张',
+  )[index]
+  if (box) box.props.onClick()
+  tree = paint()
+}
+check('手动勾满 51 张', batchText(tree).includes('已选 51 张'), batchText(tree))
+const manualBefore = blobUrls.length
+const manualReads = requests.filter((url) => url.startsWith('/api/glow/file/many-')).length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(manualBefore)
+tree = paint()
+const manualReadCount = requests.filter((url) => url.startsWith('/api/glow/file/many-')).length - manualReads
+check('手动超选时也只取前 50 张的图', manualReadCount === 50, String(manualReadCount))
+check(
+  '手动超选时 PDF 是 50 页',
+  pdfCounts(lastBlob().blob.bytes).pages === 50,
+  String(pdfCounts(lastBlob().blob.bytes).pages),
+)
+check(
+  '手动超选时明说「超出一次上限的 1 张没有导出」',
+  toastText(tree).includes('超出一次上限的 1 张没有导出'),
+  toastText(tree),
+)
+
+// 同一条提示还有「有图取不到」的分支：两个信息必须都能同时看到，
+// 否则用户只会被告知「50 张导出了」，不知道还有 1 张因为超上限没进来。
+copyReply = { status: 200, width: 1200, height: 900, fail: ['many-0.png'] }
+historyWith(many)
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+for (let index = 0; index < many.length; index += 1) {
+  const box = findAll(
+    tree,
+    (node) => node.type === 'button' && node.props.role === 'checkbox' && node.props['aria-label'] === '选中这张',
+  )[index]
+  if (box) box.props.onClick()
+  tree = paint()
+}
+const mixBefore = blobUrls.length
+barButton(tree, '导出 PDF').props.onClick()
+await settleExport(mixBefore)
+tree = paint()
+check(
+  '有图取不到时，「没取到」与「超出上限」两句话同时出现',
+  toastText(tree).includes('没取到') && toastText(tree).includes('超出一次上限的 1 张没有导出'),
+  toastText(tree),
 )
 
 // ---------------------------------------------------------------------- 收尾
