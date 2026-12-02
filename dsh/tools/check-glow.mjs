@@ -237,7 +237,7 @@ for (const preset of PRESETS) {
   ok(
     `「${preset.label}」从正确的开头句开始`,
     prompt.startsWith(
-      preset.redraw ? '以 <Picture 1> 为参考重画成一张真实世界的照片' : '以 <Picture 1> 为底图做局部编辑',
+      preset.redraw ? '以 <Picture 1> 为参考，在真实世界用数码单反直出拍一张照片' : '以 <Picture 1> 为底图做局部编辑',
     ),
     prompt.slice(0, 40),
   )
@@ -245,10 +245,12 @@ for (const preset of PRESETS) {
   ok(`「${preset.label}」有保留句`, prompt.includes('保持不变'), prompt.slice(-120))
   ok(`「${preset.label}」不再用旧的否定句`, !prompt.includes(OLD_OBJECTS_TEXT), OLD_OBJECTS_TEXT)
   ok(`「${preset.label}」最后一句是封闭句`, prompt.endsWith(CLOSING), prompt.slice(-40))
-  ok(`「${preset.label}」长度落在 300–800 字`, length >= 300 && length <= 800, String(length))
+  // 重绘类（转真实世界）要同时写脸、造型、背景与光，允许到 900；其余仍在 300–800。
+  const ceiling = preset.redraw ? 900 : 800
+  ok(`「${preset.label}」长度落在 300–${ceiling} 字`, length >= 300 && length <= ceiling, String(length))
   // 最常见的真实路径是「选个处理方式就直接出图」，一句补充都不写——长度也得够。
   const bare = chars(composeEditPrompt({ presetId: preset.id, refs }).prompt)
-  ok(`「${preset.label}」不写补充也落在 300–800 字`, bare >= 300 && bare <= 800, String(bare))
+  ok(`「${preset.label}」不写补充也落在 300–${ceiling} 字`, bare >= 300 && bare <= ceiling, String(bare))
   ok(`「${preset.label}」只有一句封闭句`, prompt.split(CLOSING).length === 2, prompt)
 
   // 每张图一句职责，且每句都写了「只取…不取…」（开头两句不算职责句）
@@ -258,7 +260,7 @@ for (const preset of PRESETS) {
       (line) =>
         /<Picture \d+>/.test(line) &&
         !line.startsWith('以 <Picture 1> 为底图') &&
-        !line.startsWith('以 <Picture 1> 为参考重画'),
+        !line.includes('不做描摹上色'),
     )
   equal(`「${preset.label}」每张参考图一句职责`, duties.length, refs.length)
   ok(
@@ -281,12 +283,12 @@ for (const preset of PRESETS) {
   }
 }
 
-// 长度：五个预设都不超过 800，最短的也在 300 以上
+// 长度：五个预设都在各自上限内（重绘类允许到 900，因为它要同时写脸、造型、背景与光），最短的也在 300 以上
 ok(
-  '五个预设的字数都在 300–800 之间',
+  '五个预设的字数都在各自上限以内（重绘类到 900）',
   PRESETS.every((preset) => {
     const length = chars(composedByPreset[preset.id].prompt)
-    return length >= 300 && length <= 800
+    return length >= 300 && length <= (preset.redraw ? 900 : 800)
   }),
   JSON.stringify(PRESETS.map((preset) => chars(composedByPreset[preset.id].prompt))),
 )
@@ -364,23 +366,38 @@ ok('老照片修复去掉噪点与划痕', restore.includes('噪点与划痕'), 
 
 const toReal = composeEditPrompt({ presetId: 'to-real', refs: [{ role: 'subject' }] }).prompt
 ok('转真实世界不是只转人物', !/只转人物|只把人物|只转换人物/.test(toReal), toReal)
-ok('转真实世界写了人物与发丝', toReal.includes('人物皮肤与发丝'), toReal)
-ok('转真实世界写了衣服布料', toReal.includes('衣服布料'), toReal)
-ok('转真实世界写了道具材质', toReal.includes('道具材质'), toReal)
-ok('转真实世界写了建筑墙面与地面', toReal.includes('建筑墙面与地面'), toReal)
+ok('转真实世界把可识别性放在造型上（发蜡毛束）', toReal.includes('发蜡抓出的毛束'), toReal)
+ok('转真实世界把服装写成真实成衣', toReal.includes('服装是真实成衣'), toReal)
+ok('转真实世界把道具写成真实加工件', toReal.includes('道具是真实加工件'), toReal)
+ok('转真实世界写了建筑与地面', toReal.includes('建筑与地面'), toReal)
 ok('转真实世界写了天空与光', toReal.includes('天空与光'), toReal)
-ok('转真实世界要求整幅一起重画', toReal.includes('整幅画面一起重画'), toReal)
+ok('转真实世界要求整幅重画、只借原图的构图', toReal.includes('都照原图') && toReal.includes('其余按真实世界重画'), toReal)
 ok('转真实世界点明是重画不是上色', toReal.includes('不做描摹上色'), toReal)
 ok('转真实世界明确不取原图的画风与五官比例', toReal.includes('不取它的画风、五官比例与人体比例'), toReal)
+// 以下八条对着产品给的参考稿逐句钉：借什么、脸怎么造、造型承担认人、年龄与表情、光与镜头。
+ok('站位与朝向照原图', toReal.includes('站位与朝向'), toReal.slice(0, 80))
+ok('场景内容也照原图', toReal.includes('场景内容'), toReal.slice(0, 80))
+ok(
+  '人物与背景的关系用正向陈述（不写「背景不抢脸」）',
+  !toReal.includes('背景不抢脸') && toReal.includes('背景在其后方'),
+  toReal,
+)
+ok('面部是画面里最实的区域', toReal.includes('面部是画面最实的区域'), toReal)
+ok('给了年龄规则（中老年照原图，其余 22–38）', toReal.includes('22–38') && toReal.includes('中老年'), toReal)
+ok('表情收敛成真人幅度', toReal.includes('表情收敛到真人幅度'), toReal)
+ok('光位沿用原图', toReal.includes('光沿用原图的光位'), toReal)
+ok('暗侧用反光板补亮', toReal.includes('反光板补亮'), toReal)
+ok('物体共用同一视平线', toReal.includes('同一视平线'), toReal)
+ok('写了关节方向与承重脚', toReal.includes('肘与膝关节') && toReal.includes('重心落在承重的脚'), toReal)
 ok(
   '转真实世界不出现"完整保留五官比例"这种把动画脸搬过去的说法',
   !toReal.includes('完整保留其身份、面部特征与五官比例'),
   toReal,
 )
-ok('转真实世界按真人比例与骨骼重画', toReal.includes('头身比例') && toReal.includes('按真人骨骼'), toReal)
+ok('转真实世界按真人比例重画', toReal.includes('头身比') && toReal.includes('按真人比例'), toReal)
 ok('转真实世界写了真实皮肤质感', toReal.includes('毛孔') && toReal.includes('细小绒毛'), toReal)
-ok('转真实世界写了真实发丝', toReal.includes('一根根分离的真实发丝'), toReal)
-ok('转真实世界要求像相机直出', toReal.includes('相机直出'), toReal)
+ok('转真实世界写了碎发与毛躁', toReal.includes('碎发') && toReal.includes('毛躁'), toReal)
+ok('转真实世界要求数码单反直出', toReal.includes('数码单反直出'), toReal)
 ok('转真实世界不再锁住整体色调（真实色彩要重建）', !toReal.includes('整体色调'), toReal)
 ok('转真实世界不再用"底图做局部编辑"的描摹口吻', !toReal.includes('为底图做局部编辑'), toReal)
 

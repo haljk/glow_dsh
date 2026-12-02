@@ -54,7 +54,7 @@
 | `docs/PRODUCT-DESIGN.md` | 产品意图：定位、给谁用、为什么把参数换成场景、能力边界 |
 | `docs/DETAIL.md` | 插件详情页正文（给用户看的说明） |
 | `docs/image-service-reference.md` | 被测出来的服务契约：哪些参数是真的、哪些被静默忽略、耗时规律 |
-| `tools/check-glow.mjs` | 回归脚本：408 项断言（五个处理方式的拼装与兜底、缺参考补齐、五格模板、旧 id 映射、直发不叠模板） |
+| `tools/check-glow.mjs` | 回归脚本：418 项断言（五个处理方式的拼装与兜底、缺参考补齐、五格模板、旧 id 映射、直发不叠模板） |
 | `tools/check-edit-verbatim.mjs` | 端到端：直发模式在排队与直连两条路径上都不叠模板（假服务 + 临时 HOME，不碰真实配置） |
 | `tools/check-recovery.mjs` | 端到端：取消太晚不丢图、连不上转「结果待取回」、按任务号取回、重启自动接上 |
 | `tools/check-notice.mjs` | 窗口级通知的结构契约：样式归属、点击穿透、常驻播报区、文案键齐全 |
