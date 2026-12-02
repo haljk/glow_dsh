@@ -24,6 +24,18 @@
  *      填回面板 (scenario, wording, size, preset, switch, photos and roles back
  *      in the form) — and on a refusal, a dead copy or no recorded seed it says
  *      so instead of pretending.
+ *   7. 文生图 keeps a direct-send path (the default) next to the five-box
+ *      template: the switch decides whether the body carries `prompt` or
+ *      `template`, and an all-empty template is refused with one sentence.
+ *   8. 精修 draws whatever /presets sends (five, not nine), shows the业务
+ *      choices of 换背景 with `photo` selected, has no per-photo "用途" dropdown
+ *      left, sends the chosen one as `variant`, and puts the description box's
+ *      text into the existing `note`. A preset this version no longer offers is
+ *      cleared and explained instead of erroring.
+ *   9. 合并's per-photo menu is four business words, its three optional
+ *      "缺…参考" boxes ride along as `missing`, and no photo plus no person is
+ *      the only thing that blocks a submit. 直发 still hides all of it — and
+ *      the assertions reverse each switch, so a body that ignores it goes red.
  *
  * All of them are driven through the real client half: the factory from `client.js`
  * is loaded against a small React runtime, a DOM stub and a fake plugin context,
@@ -31,6 +43,8 @@
  * the first two defects were greened by source scans before: the size line was
  * computed from state that had already been overwritten, and the swallow was a
  * single empty arrow function that any `/\.catch\(/`-style pattern would match.
+ * The one text scan (色调 / 构图 / 机位 / 焦段 / 色温) is over rendered copy, with
+ * the fake host's own wording kept neutral so it can only hit the panel's words.
  *
  * Everything the panel talks to is stubbed: the fetch below answers from a
  * table inside this file, so the run is offline, needs no plugin context and
@@ -1213,21 +1227,28 @@ check(
     refThumbs(tree).every((thumb) => String(thumb.props.src).startsWith('data:image/png;base64,')),
   refThumbs(tree).map((thumb) => String(thumb.props.src).slice(0, 22)).join(' | '),
 )
-const secondRole = refRoleSelect(tree, 2)
+// 用途不再由每张图下面的下拉决定：精修里第 2 张没有下拉，用不用得上由处理
+// 方式和它自己的选项决定。这里没有选任何处理方式，所以第 2 张用不上。
 check(
-  '第 2 张的角色按当时记下的「背景」回来',
-  Boolean(secondRole) && secondRole.props.value === 'background',
-  String(secondRole && secondRole.props.value),
+  '精修里第 1 张没有用途下拉（固定是「要修改的这张」）',
+  refRoleSelect(tree, 1) === undefined,
+  String(refRoleSelect(tree, 1) !== undefined),
 )
 check(
-  '角色菜单里真有这一项，不是空白下拉',
-  Boolean(secondRole) &&
-    findAll(secondRole, (node) => node.type === 'option' && node.props.value === 'background').length === 1,
+  '重做回来的第 2 张也没有用途下拉',
+  refRoleSelect(tree, 2) === undefined,
+  String(refRoleSelect(tree, 2) !== undefined),
 )
 check(
-  '没有把第 2 张退回默认的「只参考构图与机位」',
-  Boolean(secondRole) && secondRole.props.value !== 'scene',
-  String(secondRole && secondRole.props.value),
+  '用不上的第 2 张给了一行「这张用不上，可以删掉」',
+  textOf(tree).includes('这张用不上，可以删掉'),
+  textOf(tree).slice(0, 240),
+)
+check(
+  '精修里不再出现「只参考构图与机位」「当作新背景」这类说法',
+  !['只参考构图与机位', '只参考色调', '当作新背景', '当作新衣服', '只参考局部细节'].some((word) =>
+    textOf(tree).includes(word)),
+  textOf(tree).slice(0, 240),
 )
 check('第 1 张仍写明是「要修改的这张」', textOf(tree).includes('要修改的这张'))
 const redoNote = fieldByLabel(tree, '再补充具体要求')
@@ -1642,7 +1663,7 @@ function failedJob(overrides) {
       prompt: '把背景换成海边；其余保持不变',
       note: '把背景换成海边',
       size: '896x1216',
-      presetId: 'p-bg',
+      presetId: 'bg-replace',
       verbatim: false,
       references: 2,
       roles: ['subject', 'background'],
@@ -1672,15 +1693,77 @@ function openRecent(tree) {
   return paint()
 }
 
+/**
+ * 新契约的五个处理方式，照宿主下发的样子写：`choices` 只有换背景有，
+ * `focusLabel` / `focusPlaceholder` 是那个可选说明框的标签与占位。
+ *
+ * 这里的 summary / caution 故意用中性说法：面板自己写的文案扫「色调 / 构图 /
+ * 机位 / 焦段 / 色温」时，屏幕上就只剩界面自己的字能命中。
+ */
+const NEW_PRESETS = [
+  {
+    id: 'bg-replace',
+    label: '换背景',
+    summary: '保留人物，只换后面的地方',
+    caution: '头发边缘可能有点毛，出图后放大看一眼。',
+    needs: ['subject'],
+    optional: ['background'],
+    focusLabel: '换成什么背景',
+    focusPlaceholder: '比如：傍晚的海边',
+    // 与宿主一致：默认是「用一句话说个地方」，只有加第二张图时才走「照片当背景」。
+    defaultVariant: 'describe',
+    choices: [
+      { id: 'describe', label: '用一句话说个地方' },
+      { id: 'photo', label: '换成这张照片的背景' },
+      { id: 'solid', label: '换成纯色底' },
+      { id: 'id-photo', label: '证件照用的纯色底' },
+    ],
+  },
+  {
+    id: 'outfit-replace',
+    label: '换衣服',
+    summary: '保留人物和后面的地方，只换身上的衣服',
+    caution: '写清颜色、版型、料子，比说「好看一点」可靠。',
+    needs: ['subject'],
+    optional: ['outfit'],
+    focusLabel: '想换成什么衣服',
+    focusPlaceholder: '比如：米色针织衫',
+  },
+  {
+    id: 'clean-up',
+    label: '去掉路人或杂物',
+    summary: '抹掉画面里多余的人或东西',
+    caution: '被挡住的后面是猜出来的，复杂处可能不自然。',
+    needs: ['subject'],
+    focusLabel: '想让它看起来像什么（可留空）',
+    focusPlaceholder: '比如：干干净净的街口',
+  },
+  {
+    id: 'restore',
+    label: '老照片修复',
+    summary: '去噪点、补细节、整体更清楚，长相不变',
+    caution: '修得太狠脸会发假，一次只做一档。',
+    needs: ['subject'],
+    focusLabel: '想让它看起来像什么（可留空）',
+    focusPlaceholder: '比如：像刚拍出来的一样',
+  },
+  {
+    id: 'to-real',
+    label: '转真实世界',
+    summary: '把画出来的人变成真实照片的样子',
+    caution: '手和细小物件仍是难点，出图后看一眼。',
+    needs: ['subject'],
+    focusLabel: '想让它看起来像什么（可留空）',
+    focusPlaceholder: '比如：像手机随手拍的',
+  },
+]
+
 replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
 replies.archived = { status: 200, body: { items: [] } }
 replies.favorites = { status: 200, body: { items: [] } }
 copyReply = { status: 200, width: 640, height: 512, fail: [] }
 RETRY_REPLY = { status: 200, body: { job: { id: 'retried-1', status: 'queued' } } }
-PRESETS.body = {
-  presets: [{ id: 'p-bg', label: '换背景', summary: '把背景换成你描述的那个' }],
-  roles: [],
-}
+PRESETS.body = { presets: NEW_PRESETS, roles: [] }
 JOBS.body = { active: [], recent: [failedJob()] }
 
 // ---- ① 失败那行有两个入口，重试发的是这条记录的 id
@@ -1814,8 +1897,8 @@ if (busyFill) busyFill.props.onClick()
 await settleRefs()
 tree = paint()
 
-check('填回后切到「精修」场景', Boolean(fieldByLabel(tree, '再补充具体要求')))
-const refilledNote = fieldByLabel(tree, '再补充具体要求')
+check('填回后切到「精修」场景', Boolean(fieldByLabel(tree, '换成什么背景')))
+const refilledNote = fieldByLabel(tree, '换成什么背景')
 check(
   '当时的要求回到了草稿',
   Boolean(refilledNote) && refilledNote.props.value === '把背景换成海边',
@@ -1851,11 +1934,15 @@ check(
     refThumbs(tree).every((thumb) => String(thumb.props.src).startsWith('data:image/png;base64,')),
   refThumbs(tree).map((thumb) => String(thumb.props.src).slice(0, 22)).join(' | '),
 )
-const refilledRole = refRoleSelect(tree, 2)
 check(
-  '第 2 张的用途按 request.roles 还原成「背景」',
-  Boolean(refilledRole) && refilledRole.props.value === 'background',
-  String(refilledRole && refilledRole.props.value),
+  '填回的记录里第 2 张同样没有用途下拉',
+  refRoleSelect(tree, 2) === undefined,
+  String(refRoleSelect(tree, 2) !== undefined),
+)
+check(
+  '换背景要用第二张图时，不提示「用不上」',
+  !textOf(tree).includes('这张用不上，可以删掉'),
+  textOf(tree).slice(0, 240),
 )
 check('第 1 张仍写明是「要修改的这张」', textOf(tree).includes('要修改的这张'))
 check(
@@ -1899,7 +1986,7 @@ check(
   toastText(tree),
 )
 check('副本全丢时没有声称参考图已填回', !toastText(tree).includes('参考图、尺寸'), toastText(tree))
-const keptNote = fieldByLabel(tree, '再补充具体要求')
+const keptNote = fieldByLabel(tree, '换成什么背景') || fieldByLabel(tree, '再补充具体要求')
 check(
   '副本全丢时，当时的要求照样填回来',
   Boolean(keptNote) && keptNote.props.value === '把背景换成海边',
@@ -2723,6 +2810,694 @@ check(
 )
 check('提示里没有「超出上限」', !toastText(tree).includes('超出'), toastText(tree))
 copyReply = { status: 200, width: 1200, height: 900, fail: [] }
+
+// ============= 新界面：文生图五格模板、5 个业务预设、合并缺参考、直发三处都在
+//
+// 这一版同时换掉三件事：文生图多了一条「按模板填」的路（默认还是直发）；
+// 精修的处理方式从九个变成五个，每个可以自带业务选项与说明框；合并模式的用途
+// 换成四个业务词，缺的参考能用一句话补。直发（不套模板）在三个板块里都还在。
+
+/** 文生图的「按模板填」开关，按可见文字找。 */
+function templateSwitchOf(tree) {
+  const box = findAll(
+    tree,
+    (node) => node.props.className === 'mw-switch' && textOf(node).includes('按模板填'),
+  )[0]
+  return box ? findAll(box, (node) => node.type === 'input')[0] : undefined
+}
+
+function toggleTemplate(tree) {
+  const input = templateSwitchOf(tree)
+  if (!input || typeof input.props.onChange !== 'function') return false
+  input.props.onChange({ target: { checked: !input.props.checked } })
+  return true
+}
+
+/** 下拉按 aria-label 找：`fieldByLabel` 只管 input / textarea。 */
+function selectByLabel(tree, label) {
+  return findAll(tree, (node) => node.type === 'select' && node.props['aria-label'] === label)[0]
+}
+
+/** 换背景那组业务选项。作用域收紧，免得撞上别处同名的 chip。 */
+function choiceGroupOf(tree) {
+  return findAll(
+    tree,
+    (node) => node.props.className === 'mw-chips' && node.props['aria-label'] === '背景怎么给',
+  )[0]
+}
+
+function choiceButtons(tree) {
+  const group = choiceGroupOf(tree)
+  if (!group) return []
+  return findAll(group, (node) => node.type === 'button' && String(node.props.className || '').includes('mw-chip'))
+}
+
+/** 历史卡上的「继续改这张」：把那张图放进参考图列表。 */
+async function addRefFromCard(tree, index) {
+  const buttons = findAll(tree, (node) => node.type === 'button' && textOf(node) === '继续改这张')
+  const button = buttons[index]
+  if (!button) return false
+  button.props.onClick()
+  await settleRefs()
+  return true
+}
+
+function lastPost(path) {
+  return posts.filter((entry) => entry.url === path).pop()
+}
+
+function postCount(path) {
+  return posts.filter((entry) => entry.url === path).length
+}
+
+const TEMPLATE_LABELS = ['主角', '外观', '场景', '风格', '文字']
+const BANNED_WORDS = ['色调', '构图', '机位', '焦段', '色温']
+
+/**
+ * 界面自己写的文案里不该出现的专业词。宿主的 summary / caution 在这份假数据里
+ * 故意不含这些词，所以扫整屏就等于只扫界面自己的字。
+ */
+function bannedWordsIn(node) {
+  const words = textOf(node)
+  return BANNED_WORDS.filter((word) => words.includes(word))
+}
+
+PRESETS.body = { presets: NEW_PRESETS, roles: [] }
+JOBS.body = { active: [], recent: [] }
+replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
+replies.archived = { status: 200, body: { items: [] } }
+replies.favorites = { status: 200, body: { items: [] } }
+copyReply = { status: 200, width: 640, height: 512, fail: [] }
+
+// ---- 新① 文生图默认是直发：五格不出现，body 里也没有 template
+tree = await mount()
+const defaultTemplateSwitch = templateSwitchOf(tree)
+check(
+  '文生图有一个「按模板填」开关，默认是关的（直发）',
+  Boolean(defaultTemplateSwitch) && defaultTemplateSwitch.props.checked === false,
+  String(defaultTemplateSwitch && defaultTemplateSwitch.props.checked),
+)
+check(
+  '默认直发时五格一格都不出现',
+  TEMPLATE_LABELS.every(
+    (label) => fieldByLabel(tree, label) === undefined && selectByLabel(tree, label) === undefined,
+  ),
+  TEMPLATE_LABELS.filter((label) => fieldByLabel(tree, label)).join('/'),
+)
+check('默认直发时还是原来那个输入框', Boolean(fieldByLabel(tree, '你想画什么')))
+check(
+  '默认直发时界面说清「写什么就发什么」',
+  textOf(tree).includes('现在写什么就发什么，不加任何模板'),
+  textOf(tree).slice(0, 200),
+)
+const directPrompt = fieldByLabel(tree, '你想画什么')
+if (directPrompt) directPrompt.props.onChange({ target: { value: '一只戴墨镜的橘猫坐在窗台上' } })
+tree = paint()
+press(tree, '生成图片')
+await settle()
+const directPost = lastPost('/api/glow/generate')
+check(
+  '直发提交的 body 只有 prompt，没有 template',
+  Boolean(directPost) && directPost.body.prompt === '一只戴墨镜的橘猫坐在窗台上' &&
+    directPost.body.template === undefined,
+  JSON.stringify(directPost && directPost.body),
+)
+
+// ---- 新② 打开模板：五格出现，标签正是「主角/外观/场景/风格/文字」
+tree = await mount()
+check('能打开「按模板填」', toggleTemplate(tree))
+tree = paint()
+const templateLabels = findAll(
+  tree,
+  (node) => node.props.className === 'mw-label' && TEMPLATE_LABELS.includes(textOf(node)),
+).map((node) => textOf(node))
+check(
+  '五格的标签正是「主角/外观/场景/风格/文字」',
+  templateLabels.join('/') === TEMPLATE_LABELS.join('/'),
+  templateLabels.join('/'),
+)
+check(
+  '五格各有一个输入的地方',
+  TEMPLATE_LABELS.every((label) => Boolean(fieldByLabel(tree, label)) || Boolean(selectByLabel(tree, label))),
+  TEMPLATE_LABELS.filter((label) => fieldByLabel(tree, label) || selectByLabel(tree, label)).join('/'),
+)
+check('打开模板后原来的单个输入框收起（写什么发什么不留歧义）', fieldByLabel(tree, '你想画什么') === undefined)
+check(
+  '主角那一格的占位是产品给的那句',
+  String((fieldByLabel(tree, '主角') || { props: {} }).props.placeholder) === '比如：一位在菜市场买花的阿姨',
+  String((fieldByLabel(tree, '主角') || { props: {} }).props.placeholder),
+)
+const moodSelect = selectByLabel(tree, '风格')
+check('「风格」是下拉，不是输入框', Boolean(moodSelect) && fieldByLabel(tree, '风格') === undefined)
+check(
+  '风格六项，默认「默认」',
+  Boolean(moodSelect) &&
+    findAll(moodSelect, (node) => node.type === 'option').map(textOf).join('/') === '默认/温暖/干净/高级/复古/明亮' &&
+    moodSelect.props.value === '默认',
+  moodSelect ? moodSelect.props.value : 'no select',
+)
+
+// ---- 新③ 五格全空：不能提交，并给出那句提示
+const generateBeforeEmpty = postCount('/api/glow/generate')
+press(tree, '生成图片')
+await settle()
+tree = paint()
+check(
+  '五格全空时给出「至少写下主角，或者关掉模板直接写一句话」',
+  textOf(tree).includes('至少写下主角，或者关掉模板直接写一句话'),
+  textOf(tree).slice(0, 240),
+)
+check('五格全空时没有发出提交', postCount('/api/glow/generate') === generateBeforeEmpty, String(postCount('/api/glow/generate') - generateBeforeEmpty))
+
+// ---- 新④ 填了主角就能提交，body 里 template.hero 正确
+const heroField = fieldByLabel(tree, '主角')
+if (heroField) heroField.props.onChange({ target: { value: '一位在菜市场买花的阿姨' } })
+tree = paint()
+press(tree, '生成图片')
+await settle()
+tree = paint()
+const templatePost = lastPost('/api/glow/generate')
+check(
+  '填了主角就能提交，template.hero 是那句话',
+  Boolean(templatePost) && templatePost.body.template &&
+    templatePost.body.template.hero === '一位在菜市场买花的阿姨',
+  JSON.stringify(templatePost && templatePost.body),
+)
+check('打开模板时不带 prompt', Boolean(templatePost) && templatePost.body.prompt === undefined, JSON.stringify(templatePost && templatePost.body))
+check(
+  '空格子进去也是空的，没有替用户编内容',
+  Boolean(templatePost) && templatePost.body.template.look === '' &&
+    templatePost.body.template.scene === '' && templatePost.body.template.text === '',
+  JSON.stringify(templatePost && templatePost.body.template),
+)
+check(
+  '「风格」留在默认时不额外加风格',
+  Boolean(templatePost) && templatePost.body.template.mood === '',
+  JSON.stringify(templatePost && templatePost.body.template),
+)
+// 下拉真的接着走：选「温暖」再提交一次。
+const moodAgain = selectByLabel(tree, '风格')
+if (moodAgain) moodAgain.props.onChange({ target: { value: '温暖' } })
+tree = paint()
+press(tree, '生成图片')
+await settle()
+const warmPost = lastPost('/api/glow/generate')
+check(
+  '「风格」选「温暖」时 template.mood 是「温暖」',
+  Boolean(warmPost) && warmPost.body.template && warmPost.body.template.mood === '温暖',
+  JSON.stringify(warmPost && warmPost.body),
+)
+
+// ---- 新⑤ 精修只渲染 /presets 给的 5 个处理方式
+tree = await mount()
+check('切到精修', pressScenario(tree, '拿一张照片精修'))
+tree = paint()
+check('关掉直发才能看到处理方式', toggleVerbatim(tree))
+tree = paint()
+check(
+  '精修按 /presets 渲染出 5 个处理方式',
+  rowsOf(tree, 'mw-preset').length === 5,
+  String(rowsOf(tree, 'mw-preset').length),
+)
+check(
+  '五个都是业务名字：换背景/换衣服/去掉路人或杂物/老照片修复/转真实世界',
+  ['换背景', '换衣服', '去掉路人或杂物', '老照片修复', '转真实世界'].every((label) =>
+    Boolean(buttonByText(tree, label))),
+  textOf(tree).slice(0, 240),
+)
+
+// ---- 新⑥ 选中「换背景」：四个业务选项出现，默认「用一句话说个地方」
+check('点「换背景」', press(tree, '换背景'))
+tree = paint()
+const bgChoices = choiceButtons(tree)
+check('选中换背景后出现四个业务选项', bgChoices.length === 4, String(bgChoices.length))
+check(
+  '四个选项正是产品给的四个',
+  bgChoices.map((node) => textOf(node).replace('✓ ', '')).join('/') ===
+    '用一句话说个地方/换成这张照片的背景/换成纯色底/证件照用的纯色底',
+  bgChoices.map(textOf).join('/'),
+)
+check(
+  '默认选的是 describe（用一句话说个地方）',
+  Boolean(bgChoices[0]) && bgChoices[0].props['aria-pressed'] === true &&
+    textOf(bgChoices[0]) === '✓ 用一句话说个地方',
+  textOf(bgChoices[0]),
+)
+check('选中后宿主给的说明原样显示', textOf(tree).includes('保留人物，只换后面的地方'))
+check('默认选 describe 时说明框就位，能马上填', Boolean(fieldByLabel(tree, '换成什么背景')))
+
+// ---- 新⑦ 选「纯色底」提交：variant === 'solid'
+historyWith([{
+  name: 'base.png', mode: 'image2image', size: '1024x1024', note: '',
+  fileUrl: '/api/glow/file/base.png', archived: false,
+}])
+tree = await mount()
+pressScenario(tree, '拿一张照片精修')
+tree = paint()
+toggleVerbatim(tree)
+tree = paint()
+press(tree, '换背景')
+tree = paint()
+check('把这张图放进参考图列表', await addRefFromCard(tree, 0))
+tree = paint()
+check('精修里放了一张图', refRowCount(tree) === 1, String(refRowCount(tree)))
+press(tree, '换成纯色底')
+tree = paint()
+check(
+  '选纯色底时说明只用第一张底图、不用再加参考图',
+  textOf(tree).includes('只用第一张底图，不用再加参考图'),
+  textOf(tree).slice(0, 240),
+)
+check('选纯色底时不出现说明框', fieldByLabel(tree, '换成什么背景') === undefined)
+press(tree, '开始修改')
+await settle()
+const solidPost = lastPost('/api/glow/edit')
+check(
+  '选「纯色底」提交时 variant 是 solid',
+  Boolean(solidPost) && solidPost.body.variant === 'solid',
+  JSON.stringify(solidPost && solidPost.body),
+)
+check(
+  '同时带上了预设 id',
+  Boolean(solidPost) && solidPost.body.presetId === 'bg-replace',
+  JSON.stringify(solidPost && solidPost.body),
+)
+check('精修里不带 missing 字段', Boolean(solidPost) && solidPost.body.missing === undefined, JSON.stringify(solidPost && solidPost.body))
+
+// ---- 新⑧ 选「用一句话说个地方」：出现说明框，文字走现有的 note
+check('点「用一句话说个地方」', press(tree, '用一句话说个地方'))
+tree = paint()
+const focusField = fieldByLabel(tree, '换成什么背景')
+check(
+  '选「用一句话说个地方」时出现说明框，标签用预设给的 focusLabel',
+  Boolean(focusField),
+  textOf(tree).slice(0, 320),
+)
+check(
+  '说明框的占位也用预设给的 focusPlaceholder',
+  Boolean(focusField) && focusField.props.placeholder === '比如：傍晚的海边',
+  String(focusField && focusField.props.placeholder),
+)
+if (focusField) focusField.props.onChange({ target: { value: '傍晚的海边' } })
+tree = paint()
+press(tree, '开始修改')
+await settle()
+const describePost = lastPost('/api/glow/edit')
+check(
+  '选「用一句话说个地方」时 variant 是 describe',
+  Boolean(describePost) && describePost.body.variant === 'describe',
+  JSON.stringify(describePost && describePost.body),
+)
+check(
+  '那句话进入现有的 note 字段',
+  Boolean(describePost) && describePost.body.note === '傍晚的海边',
+  JSON.stringify(describePost && describePost.body),
+)
+check(
+  '没有为它新增字段（只用了已有的 note）',
+  Boolean(describePost) && describePost.body.focusText === undefined &&
+    describePost.body.backgroundText === undefined && describePost.body.focus === undefined,
+  JSON.stringify(describePost && describePost.body),
+)
+
+// ---- 新⑨ 精修里第 2 张没有用途下拉；用不上时说一行，并且不再出现专业词
+check('把背景改回「换成这张照片的背景」', press(tree, '换成这张照片的背景'))
+tree = paint()
+await addRefFromCard(tree, 0)
+tree = paint()
+check('精修里能放第 2 张', refRowCount(tree) === 2, String(refRowCount(tree)))
+check(
+  '精修里第 1 张没有用途下拉（固定是「要修改的这张」）',
+  refRoleSelect(tree, 1) === undefined,
+  String(refRoleSelect(tree, 1) !== undefined),
+)
+check(
+  '精修里第 2 张也没有用途下拉',
+  refRoleSelect(tree, 2) === undefined,
+  String(refRoleSelect(tree, 2) !== undefined),
+)
+check('换背景要用第 2 张时不提示「用不上」', !textOf(tree).includes('这张用不上，可以删掉'), textOf(tree).slice(0, 240))
+check('点「老照片修复」', press(tree, '老照片修复'))
+tree = paint()
+check(
+  '用不上的第 2 张给了一行「这张用不上，可以删掉」',
+  textOf(tree).includes('这张用不上，可以删掉'),
+  textOf(tree).slice(0, 320),
+)
+check(
+  '精修里不再出现「只参考构图与机位」「当作新背景」这类词',
+  !['只参考构图与机位', '只参考色调', '当作新背景', '当作新衣服', '只参考局部细节'].some((word) =>
+    textOf(tree).includes(word)),
+  textOf(tree).slice(0, 320),
+)
+check('老照片修复的说明框用它的 focusLabel', Boolean(fieldByLabel(tree, '想让它看起来像什么（可留空）')))
+check(
+  '精修面板的界面文案里没有「色调/构图/机位/焦段/色温」',
+  bannedWordsIn(tree).length === 0,
+  bannedWordsIn(tree).join('/'),
+)
+// 屏幕上没有的东西不能偷偷发出去：换到合并，精修的处理方式就得留在精修。
+pressScenario(tree, '多张图合在一起')
+tree = paint()
+const crossNote = fieldByLabel(tree, '想怎么合')
+if (crossNote) crossNote.props.onChange({ target: { value: '把图1的人放到图2里' } })
+tree = paint()
+press(tree, '开始修改')
+await settle()
+const crossPost = lastPost('/api/glow/edit')
+check(
+  '精修选的处理方式与背景选项不会漏进合并的请求里',
+  Boolean(crossPost) && crossPost.body.presetId === undefined && crossPost.body.variant === undefined,
+  JSON.stringify(crossPost && crossPost.body),
+)
+
+// ---- 新⑩ 合并模式：下拉是「人物/背景/衣服/样子」四项，第 1 张人物、第 2 张背景
+historyWith([
+  { name: 'one.png', mode: 'image2image', size: '1024x1024', fileUrl: '/api/glow/file/one.png', archived: false },
+  { name: 'two.png', mode: 'image2image', size: '1024x1024', fileUrl: '/api/glow/file/two.png', archived: false },
+])
+tree = await mount()
+check('切到合并', pressScenario(tree, '多张图合在一起'))
+tree = paint()
+toggleVerbatim(tree)
+tree = paint()
+await addRefFromCard(tree, 0)
+await addRefFromCard(tree, 1)
+tree = paint()
+check('合并模式放进了两张图', refRowCount(tree) === 2, String(refRowCount(tree)))
+const roleOne = refRoleSelect(tree, 1)
+const roleTwo = refRoleSelect(tree, 2)
+check('合并模式第 1 张的下拉默认「人物」', Boolean(roleOne) && roleOne.props.value === 'subject', String(roleOne && roleOne.props.value))
+check(
+  '下拉正好四项：人物/背景/衣服/样子',
+  Boolean(roleOne) &&
+    findAll(roleOne, (node) => node.type === 'option').map(textOf).join('/') === '人物/背景/衣服/样子',
+  roleOne ? findAll(roleOne, (node) => node.type === 'option').map(textOf).join('/') : 'no select',
+)
+check('合并模式第 2 张的下拉默认「背景」', Boolean(roleTwo) && roleTwo.props.value === 'background', String(roleTwo && roleTwo.props.value))
+check(
+  '反向：同一个查找器在合并模式里确实找得到两项（所以精修里「没有」不是瞎的）',
+  Boolean(roleOne) && Boolean(roleTwo) && refRoleSelect(tree, 1) !== refRoleSelect(tree, 2),
+)
+
+// ---- 新⑪ 缺参考：填了才带，不填照样能提交；只有「没图也没人物」才拦
+const placeBox = fieldByLabel(tree, '缺场景参考')
+const personBox = fieldByLabel(tree, '缺人物参考')
+const actionBox = fieldByLabel(tree, '缺姿态参考')
+check(
+  '有三个可留空的补充框：缺人物参考 / 缺场景参考 / 缺姿态参考',
+  Boolean(personBox) && Boolean(placeBox) && Boolean(actionBox),
+  textOf(tree).slice(0, 320),
+)
+check(
+  '三个补充框的占位分别是产品给的那三句',
+  String(personBox && personBox.props.placeholder) === '用一句话描述想要的人' &&
+    String(placeBox && placeBox.props.placeholder) === '想放在什么地方' &&
+    String(actionBox && actionBox.props.placeholder) === '想让她/他做什么动作',
+  [personBox, placeBox, actionBox].map((node) => String(node && node.props.placeholder)).join(' | '),
+)
+if (placeBox) placeBox.props.onChange({ target: { value: '傍晚的菜市场门口' } })
+const combineNote = fieldByLabel(tree, '想怎么合')
+if (combineNote) combineNote.props.onChange({ target: { value: '把图1的人放到图2的门口' } })
+tree = paint()
+press(tree, '开始修改')
+await settle()
+const combinePost = lastPost('/api/glow/edit')
+check(
+  '缺场景填的话进了 missing.place',
+  Boolean(combinePost) && combinePost.body.missing &&
+    combinePost.body.missing.place === '傍晚的菜市场门口',
+  JSON.stringify(combinePost && combinePost.body),
+)
+check(
+  '没填的两个是空串，不编内容',
+  Boolean(combinePost) && combinePost.body.missing.person === '' &&
+    combinePost.body.missing.action === '',
+  JSON.stringify(combinePost && combinePost.body.missing),
+)
+check(
+  '合并模式提交的是四个业务用途之一',
+  Boolean(combinePost) &&
+    ['subject', 'background', 'outfit', 'style'].includes((combinePost.body.refs[0] || {}).role),
+  JSON.stringify(combinePost && combinePost.body.refs && combinePost.body.refs.map((ref) => ref.role)),
+)
+
+// 三个都不填：照样能提交，missing 整个字段省掉。
+tree = await mount()
+pressScenario(tree, '多张图合在一起')
+tree = paint()
+toggleVerbatim(tree)
+tree = paint()
+await addRefFromCard(tree, 0)
+tree = paint()
+const plainCombineNote = fieldByLabel(tree, '想怎么合')
+if (plainCombineNote) plainCombineNote.props.onChange({ target: { value: '把这张的人放进那张的景' } })
+tree = paint()
+press(tree, '开始修改')
+await settle()
+const plainCombinePost = lastPost('/api/glow/edit')
+check(
+  '三个补充框都留空时照样能提交',
+  Boolean(plainCombinePost) && plainCombinePost.body.note === '把这张的人放进那张的景',
+  JSON.stringify(plainCombinePost && plainCombinePost.body),
+)
+check(
+  '都没填时 missing 整个字段不带',
+  Boolean(plainCombinePost) && plainCombinePost.body.missing === undefined,
+  JSON.stringify(plainCombinePost && plainCombinePost.body),
+)
+
+// 完全没有图、也没写人物：这时才拦。
+tree = await mount()
+pressScenario(tree, '多张图合在一起')
+tree = paint()
+toggleVerbatim(tree)
+tree = paint()
+const noImageNote = fieldByLabel(tree, '想怎么合')
+if (noImageNote) noImageNote.props.onChange({ target: { value: '想要一个在菜市场买花的阿姨' } })
+tree = paint()
+const editsBeforeNoImage = postCount('/api/glow/edit')
+press(tree, '开始修改')
+await settle()
+tree = paint()
+check(
+  '没有图时直接拦下，并指去「写一句话出图」',
+  textOf(tree).includes('至少放一张图') &&
+    textOf(tree).includes('写一句话出图') &&
+    postCount('/api/glow/edit') === editsBeforeNoImage,
+  textOf(tree).slice(0, 240),
+)
+// 只填「缺人物参考」不等于有图可改：这条路服务端也走不通，界面不能再放行。
+const personOnly = fieldByLabel(tree, '缺人物参考')
+if (personOnly) personOnly.props.onChange({ target: { value: '一个在菜市场买花的阿姨' } })
+tree = paint()
+press(tree, '开始修改')
+await settle()
+check(
+  '只填人物、没有图，仍然不发出去',
+  postCount('/api/glow/edit') === editsBeforeNoImage,
+  String(postCount('/api/glow/edit') - editsBeforeNoImage),
+)
+check('合并面板的界面文案里没有「色调/构图/机位/焦段/色温」', bannedWordsIn(tree).length === 0, bannedWordsIn(tree).join('/'))
+
+// ---- 新⑫ 直发开着：预设、选项、missing、五格都不出现，body 里也没有这些字段
+historyWith([{ name: 'base.png', mode: 'image2image', size: '1024x1024', fileUrl: '/api/glow/file/base.png', archived: false }])
+tree = await mount()
+pressScenario(tree, '拿一张照片精修')
+tree = paint()
+check(
+  '精修里直发开关默认开着',
+  Boolean(verbatimSwitchOf(tree)) && verbatimSwitchOf(tree).props.checked === true,
+  String(verbatimSwitchOf(tree) && verbatimSwitchOf(tree).props.checked),
+)
+check('直发时不出现预设区', !textOf(tree).includes('① 选一个最接近的处理方式（可跳过）'), textOf(tree).slice(0, 240))
+check('直发时没有业务选项', !choiceGroupOf(tree), textOf(tree).slice(0, 240))
+check(
+  '直发时没有缺参考的补充框',
+  fieldByLabel(tree, '缺人物参考') === undefined && fieldByLabel(tree, '缺场景参考') === undefined,
+)
+check(
+  '直发时也没有五格',
+  TEMPLATE_LABELS.every((label) => fieldByLabel(tree, label) === undefined),
+)
+await addRefFromCard(tree, 0)
+tree = paint()
+const verbatimNote = fieldByLabel(tree, '完整指令')
+if (verbatimNote) verbatimNote.props.onChange({ target: { value: '把背景换成海边日落' } })
+tree = paint()
+press(tree, '开始修改')
+await settle()
+const verbatimPost = lastPost('/api/glow/edit')
+check(
+  '直发的 body 里没有 presetId / variant / template / missing',
+  Boolean(verbatimPost) &&
+    verbatimPost.body.presetId === undefined &&
+    verbatimPost.body.variant === undefined &&
+    verbatimPost.body.template === undefined &&
+    verbatimPost.body.missing === undefined,
+  JSON.stringify(verbatimPost && verbatimPost.body),
+)
+check('直发时 verbatim 是 true，发出去的就是那一整段', Boolean(verbatimPost) && verbatimPost.body.verbatim === true, JSON.stringify(verbatimPost && verbatimPost.body))
+pressScenario(tree, '多张图合在一起')
+tree = paint()
+check(
+  '直发时合并模式也没有用途下拉',
+  refRoleSelect(tree, 1) === undefined && refRoleSelect(tree, 2) === undefined,
+  textOf(tree).slice(0, 240),
+)
+
+// ---- 反向验证：把开关的另一半也走一遍，确认上面的断言不是恒真
+//
+// ① 模板开关：开着发 template，关掉就发 prompt —— 同一段文字换个位置就换一个
+// 字段。若提交时忽略这个开关（永远发 prompt），新④ 会红。
+tree = await mount()
+toggleTemplate(tree)
+tree = paint()
+const flipHero = fieldByLabel(tree, '主角')
+check('反向：开关打开后五格才出现（关着的时候确实没有，所以新① 不是白捡）', Boolean(flipHero))
+if (flipHero) flipHero.props.onChange({ target: { value: '短暂的测试' } })
+tree = paint()
+toggleTemplate(tree)
+tree = paint()
+check(
+  '反向：关掉开关后五格跟着收起',
+  TEMPLATE_LABELS.every(
+    (label) => fieldByLabel(tree, label) === undefined && selectByLabel(tree, label) === undefined,
+  ),
+  textOf(tree).slice(0, 200),
+)
+const flipPrompt = fieldByLabel(tree, '你想画什么')
+if (flipPrompt) flipPrompt.props.onChange({ target: { value: '换成一句话写的画面' } })
+tree = paint()
+press(tree, '生成图片')
+await settle()
+const flipPost = lastPost('/api/glow/generate')
+check(
+  '反向：关掉模板后同一个面板改发 prompt，且不带 template',
+  Boolean(flipPost) && flipPost.body.prompt === '换成一句话写的画面' &&
+    flipPost.body.template === undefined,
+  JSON.stringify(flipPost && flipPost.body),
+)
+
+// ② 预设个数跟着宿主走：多给一个就多渲染一个，5 个不是写死的。
+PRESETS.body = {
+  presets: NEW_PRESETS.concat([{ id: 'x-extra', label: '额外的一种', summary: '宿主多给的那一个', needs: ['subject'] }]),
+  roles: [],
+}
+tree = await mount()
+pressScenario(tree, '拿一张照片精修')
+tree = paint()
+toggleVerbatim(tree)
+tree = paint()
+check(
+  '反向：宿主给 6 个就渲染 6 个（5 个不是写死的）',
+  rowsOf(tree, 'mw-preset').length === 6,
+  String(rowsOf(tree, 'mw-preset').length),
+)
+PRESETS.body = { presets: NEW_PRESETS, roles: [] }
+
+// ---- 新⑬ 旧版本撤掉的处理方式：清空并说一行，不报错
+JOBS.body = {
+  active: [],
+  recent: [
+    failedJob({
+      id: 'old-1',
+      request: {
+        mode: 'image2image',
+        prompt: '换个大波浪；其余保持不变',
+        note: '换个大波浪',
+        size: '896x1216',
+        presetId: 'hair-change',
+        verbatim: false,
+        references: 2,
+        roles: ['subject', 'background'],
+      },
+    }),
+  ],
+}
+tree = await openRecent(await mount())
+const staleRefill = rowButton(tree, '100.99.63.62', '填回面板')
+if (staleRefill) staleRefill.props.onClick()
+await settleRefs()
+tree = paint()
+check(
+  '旧版本撤掉的处理方式被清空',
+  findAll(tree, (node) => node.props.className === 'mw-preset on').length === 0,
+  textOf(tree).slice(0, 320),
+)
+check(
+  '并提示一行「原来的处理方式已经取消，已按普通编辑填回」',
+  textOf(tree).includes('原来的处理方式已经取消，已按普通编辑填回'),
+  textOf(tree).slice(0, 320),
+)
+check(
+  '没有报错，也没有说预设读不到',
+  !textOf(tree).includes('未知的预设') && !textOf(tree).includes('没能读到预设'),
+  textOf(tree).slice(0, 320),
+)
+check(
+  '清空之后照样是普通编辑：要求还在',
+  String((fieldByLabel(tree, '再补充具体要求') || { props: {} }).props.value) === '换个大波浪',
+  String((fieldByLabel(tree, '再补充具体要求') || { props: {} }).props.value),
+)
+
+// 重做走的是另一条路，但同一个规矩：旧处理方式不能变成提交里的一具僵尸。
+historyWith([{ ...EDIT_RESULT, name: 'stale.png', presetId: 'hair-change', verbatim: false }])
+JOBS.body = { active: [], recent: [] }
+tree = await mount()
+press(tree, '按这张的参数重做')
+await settleRefs()
+tree = paint()
+check(
+  '重做时旧版本撤掉的处理方式也被清空',
+  findAll(tree, (node) => node.props.className === 'mw-preset on').length === 0,
+  textOf(tree).slice(0, 320),
+)
+check(
+  '重做时同样提示一行「原来的处理方式已经取消，已按普通编辑填回」',
+  textOf(tree).includes('原来的处理方式已经取消，已按普通编辑填回'),
+  textOf(tree).slice(0, 320),
+)
+
+// ---- 新⑭ 界面文字扫描：三个板块的自写文案里都没有专业词
+JOBS.body = { active: [], recent: [] }
+tree = await mount()
+check('扫描：文生图面板', bannedWordsIn(tree).length === 0, bannedWordsIn(tree).join('/'))
+toggleTemplate(tree)
+tree = paint()
+check('扫描：文生图五格面板', bannedWordsIn(tree).length === 0, bannedWordsIn(tree).join('/'))
+tree = await mount()
+pressScenario(tree, '拿一张照片精修')
+tree = paint()
+toggleVerbatim(tree)
+tree = paint()
+press(tree, '换背景')
+tree = paint()
+check('扫描：精修 + 换背景选项', bannedWordsIn(tree).length === 0, bannedWordsIn(tree).join('/'))
+press(tree, '转真实世界')
+tree = paint()
+check('扫描：精修 + 说明框', bannedWordsIn(tree).length === 0, bannedWordsIn(tree).join('/'))
+
+// 屏幕上只出现宿主给的 summary 与 caution：旧版本那行「会改动：…」是从
+// mayChange 派生的技术清单，新契约里没有它，也不该再上屏。
+PRESETS.body = {
+  presets: NEW_PRESETS.map((preset) =>
+    preset.id === 'bg-replace' ? { ...preset, changes: ['整体色调', '光照方向'] } : preset),
+  roles: [],
+}
+tree = await mount()
+pressScenario(tree, '拿一张照片精修')
+tree = paint()
+toggleVerbatim(tree)
+tree = paint()
+press(tree, '换背景')
+tree = paint()
+check(
+  '宿主仍带着旧 changes 字段时，屏幕上也不出现那行技术清单',
+  !textOf(tree).includes('整体色调') && !textOf(tree).includes('光照方向'),
+  textOf(tree).slice(0, 320),
+)
+PRESETS.body = { presets: NEW_PRESETS, roles: [] }
 
 // ---------------------------------------------------------------------- 收尾
 

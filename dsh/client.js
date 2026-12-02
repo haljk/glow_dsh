@@ -191,24 +191,15 @@ window.__ModuleLoader__.load({
     const LIGHT_CHIPS = ['自然晨光', '柔和棚拍光', '侧逆光', '黄金时刻', '阴天漫射', '夜灯氛围']
     const SHOT_CHIPS = ['特写', '半身', '全身', '俯视', '微距', '广角环境', '浅景深']
 
-    const SHORT_ROLE = {
-      subject: '主体',
-      background: '背景',
-      outfit: '服装',
-      style: '色调画风',
-      scene: '构图',
-      detail: '细节',
-    }
-
-    /** What the second photo of a retouch job may be used for. */
-    const EXTRA_ROLE_CHOICES = [
-      { id: 'background', label: '当作新背景' },
-      { id: 'outfit', label: '当作新衣服' },
-      { id: 'style', label: '只参考色调' },
-      // The default for a second photo: it is usually meant to lend its framing
-      // and camera angle, which is the reading that keeps the person intact.
-      { id: 'scene', label: '只参考构图与机位' },
-      { id: 'detail', label: '只参考局部细节' },
+    /**
+     * 合并模式里每张图「用来做什么」：四个业务词。旧版本的「当作新背景」
+     * 「只参考某某」这类说法一律撤掉——用户答不上来，也说不清区别。
+     */
+    const REF_ROLE_CHOICES = [
+      { id: 'subject', label: '人物' },
+      { id: 'background', label: '背景' },
+      { id: 'outfit', label: '衣服' },
+      { id: 'style', label: '样子' },
     ]
 
     /**
@@ -216,7 +207,33 @@ window.__ModuleLoader__.load({
      * mean the same jobs. Both spellings are read back as one of this panel's
      * own option ids — otherwise a restored photo would open with a blank role.
      */
-    const REF_ROLE_ALIAS = { clothing: 'outfit', tone: 'style', composition: 'scene' }
+    const REF_ROLE_ALIAS = {
+      clothing: 'outfit', tone: 'style', composition: 'background', scene: 'background', detail: 'style',
+    }
+
+    /**
+     * 文生图的五个格子。标签是产品定的四个字，不要换成别的说法；「风格」是
+     * 下拉，第一项「默认」等于没挑，提交时不出现在模板里。
+     */
+    const TEMPLATE_FIELDS = [
+      { key: 'hero', label: '主角', placeholder: '比如：一位在菜市场买花的阿姨' },
+      { key: 'look', label: '外观', placeholder: '比如：卷发、红围巾、笑起来有皱纹' },
+      { key: 'scene', label: '场景', placeholder: '比如：傍晚的菜市场门口' },
+      { key: 'mood', label: '风格', options: ['默认', '温暖', '干净', '高级', '复古', '明亮'] },
+      { key: 'text', label: '文字', placeholder: '要写在画面上的字，没有就留空' },
+    ]
+    const TEMPLATE_MOOD_DEFAULT = '默认'
+
+    const EMPTY_TEMPLATE = { hero: '', look: '', scene: '', mood: TEMPLATE_MOOD_DEFAULT, text: '' }
+
+    /** 合并模式下缺的参考：能补一句话就补，三个都可以留空。 */
+    const MISSING_FIELDS = [
+      { key: 'person', label: '缺人物参考', placeholder: '用一句话描述想要的人' },
+      { key: 'place', label: '缺场景参考', placeholder: '想放在什么地方' },
+      { key: 'action', label: '缺姿态参考', placeholder: '想让她/他做什么动作' },
+    ]
+
+    const EMPTY_MISSING = { person: '', place: '', action: '' }
 
     const MAX_REF_BYTES = 8 * 1024 * 1024
     const MAX_TOTAL_BYTES = 60 * 1024 * 1024
@@ -227,7 +244,7 @@ window.__ModuleLoader__.load({
 
     const SCENARIOS = [
       { id: 'text', icon: '✎', title: '写一句话出图', summary: '没有素材，只想画一张图' },
-      { id: 'retouch', icon: '◐', title: '拿一张照片精修', summary: '换背景、换衣服、换发型，其余尽量不动' },
+      { id: 'retouch', icon: '◐', title: '拿一张照片精修', summary: '换背景、换衣服、去掉多余的人或物，其余尽量不动' },
       { id: 'combine', icon: '❏', title: '多张图合在一起', summary: '把这张的人放进那张的景，并指定每张图做什么' },
     ]
 
@@ -1159,13 +1176,23 @@ window.__ModuleLoader__.load({
         const [capsError, setCapsError] = React.useState('')
         const [presets, setPresets] = React.useState([])
         const [presetsError, setPresetsError] = React.useState('')
-        const [roles, setRoles] = React.useState([])
 
         // Three scenarios, three drafts. Switching scenario must never eat what
         // was already typed in the other one.
         const [drafts, setDrafts] = React.useState({ text: '', retouch: '', combine: '' })
         const [refs, setRefs] = React.useState([])
         const [presetId, setPresetId] = React.useState('')
+        // 换背景的四个选项之一（让人物站到照片里、纯色底、证件照底、一句话说个地方）。
+        // 其余处理方式没有选项，这个值就是空。
+        const [variant, setVariant] = React.useState('')
+        // 重做/填回时，记录里的处理方式可能已经被撤掉了：清空它，并在界面上
+        // 说一句，而不是报错或者悄悄换成别的。
+        const [presetDropped, setPresetDropped] = React.useState(false)
+        // 合并模式下缺的参考：三个都能留空，填了才随提交发出去。
+        const [missingDraft, setMissingDraft] = React.useState(EMPTY_MISSING)
+        // 文生图的「按模板填」：默认关＝直发，写什么发什么。
+        const [templateOn, setTemplateOn] = React.useState(false)
+        const [templateDraft, setTemplateDraft] = React.useState(EMPTY_TEMPLATE)
         const [avoid, setAvoid] = React.useState('')
 
         const [ratio, setRatio] = React.useState('1:1')
@@ -1611,7 +1638,6 @@ window.__ModuleLoader__.load({
           call('/presets')
             .then((data) => {
               setPresets(Array.isArray(data.presets) ? data.presets : [])
-              setRoles(Array.isArray(data.roles) ? data.roles : [])
               setPresetsError('')
             })
             .catch((err) => setPresetsError('没能读到预设：' + err.message))
@@ -1725,6 +1751,47 @@ window.__ModuleLoader__.load({
         }, [effectiveSize, multiple, maxEdge])
 
         const selectedPreset = presets.find((preset) => preset.id === presetId) || null
+        // 处理方式自带的业务选项（目前只有「换背景」有四个）。选中的那一个决定
+        // 下面显示哪个说明框，以及要不要第二张图。
+        const presetChoices = selectedPreset && Array.isArray(selectedPreset.choices)
+          ? selectedPreset.choices
+          : []
+        const activeVariant = presetChoices.length > 0
+          ? (presetChoices.some((choice) => choice.id === variant) ? variant : presetChoices[0].id)
+          : ''
+        // 精修里的第 2 张图什么时候真的用得上：换背景只有选「换成这张照片的
+        // 背景」才算数；没有业务选项的处理方式，看它自己写没写要一张背景/衣服。
+        const wantsExtraRef = Boolean(
+          selectedPreset &&
+            (presetChoices.length > 0
+              ? activeVariant === 'photo' ||
+                // 已经放了两张、又没写描述：这就是「用这张照片当背景」，不必再提
+                // 「这张用不上」——默认的「用一句话说个地方」只是还没被改掉。
+                (presetChoices.some((choice) => choice.id === 'photo') && refs.length > 1)
+              : ['background', 'outfit'].some(
+                  (role) =>
+                    (Array.isArray(selectedPreset.needs) && selectedPreset.needs.indexOf(role) >= 0) ||
+                    (Array.isArray(selectedPreset.optional) && selectedPreset.optional.indexOf(role) >= 0),
+                )),
+        )
+        const unusedExtraRef = scenario === 'retouch' && !verbatim && refs.length > 1 && !wantsExtraRef
+        // 说明框的标签跟着处理方式走：换背景里选「用一句话说个地方」才需要填文字，
+        // 其余处理方式给一个可以留空的说明框。标签与占位都用预设给的原文，界面
+        // 不改写。文字一律走现有的 note 字段。
+        const focusInput = selectedPreset && selectedPreset.focusLabel &&
+          (presetChoices.length === 0 || activeVariant === 'describe')
+          ? {
+              label: selectedPreset.focusLabel,
+              placeholder: selectedPreset.focusPlaceholder || '',
+            }
+          : null
+        const templateFilled = Boolean(
+          templateDraft.hero.trim() || templateDraft.look.trim() || templateDraft.scene.trim() ||
+            templateDraft.text.trim() || templateDraft.mood !== TEMPLATE_MOOD_DEFAULT,
+        )
+        const missingFilled = Boolean(
+          missingDraft.person.trim() || missingDraft.place.trim() || missingDraft.action.trim(),
+        )
         const refLimit = scenario === 'retouch' ? 2 : MAX_COMBINE_REFS
         const refCount = scenario === 'text' ? 0 : refs.length
         const expected = estimateSeconds(effectiveSize, refCount, scenario === 'text' ? batch : 1)
@@ -1793,6 +1860,8 @@ window.__ModuleLoader__.load({
           // Edits follow the source photo until the user says otherwise.
           if (id !== 'text' && !ratioTouched.current) setRatio('source')
           if (id === 'text' && ratio === 'source') setRatio('1:1')
+          // 那条「原来的处理方式已经取消」只对刚填回的那一次有意义。
+          setPresetDropped(false)
           const limit = id === 'retouch' ? 2 : MAX_COMBINE_REFS
           setRefs((current) => {
             if (current.length <= limit) return current
@@ -1801,23 +1870,43 @@ window.__ModuleLoader__.load({
           })
         }
 
+        /**
+         * 选/取消一个处理方式。换背景的默认选项由宿主给（`defaultVariant`）：
+         * 一张图都没有第二张时，默认是「用一句话说个地方」——先让人能填；
+         * 想用照片就直接加第二张，宿主会按「照片当背景」办。
+         */
         function choosePreset(id) {
           const next = presetId === id ? '' : id
           setPresetId(next)
           setPreviewText('')
+          setPresetDropped(false)
           const preset = presets.find((item) => item.id === next)
-          if (preset && preset.optional && preset.optional.indexOf('background') >= 0 && refs.length >= 2) {
+          const choices = preset && Array.isArray(preset.choices) ? preset.choices : []
+          const preferred = preset && preset.defaultVariant
+          const fallback =
+            preferred && choices.some((choice) => choice.id === preferred) ? preferred : choices[0]?.id
+          // 已经放了两张图、又没写描述时，「换背景」直接取「用这张照片的背景」。
+          const withPhoto = choices.some((choice) => choice.id === 'photo')
+          const pick = withPhoto && refs.length > 1 && fallback === 'describe'
+            ? 'photo'
+            : fallback
+          setVariant(choices.length > 0 ? pick || '' : '')
+          // 换背景要第二张图的时候，它就是新背景，不再让用户自己选。
+          if (choices.length > 0 && refs.length > 1 && refs[1].role !== 'background') {
             setRefs((current) =>
-              current.map((ref, index) =>
-                index === 1 && ref.role !== 'background' ? { ...ref, role: 'background' } : ref,
-              ),
+              current.map((ref, index) => (index === 1 ? { ...ref, role: 'background' } : ref)),
             )
-            notify('第 2 张图已设为「当作新背景」，可以在图片下面改')
           }
         }
 
         function pushRefs(accepted) {
           if (!accepted || accepted.length === 0) return
+          // 换背景：加了第二张图，默认就从「用一句话说个地方」换成「用这张照片的
+          // 背景」——否则屏幕上会出现「这张用不上」的提示。已经写下的描述不被顶掉。
+          const willHave = Math.min(refs.length + accepted.length, refLimit)
+          if (willHave > 1 && presetChoices.some((choice) => choice.id === 'photo') && activeVariant === 'describe') {
+            setVariant('photo')
+          }
           setRefs((current) => current.concat(accepted).slice(0, refLimit))
           setPreviewText('')
         }
@@ -1858,7 +1947,7 @@ window.__ModuleLoader__.load({
                 dataUrl,
                 w: dim.w,
                 h: dim.h,
-                role: refs.length + accepted.length === 0 ? 'subject' : 'scene',
+                role: refs.length + accepted.length === 0 ? 'subject' : 'background',
               })
             }
             if (files.length > room) rejected.push('超出上限的 ' + (files.length - room) + ' 张')
@@ -1932,7 +2021,7 @@ window.__ModuleLoader__.load({
               dataUrl: png.dataUrl,
               w: png.w,
               h: png.h,
-              role: refs.length + accepted.length === 0 ? 'subject' : 'scene',
+              role: refs.length + accepted.length === 0 ? 'subject' : 'background',
             })
           }
           if (accepted.length > 0) pushRefs(accepted)
@@ -2142,15 +2231,37 @@ window.__ModuleLoader__.load({
           const seed = resolveSeed()
           let payload = null
           if (scenario === 'text') {
-            const prompt = textPrompt.trim()
-            if (!prompt) {
-              setError('先写一句你想画的画面')
-              return
+            if (templateOn) {
+              // 打开模板：发的是五个格子，不再发一整句 prompt。
+              if (!templateFilled) {
+                setError('至少写下主角，或者关掉模板直接写一句话')
+                return
+              }
+              const template = {
+                hero: templateDraft.hero.trim(),
+                look: templateDraft.look.trim(),
+                scene: templateDraft.scene.trim(),
+                mood: templateDraft.mood === TEMPLATE_MOOD_DEFAULT ? '' : templateDraft.mood,
+                text: templateDraft.text.trim(),
+              }
+              payload = { kind: 'text', body: { template, size: effectiveSize, n: batch, seed } }
+            } else {
+              const prompt = textPrompt.trim()
+              if (!prompt) {
+                setError('先写一句你想画的画面')
+                return
+              }
+              payload = { kind: 'text', body: { prompt, size: effectiveSize, n: batch, seed } }
             }
-            payload = { kind: 'text', body: { prompt, size: effectiveSize, n: batch, seed } }
           } else {
+            // 改图必须有图可改。只填「缺人物参考」而没有一张图，发出去的是没有底图的编辑，
+            // 服务端会拒；这里直接说清该去哪儿，而不是让人沿一条走不通的路反复试。
             if (refs.length === 0) {
-              setError(scenario === 'retouch' ? '先选一张要修改的照片' : '先添加要合在一起的图片')
+              setError(
+                scenario === 'retouch'
+                  ? '先选一张要修改的照片'
+                  : '至少放一张图；只想用文字描述，请切到「写一句话出图」',
+              )
               return
             }
             if (!presetId && !editNote.trim()) {
@@ -2165,12 +2276,23 @@ window.__ModuleLoader__.load({
               kind: 'edit',
               body: {
                 refs: refs.map((ref) => ({ role: ref.role, dataUrl: ref.dataUrl })),
-                presetId: verbatim ? undefined : presetId || undefined,
+                // 处理方式只属于精修：换到合并时屏幕上没有它，就不该偷偷带上。
+                presetId: verbatim || scenario !== 'retouch' ? undefined : presetId || undefined,
                 note: editNote.trim() || undefined,
                 // Told explicitly rather than inferred from a missing presetId:
                 // a caller that forgets to strip the preset must not silently
                 // get the template anyway.
                 verbatim: verbatim || undefined,
+                // 换背景的四个选项之一；直发时一个字都不带。
+                variant: verbatim || !activeVariant ? undefined : activeVariant,
+                // 合并模式缺的参考：三个都空就整个字段省掉。
+                missing: verbatim || scenario !== 'combine' || !missingFilled
+                  ? undefined
+                  : {
+                      person: missingDraft.person.trim(),
+                      place: missingDraft.place.trim(),
+                      action: missingDraft.action.trim(),
+                    },
                 size: effectiveSize,
                 seed,
               },
@@ -2199,9 +2321,19 @@ window.__ModuleLoader__.load({
               method: 'POST',
               body: {
                 refs: refs.map((ref) => ({ role: ref.role, dataUrl: 'x' })),
-                presetId: verbatim ? undefined : presetId || undefined,
+                presetId: verbatim || scenario !== 'retouch' ? undefined : presetId || undefined,
                 note: editNote.trim() || undefined,
                 verbatim: verbatim || undefined,
+                // 预览要和真正发出去的一致，否则「看看我们会怎么告诉模型」
+                // 会漏掉换背景选的是哪一种。
+                variant: verbatim || !activeVariant ? undefined : activeVariant,
+                missing: verbatim || scenario !== 'combine' || !missingFilled
+                  ? undefined
+                  : {
+                      person: missingDraft.person.trim(),
+                      place: missingDraft.place.trim(),
+                      action: missingDraft.action.trim(),
+                    },
               },
             })
             setPreviewText(humanisePrompt(data.prompt))
@@ -2310,12 +2442,9 @@ window.__ModuleLoader__.load({
         function restoredRole(raw, index) {
           const wanted = String(raw || '').trim().toLowerCase()
           const id = REF_ROLE_ALIAS[wanted] || wanted
-          if (Object.prototype.hasOwnProperty.call(SHORT_ROLE, id)) {
-            // Only the first photo can be "the one being edited"; a later slot
-            // recorded as 主体 would otherwise render an unselected dropdown.
-            return index === 0 ? id : id === 'subject' ? 'scene' : id
-          }
-          return index === 0 ? 'subject' : 'scene'
+          if (REF_ROLE_CHOICES.some((choice) => choice.id === id)) return id
+          // 没记下来、或者记的是旧版本的写法：第 1 张是人物，后面的按背景。
+          return index === 0 ? 'subject' : 'background'
         }
 
         /** One stored copy, fetched back into the shape the reference list uses. */
@@ -2331,6 +2460,52 @@ window.__ModuleLoader__.load({
           const dataUrl = await readAsDataUrl(blob)
           const dim = await readImageSize(dataUrl)
           return { id: rid(), name: copyNameOf(url), size: blob.size, dataUrl, w: dim.w, h: dim.h, role }
+        }
+
+        /**
+         * Put a recorded 处理方式 back on screen. A preset that this version no
+         * longer offers (the old list had nine, the new one has five) must not
+         * come back as an unselectable ghost or a submit the service refuses —
+         * it is cleared, and one line says so.
+         */
+        function applyRecordedPreset(id, recordedVariant) {
+          const wanted = String(id || '')
+          if (!wanted) {
+            setPresetId('')
+            setVariant('')
+            setPresetDropped(false)
+            return
+          }
+          // 预设列表没读到时无从判断，保留原样，不编一个「已经取消」出来。
+          if (presets.length === 0) {
+            setPresetId(wanted)
+            setVariant(String(recordedVariant || ''))
+            setPresetDropped(false)
+            return
+          }
+          const preset = presets.find((item) => item.id === wanted)
+          if (!preset) {
+            setPresetId('')
+            setVariant('')
+            setPresetDropped(true)
+            return
+          }
+          setPresetId(wanted)
+          const choices = Array.isArray(preset.choices) ? preset.choices : []
+          const recorded = String(recordedVariant || '')
+          // 旧记录没存变体时按现状推：有两张图就是「用这张照片的背景」，否则用
+          // 预设自己的默认（换背景是「用一句话说个地方」）。
+          const guessed = choices.some((choice) => choice.id === 'photo') && refs.length > 1
+            ? 'photo'
+            : preset.defaultVariant
+          setVariant(
+            choices.some((choice) => choice.id === recorded)
+              ? recorded
+              : choices.some((choice) => choice.id === guessed)
+                ? guessed
+                : '',
+          )
+          setPresetDropped(false)
         }
 
         /**
@@ -2393,7 +2568,7 @@ window.__ModuleLoader__.load({
         }
 
         async function fillReuse(item) {
-          if (item.presetId) setPresetId(item.presetId)
+          applyRecordedPreset(item.presetId, item.variant)
           // A result made in the direct-send mode has to come back in it, or its
           // wording would be wrapped in the template it was written without.
           setVerbatim(item.verbatim === true)
@@ -2486,7 +2661,13 @@ window.__ModuleLoader__.load({
           // The switch says whether the stored wording was ever wrapped in a
           // template, so it comes back with the words themselves.
           setVerbatim(request.verbatim === true)
-          setPresetId(request.presetId || '')
+          applyRecordedPreset(request.presetId, request.variant)
+          // 合并模式缺的参考也一起填回来，免得用户再想一遍当时写了什么。
+          setMissingDraft({
+            person: String(request.missing && request.missing.person || ''),
+            place: String(request.missing && request.missing.place || ''),
+            action: String(request.missing && request.missing.action || ''),
+          })
           if (request.size) {
             // The same lookup 重做 does: a table size goes back to the table,
             // anything else into the custom field so the pixels stay exact.
@@ -2592,7 +2773,7 @@ window.__ModuleLoader__.load({
                   dataUrl,
                   w: Number((/^(\d+)x(\d+)$/.exec(String(item.size || '')) || [])[1]) || 0,
                   h: Number((/^(\d+)x(\d+)$/.exec(String(item.size || '')) || [])[2]) || 0,
-                  role: current.length === 0 ? 'subject' : 'scene',
+                  role: current.length === 0 ? 'subject' : 'background',
                 }])
                 .slice(0, limit),
             )
@@ -2683,38 +2864,101 @@ window.__ModuleLoader__.load({
 
         // ---- scenario ①
         if (scenario === 'text') {
+          // 默认直发：写什么发什么。打开模板才开始一格一格地填。
           fields.push(
             h(
               'div',
-              { key: 'p', className: 'mw-field' },
-              h('div', { className: 'mw-label' }, '你想画什么'),
-              h('textarea', {
-                className: 'mw-ta', rows: 4, value: textPrompt, disabled: submitting,
-                'aria-label': '你想画什么',
-                placeholder: '用大白话就行，例如：一只戴墨镜的橘猫坐在窗台上晒太阳，下午的光很暖',
-                onChange: (e) => writeDraft('text', e.target.value),
-              }),
-              h('div', { style: { height: 8 } }),
+              { key: 'tpl', className: 'mw-field' },
               h(
-                'button',
-                { type: 'button', className: 'mw-btn', style: { width: '100%' }, disabled: assistBusy, onClick: runAssist },
-                assistBusy ? '正在帮你写…' : '写不出来？帮我写详细一点',
+                'label',
+                { className: 'mw-switch' },
+                h('input', {
+                  type: 'checkbox', checked: templateOn, disabled: submitting,
+                  onChange: (e) => {
+                    setTemplateOn(e.target.checked)
+                    // 换了一条路：上一句的预览和助手给的写法都不再适用。
+                    setPreviewText('')
+                    setAssistOut(null)
+                  },
+                }),
+                h('span', null, '按模板填（不用自己写长句子）'),
               ),
-              assistError ? h('div', { className: 'mw-err', style: { marginTop: 8 } }, assistError) : null,
+              h('div', { className: 'mw-hint', style: { marginBottom: 6 } },
+                templateOn
+                  ? '五个格子填了哪些就发哪些，空格子不会带上去。'
+                  : '现在写什么就发什么，不加任何模板。'),
             ),
           )
-          fields.push(
-            h(
-              'div',
-              { key: 'chips', className: 'mw-field' },
-              h('div', { className: 'mw-label' }, '加点风格（可选，点一下就加进去）'),
-              h(Chips, { items: STYLE_CHIPS, onPick: appendToText }),
-              h('div', { style: { height: 6 } }),
-              h(Chips, { items: LIGHT_CHIPS, onPick: appendToText }),
-              h('div', { style: { height: 6 } }),
-              h(Chips, { items: SHOT_CHIPS, onPick: appendToText }),
-            ),
-          )
+          if (templateOn) {
+            fields.push(
+              h(
+                'div',
+                { key: 'tp5', className: 'mw-field' },
+                h('div', { className: 'mw-label' }, '按模板填（至少写一句主角）'),
+                TEMPLATE_FIELDS.map((field) =>
+                  h(
+                    'div',
+                    { key: field.key, style: { marginBottom: 8 } },
+                    h('div', { className: 'mw-label' }, field.label),
+                    field.options
+                      ? h(
+                          'select',
+                          {
+                            className: 'mw-sel', 'aria-label': field.label, disabled: submitting,
+                            value: templateDraft[field.key],
+                            onChange: (e) =>
+                              setTemplateDraft((current) => ({ ...current, [field.key]: e.target.value })),
+                          },
+                          field.options.map((option) => h('option', { key: option, value: option }, option)),
+                        )
+                      : h(field.key === 'text' ? 'input' : 'textarea', {
+                          className: field.key === 'text' ? 'mw-in' : 'mw-ta',
+                          rows: field.key === 'text' ? undefined : 2,
+                          value: templateDraft[field.key], disabled: submitting,
+                          'aria-label': field.label,
+                          placeholder: field.placeholder,
+                          onChange: (e) =>
+                            setTemplateDraft((current) => ({ ...current, [field.key]: e.target.value })),
+                        }),
+                  ),
+                ),
+                h('div', { className: 'mw-hint' }, '「风格」是下拉，选「默认」就不额外加风格。'),
+              ),
+            )
+          } else {
+            fields.push(
+              h(
+                'div',
+                { key: 'p', className: 'mw-field' },
+                h('div', { className: 'mw-label' }, '你想画什么'),
+                h('textarea', {
+                  className: 'mw-ta', rows: 4, value: textPrompt, disabled: submitting,
+                  'aria-label': '你想画什么',
+                  placeholder: '用大白话就行，例如：一只戴墨镜的橘猫坐在窗台上晒太阳，下午的光很暖',
+                  onChange: (e) => writeDraft('text', e.target.value),
+                }),
+                h('div', { style: { height: 8 } }),
+                h(
+                  'button',
+                  { type: 'button', className: 'mw-btn', style: { width: '100%' }, disabled: assistBusy, onClick: runAssist },
+                  assistBusy ? '正在帮你写…' : '写不出来？帮我写详细一点',
+                ),
+                assistError ? h('div', { className: 'mw-err', style: { marginTop: 8 } }, assistError) : null,
+              ),
+            )
+            fields.push(
+              h(
+                'div',
+                { key: 'chips', className: 'mw-field' },
+                h('div', { className: 'mw-label' }, '加点风格（可选，点一下就加进去）'),
+                h(Chips, { items: STYLE_CHIPS, onPick: appendToText }),
+                h('div', { style: { height: 6 } }),
+                h(Chips, { items: LIGHT_CHIPS, onPick: appendToText }),
+                h('div', { style: { height: 6 } }),
+                h(Chips, { items: SHOT_CHIPS, onPick: appendToText }),
+              ),
+            )
+          }
         }
 
         // ---- scenario ② / ③
@@ -2752,9 +2996,15 @@ window.__ModuleLoader__.load({
                           }),
                           h('span', { className: 'mw-refno' }, '图' + (index + 1)),
                         ),
+                        // 精修：第 1 张就是「要修改的这张」，用途由处理方式决定，
+                        // 不再让用户在每张图下面选专业词。直发时连编号以外的
+                        // 说明都不给，写「图1」「图2」即可。
                         isRetouch
                           ? index === 0
                             ? h('div', { className: 'mw-hint', style: { textAlign: 'center' } }, '要修改的这张')
+                            : null
+                          : verbatim
+                            ? null
                             : h(
                                 'select',
                                 {
@@ -2762,21 +3012,10 @@ window.__ModuleLoader__.load({
                                   title: '这张图用来做什么', 'aria-label': '第 ' + (index + 1) + ' 张用来做什么',
                                   onChange: (e) => setRefRole(ref.id, e.target.value),
                                 },
-                                EXTRA_ROLE_CHOICES.map((choice) =>
+                                REF_ROLE_CHOICES.map((choice) =>
                                   h('option', { key: choice.id, value: choice.id }, choice.label),
                                 ),
-                              )
-                          : h(
-                              'select',
-                              {
-                                className: 'mw-refrole', value: ref.role,
-                                title: '这张图用来做什么', 'aria-label': '第 ' + (index + 1) + ' 张用来做什么',
-                                onChange: (e) => setRefRole(ref.id, e.target.value),
-                              },
-                              roles.map((role) =>
-                                h('option', { key: role.id, value: role.id }, role.label),
                               ),
-                            ),
                         h(
                           'div',
                           { className: 'mw-refops' },
@@ -2829,8 +3068,13 @@ window.__ModuleLoader__.load({
               pasteHint ? h('div', { className: 'mw-warn' }, pasteHint) : null,
               h('div', { className: 'mw-hint' }, '也可以直接按 Ctrl+V 把截图或网页上的图片贴进来。'),
               isRetouch
-                ? h('div', { className: 'mw-hint' }, '第 1 张是要改的照片。要换背景或换衣服，可以再加第 2 张当参考，也可以在下面用文字描述。')
-                : h('div', { className: 'mw-hint' }, '每张图下面选它「用来做什么」，模型会照这个分配角色，图 1、图 2 就是编号。'),
+                ? h('div', { className: 'mw-hint' }, '第 1 张是要改的照片。需要第二张时再加，用不用得上由上面的处理方式决定。')
+                : verbatim
+                  ? null
+                  : h('div', { className: 'mw-hint' }, '每张图下面选它用来做什么：人物、背景、衣服、样子。图 1、图 2 就是编号。'),
+              unusedExtraRef
+                ? h('div', { className: 'mw-warn' }, '这张用不上，可以删掉。')
+                : null,
             ),
           )
 
@@ -2840,41 +3084,65 @@ window.__ModuleLoader__.load({
                 'div',
                 { key: 'preset', className: 'mw-field' },
                 h('div', { className: 'mw-label' }, '① 选一个最接近的处理方式（可跳过）'),
-                h(
-                  'div',
-                  { className: 'mw-presets', role: 'group', 'aria-label': '处理方式' },
-                  presets.map((preset) =>
-                    h(
-                      'button',
-                      {
-                        key: preset.id, type: 'button', title: preset.summary,
-                        className: 'mw-preset' + (presetId === preset.id ? ' on' : ''),
-                        'aria-pressed': presetId === preset.id,
-                        onClick: () => choosePreset(preset.id),
-                      },
-                      preset.label,
-                      presetId === preset.id ? h('span', { className: 'mw-tick', 'aria-hidden': true }, '✓') : null,
+                presetDropped
+                  ? h('div', { className: 'mw-warn' }, '原来的处理方式已经取消，已按普通编辑填回')
+                  : null,
+                presets.length === 0
+                  ? h('div', { className: 'mw-hint' }, '还没读到可选的处理方式，直接在下面写要求也一样。')
+                  : h(
+                      'div',
+                      { className: 'mw-presets', role: 'group', 'aria-label': '处理方式' },
+                      presets.map((preset) =>
+                        h(
+                          'button',
+                          {
+                            key: preset.id, type: 'button', title: preset.summary,
+                            className: 'mw-preset' + (presetId === preset.id ? ' on' : ''),
+                            'aria-pressed': presetId === preset.id,
+                            onClick: () => choosePreset(preset.id),
+                          },
+                          preset.label,
+                          presetId === preset.id ? h('span', { className: 'mw-tick', 'aria-hidden': true }, '✓') : null,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
                 selectedPreset
                   ? h(
                       'div',
                       { className: 'mw-note' },
                       h('div', null, h('b', null, selectedPreset.label), '：' + selectedPreset.summary),
-                      Array.isArray(selectedPreset.changes) && selectedPreset.changes.length > 0
-                        ? h('div', { style: { marginTop: 4 } }, '会改动：' + selectedPreset.changes.join('、'))
-                        : null,
+                      // 宿主下发的说明原样显示，界面不改写别人写的字。
                       selectedPreset.caution
                         ? h('div', { style: { marginTop: 4 } }, selectedPreset.caution)
                         : null,
                       h(
                         'div',
                         { style: { marginTop: 4 } },
-                        '其余部分会逐项写进「保持不变」清单——清单跟着这个预设走，不会自相矛盾。但这是提示词约束，不是蒙版重绘，脸型仍可能轻微变化。',
+                        '其余部分会写进「保持不变」清单。这是文字上的约定，不是逐块重画，脸型仍可能轻微变化。',
                       ),
                     )
-                  : h('div', { className: 'mw-hint' }, '选了预设，系统会自动写好「只改这里、其余尽量不动」的说明。'),
+                  : h('div', { className: 'mw-hint' }, '选了处理方式，系统会自动写好「只改这里、其余尽量不动」的说明。'),
+                // 换背景的四个业务选项：选了哪一个，决定下面出不出说明框、
+                // 要不要第二张图。
+                presetChoices.length > 0
+                  ? h(
+                      'div',
+                      { className: 'mw-field', style: { marginTop: 10 } },
+                      h('div', { className: 'mw-label' }, '背景怎么给'),
+                      h(ChoiceGroup, {
+                        label: '背景怎么给', items: presetChoices, value: activeVariant,
+                        disabled: submitting, onPick: (id) => setVariant(id),
+                      }),
+                      activeVariant === 'photo'
+                        ? h('div', { className: 'mw-hint', style: { marginTop: 6 } },
+                            '可以再加第 2 张图当新背景，不加也行，用一句话说个地方也可以。')
+                        : activeVariant === 'describe'
+                          ? h('div', { className: 'mw-hint', style: { marginTop: 6 } },
+                              '下面写一句话说个地方就行，例如「傍晚的海边」。')
+                          : h('div', { className: 'mw-hint', style: { marginTop: 6 } },
+                              '只用第一张底图，不用再加参考图。'),
+                    )
+                  : null,
               ),
             )
           }
@@ -2888,9 +3156,11 @@ window.__ModuleLoader__.load({
                 { className: 'mw-label' },
                 verbatim
                   ? '写下完整指令（原样发给模型）'
-                  : isRetouch
-                    ? '② 再补充具体要求（可跳过）'
-                    : '想怎么合（可跳过）',
+                  : focusInput
+                    ? focusInput.label
+                    : isRetouch
+                      ? '② 再补充具体要求（可跳过）'
+                      : '想怎么合（可跳过）',
               ),
               h(
                 'label',
@@ -2910,18 +3180,20 @@ window.__ModuleLoader__.load({
                 ? h(
                     'div',
                     { className: 'mw-hint', style: { marginBottom: 6 } },
-                    '预设、角色句式、「其余保持不变」清单都不会加进去，发出去的就是这一整段。'
+                    '预设、处理选项、「其余保持不变」清单都不会加进去，发出去的就是这一整段。'
                       + '用「图1」「图2」指代参考图，系统只会把它换成模型认的写法，不会替你补别的话。',
                   )
                 : null,
               h('textarea', {
                 className: 'mw-ta', rows: verbatim ? 6 : 3, value: editNote, disabled: submitting,
-                'aria-label': verbatim ? '完整指令' : isRetouch ? '再补充具体要求' : '想怎么合',
+                'aria-label': verbatim ? '完整指令' : focusInput ? focusInput.label : isRetouch ? '再补充具体要求' : '想怎么合',
                 placeholder: verbatim
                   ? '例如：把图1里的人放到图2的沙滩上，保持原来的光线和肤色'
-                  : isRetouch
-                    ? '例如：背景换成海边日落，衣服换成米色针织衫'
-                    : '例如：图1 的人放到图2 的沙滩上，穿图3 的衣服',
+                  : focusInput
+                    ? focusInput.placeholder || '想换成什么，写一句就行'
+                    : isRetouch
+                      ? '例如：背景换成海边日落，衣服换成米色针织衫'
+                      : '例如：图1 的人放到图2 的沙滩上，穿图3 的衣服',
                 onChange: (e) => writeDraft(draftTarget, e.target.value),
               }),
               h('div', { style: { height: 8 } }),
@@ -2933,6 +3205,32 @@ window.__ModuleLoader__.load({
               assistError ? h('div', { className: 'mw-err', style: { marginTop: 8 } }, assistError) : null,
             ),
           )
+
+          // 合并模式：缺的参考可以用一句话补上，三个都能留空。直发时一个都不显示。
+          if (scenario === 'combine' && !verbatim) {
+            fields.push(
+              h(
+                'div',
+                { key: 'missing', className: 'mw-field' },
+                h('div', { className: 'mw-label' }, '缺的参考，用一句话补上（可留空）'),
+                h('div', { className: 'mw-hint', style: { marginBottom: 6 } },
+                  '手头没有对应的图也没关系，写一句就行；有图又有字时，以图为准。'),
+                MISSING_FIELDS.map((field) =>
+                  h(
+                    'div',
+                    { key: field.key, style: { marginBottom: 8 } },
+                    h('div', { className: 'mw-label' }, field.label),
+                    h('input', {
+                      className: 'mw-in', value: missingDraft[field.key], disabled: submitting,
+                      'aria-label': field.label, placeholder: field.placeholder,
+                      onChange: (e) =>
+                        setMissingDraft((current) => ({ ...current, [field.key]: e.target.value })),
+                    }),
+                  ),
+                ),
+              ),
+            )
+          }
 
           fields.push(
             h(
@@ -3044,7 +3342,11 @@ window.__ModuleLoader__.load({
           )
         }
 
-        fields.push(favoritesBlock(scenario === 'text' ? 'text' : 'edit'))
+        // 模板模式下没有可以「存下来」的那一句（五格各有各的格），常用提示词
+        // 就不显示，免得点了没反应。
+        if (!(scenario === 'text' && templateOn)) {
+          fields.push(favoritesBlock(scenario === 'text' ? 'text' : 'edit'))
+        }
 
         // ---- 输出尺寸：默认只是一行摘要，点开才是弹层
         fields.push(

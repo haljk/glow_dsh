@@ -283,6 +283,10 @@ const ROLES = [
  * The subject sentence protects the same things the preset may not change, so
  * it takes `mayChange` too — otherwise "keep the expression" would sit right
  * next to a preset whose job is to change the expression.
+ *
+ * `avoid` adds the half that the local model needs most on a reference photo:
+ * what it must *not* take from that photo. Without it the reference's own
+ * background and lettering leak into the result.
  */
 const SUBJECT_ITEMS = [
   ['identity', '身份、面部特征与五官比例'],
@@ -293,20 +297,27 @@ const SUBJECT_ITEMS = [
   ['camera', '镜头角度'],
 ]
 
-function buildSubjectSentence(n, mayChange) {
+function buildSubjectSentence(n, mayChange, avoid) {
   const skip = new Set(Array.isArray(mayChange) ? mayChange : [])
   const kept = SUBJECT_ITEMS.filter(([id]) => !skip.has(id)).map(([, label]) => label)
-  if (kept.length === 0) return `以 <Picture ${n}> 为主体`
-  return `以 <Picture ${n}> 为主体，完整保留其${kept.join('、')}`
+  const head =
+    kept.length === 0 ? `以 <Picture ${n}> 为主体` : `以 <Picture ${n}> 为主体，完整保留其${kept.join('、')}`
+  if (!avoid) return `${head}。`
+  return `${head}；只取这些，不取该图的${avoid}。`
 }
 
+/**
+ * One narrow job per picture, always written as "only this, not that": when a
+ * reference is described by what it provides alone, its model, background and
+ * lettering come along with it.
+ */
 const ROLE_SENTENCE = {
-  subject: buildSubjectSentence,
-  background: (n) => `把背景替换为 <Picture ${n}> 中的场景`,
-  outfit: (n) => `把人物服装替换为 <Picture ${n}> 中的服装，保留版型、材质与褶皱`,
-  style: (n) => `画面色调、光线质感与整体画风参考 <Picture ${n}>`,
-  scene: (n) => `构图与机位参考 <Picture ${n}>`,
-  detail: (n) => `局部细节参考 <Picture ${n}>`,
+  subject: (n, mayChange, avoid) => buildSubjectSentence(n, mayChange, avoid),
+  background: (n) => `背景替换为 <Picture ${n}> 的场景，只取其中的场景、陈设与光线方向，不取其中的人物、文字与构图。`,
+  outfit: (n) => `服装换成 <Picture ${n}> 里的这一件，只取版型、材质与褶皱，不取该图的模特、脸部与背景。`,
+  style: (n) => `色调与画风参考 <Picture ${n}>，只取它的配色与光感，不取它的具体内容与人物。`,
+  scene: (n) => `构图与机位参考 <Picture ${n}>，只取它的取景角度与画面比例，不取它的场景内容与人物。`,
+  detail: (n) => `局部细节参考 <Picture ${n}>，只取它的材质纹理，不取它的场景与人物。`,
 }
 
 /**
@@ -331,16 +342,25 @@ const PRESERVE_ITEMS = [
 ]
 
 const PRESERVE_OBJECTS_ID = 'objects'
-const PRESERVE_OBJECTS_TEXT = '不增加也不删除任何物体'
+const PRESERVE_OBJECTS_TEXT = '画面中的物体数量与位置保持不变'
 
-function buildPreserveClause(mayChange) {
+/**
+ * The keep list states what is still true after the edit, never "no X": on this
+ * service a bare negative tends to summon the thing it names, so "objects keep
+ * their count and place" replaces "do not add or remove anything".
+ *
+ * `alsoSaid` drops what an earlier sentence already covered — the subject line
+ * names the face and the hair, and repeating them here only dilutes both.
+ */
+function buildPreserveClause(mayChange, alsoSaid) {
   const skip = new Set(Array.isArray(mayChange) ? mayChange : [])
+  for (const id of Array.isArray(alsoSaid) ? alsoSaid : []) skip.add(id)
   const kept = PRESERVE_ITEMS.filter(([id]) => !skip.has(id)).map(([, label]) => label)
   const clauses = []
-  if (kept.length > 0) clauses.push(`其他一切保持不变：${kept.join('、')}`)
+  if (kept.length > 0) clauses.push(`画面其余部分保持不变：${kept.join('、')}`)
   if (!skip.has(PRESERVE_OBJECTS_ID)) clauses.push(PRESERVE_OBJECTS_TEXT)
   if (clauses.length === 0) return ''
-  return `除上述明确指定的改动之外，${clauses.join('；')}`
+  return `除上述改动外，${clauses.join('；')}。`
 }
 
 /** Human labels for what a preset is allowed to change, for the panel. */
@@ -352,9 +372,33 @@ function describeChanges(mayChange) {
 }
 
 /**
+ * The four ways a background swap can be asked for. They live next to the
+ * preset so the panel and the prompt builder can never disagree about an id.
+ */
+const BG_CHOICES = [
+  { id: 'describe', label: '用一句话说个地方' },
+  { id: 'photo', label: '换成这张照片的背景' },
+  { id: 'solid', label: '换成纯色底' },
+  { id: 'id-photo', label: '证件照用的纯色底' },
+]
+
+/**
+ * Names a background swap used to have. The new preset answers the same
+ * request, so an old picture can still be redone instead of failing outright.
+ */
+const LEGACY_PRESET_MAP = {
+  'cutout-white': { presetId: 'bg-replace', variant: 'solid' },
+  'id-photo': { presetId: 'bg-replace', variant: 'id-photo' },
+}
+
+/**
  * Scenario presets. A non-technical user cannot reliably hand-write the
  * "change only this, keep everything else" instruction that photo retouching
  * needs, so each preset carries the exact wording plus its own caveat.
+ *
+ * Every text field here is business language on purpose: the user picks a
+ * situation, not a model parameter. `mayChange` is the only technical field the
+ * panel receives, and only as its human-readable `changes`.
  */
 const PRESETS = [
   {
@@ -366,53 +410,69 @@ const PRESETS = [
     // words ("换到海边日落"), so only the subject is truly required.
     needs: ['subject'],
     optional: ['background'],
-    instruction: '把人物从原背景中干净地分离出来，放到新的背景里',
+    focusLabel: '换成什么背景',
+    focusPlaceholder: '用一句话说个地方，例如：海边日落、家里白墙、老城区咖啡馆靠窗位',
+    choices: BG_CHOICES,
+    defaultVariant: 'describe',
     // A new background brings its own light and colour, so those are excluded
-    // from the frozen list instead of fighting the instruction.
+    // from the kept list instead of fighting the instruction.
     mayChange: ['background', 'lighting', 'palette'],
-    caution: '复杂发丝边缘可能出现毛边；用 1024² 及以上出图更稳。可以再选一张图当新背景，也可以直接用一句话描述新背景。',
+    subjectAvoid: '旧背景与画面文字',
+    variants: {
+      photo: {
+        action: '把人物从原背景中干净地分离出来，背景换成另一张照片里的场景。',
+        fallback: [
+          '人物与地面或台面的接触处有收紧的深色接触阴影，阴影方向与新背景的光源一致。',
+          '人物受光方向与新背景的光线方向一致。',
+          '画面中若有玻璃、金属或水面，上面有与人物位置对应的倒影。',
+        ],
+      },
+      describe: {
+        action: '把人物从原背景中干净地分离出来，换成一句话里描述的新场景。',
+        fallback: [
+          '人物与地面或台面的接触处有收紧的深色接触阴影，阴影方向与新背景的光源一致。',
+          '人物受光方向与新背景的光线方向一致。',
+          '画面中若有玻璃、金属或水面，上面有与人物位置对应的倒影。',
+        ],
+      },
+      solid: {
+        action: '把人物从原背景中干净地分离出来，换成纯净的单色背景。',
+        // A flat colour has nothing to cast a shadow on and nothing to reflect,
+        // so neither sentence is added here.
+        fallback: ['人物受光方向与新背景的光线方向一致。', '背景四周留白均匀，人物边缘干净利落。'],
+      },
+      'id-photo': {
+        action: '把人物从原背景中干净地分离出来，做成证件照的纯色底与端正正面。',
+        // A passport-style picture is allowed to square the shoulders, so the
+        // pose leaves the kept list instead of contradicting the instruction.
+        mayChange: ['background', 'lighting', 'palette', 'pose'],
+        fallback: [
+          '人物受光方向与新背景的光线方向一致。',
+          '背景四周留白均匀，人物边缘干净利落。',
+          '人物正面端正，光线均匀，五官清晰无遮挡。',
+        ],
+      },
+    },
+    caution: '复杂发丝边缘可能出现毛边，用 1024 以上出图更稳。新背景会带进它自己的光线方向。',
   },
   {
     id: 'outfit-replace',
     label: '换衣服',
-    summary: '保留人物、表情与背景，只换身上的衣服',
+    summary: '保留人物、脸与背景，只换身上的衣服',
     scene: 'retouch',
     needs: ['subject'],
     optional: ['outfit'],
-    instruction: '把人物身上的服装替换掉，其余部分不动',
+    focusLabel: '换成什么衣服',
+    focusPlaceholder: '用一句话描述衣服，例如：米白色针织开衫、深蓝牛仔裤',
+    choices: [],
+    defaultVariant: '',
     mayChange: ['outfit'],
+    subjectAvoid: '旧衣服与画面文字',
+    action: '把人物身上的衣服换成新的这一件，脸和背景都不动。',
+    // No shadow and no reflection here: a garment swap that starts inventing
+    // cast shadows is what makes the person look pasted on.
+    fallback: ['衣服的受光与褶皱走向跟原场景一致。'],
     caution: '描述衣服时写清颜色、版型、材质，比说"好看一点"可靠得多。',
-  },
-  {
-    id: 'hair-change',
-    label: '换发型',
-    summary: '只改头发，脸和其余部分不动',
-    scene: 'retouch',
-    needs: ['subject'],
-    instruction: '改变人物的发型与发色，脸部与身体其余部分完全不动',
-    mayChange: ['hair'],
-    caution: '发型大幅改变（如长发变短发）时，模型可能连带微调脸型。',
-  },
-  {
-    id: 'expression',
-    label: '微调表情',
-    summary: '只改表情，五官与身份不动',
-    scene: 'retouch',
-    needs: ['subject'],
-    instruction: '只调整人物的表情，五官形状、身份特征与姿态保持不变',
-    mayChange: ['expression'],
-    caution: '表情改动越大，越可能被误读成换脸，建议幅度小一些。',
-  },
-  {
-    id: 'light-change',
-    label: '换光线或时段',
-    summary: '白天改黄昏、室内改窗外光等，构图不变',
-    scene: 'retouch',
-    needs: ['subject'],
-    instruction: '只改变整体光线方向、色温与时段氛围，构图与所有物体位置不变',
-    // This preset exists to change the light — freezing it would contradict it.
-    mayChange: ['lighting', 'palette'],
-    caution: '阴影方向要跟着新光源走，否则会显得假。',
   },
   {
     id: 'clean-up',
@@ -420,39 +480,56 @@ const PRESETS = [
     summary: '抹掉画面里多余的人或东西',
     scene: 'retouch',
     needs: ['subject'],
-    instruction: '移除画面中多余的路人、杂物与干扰元素，用合理的背景自然补上',
+    focusLabel: '要去掉什么',
+    focusPlaceholder: '用一句话说去掉什么，例如：背景里的两个路人和地上的饮料瓶',
+    choices: [],
+    defaultVariant: '',
     mayChange: ['objects', 'background'],
+    subjectAvoid: '杂物与画面文字',
+    action: '把画面里多余的路人和杂物去掉，用周围正常的材质自然补上。',
+    fallback: [
+      '补上的区域与周围的材质、纹理与明暗自然衔接，看不出修改痕迹，原来的光线方向、明暗对比与颗粒感都保持不变。',
+      '被移走的位置按相邻区域的材质继续延伸，墙面、地面或台面的纹理走向与颜色连续，不出现重复图案或模糊色块。',
+    ],
     caution: '被移走物体后面原本被挡住的内容是模型猜的，复杂处可能不自然。',
   },
   {
-    id: 'cutout-white',
-    label: '抠图换纯色底',
-    summary: '去掉背景，换成纯白或指定底色，适合做图库与商品图',
-    scene: 'retouch',
-    needs: ['subject'],
-    instruction: '把背景完整移除，换成干净的纯色背景',
-    mayChange: ['background'],
-    caution: '半透明物体（玻璃、纱）与细发丝是难点，建议出图后放大检查边缘。',
-  },
-  {
     id: 'restore',
-    label: '老照片修复与变清晰',
-    summary: '去噪点、补细节、整体变清晰，不改变长相',
+    label: '老照片修复',
+    summary: '去噪点、补细节，保留年代感',
     scene: 'retouch',
     needs: ['subject'],
-    instruction: '修复照片的老化痕迹：去除噪点与划痕，提升清晰度与细节，但人物长相、神态与年代感必须保留',
+    focusLabel: '修到什么程度',
+    focusPlaceholder: '用一句话说修到什么程度，例如：只要看清脸就行；默认中等',
+    choices: [],
+    defaultVariant: '',
     mayChange: ['sharpness'],
-    caution: '过度修复会让脸变得"塑料感"，建议一次只做一档。',
+    subjectAvoid: '噪点、划痕与模糊',
+    action: '把这张老照片修复到清晰自然的样子：去掉噪点与划痕，补回丢失的细节。',
+    // Repairing an old print is not a relight and not a composite, so there is
+    // no merging sentence and no new light source anywhere in this preset.
+    fallback: ['保留照片原有的年代颗粒与人物神态，皮肤质感真实自然。'],
+    caution: '修得越狠越容易变成"塑料脸"，一次只做一档更稳。',
   },
   {
-    id: 'id-photo',
-    label: '证件照换底色',
-    summary: '换成证件照标准底色，保持正面与五官端正',
+    id: 'to-real',
+    label: '转真实世界',
+    summary: '把画出来的人物和场景转成真实照片的样子',
     scene: 'retouch',
     needs: ['subject'],
-    instruction: '处理成证件照样式：纯色背景、正面端正、光线均匀、五官清晰无遮挡',
-    mayChange: ['background', 'lighting', 'sharpness'],
-    caution: '只做视觉处理，不等同于任何官方证件照规格，正式用途请按具体要求另拍。',
+    focusLabel: '想让它看起来像什么',
+    focusPlaceholder: '用一句话说想看起来像什么，例如：像手机随手拍的生活照（可留空）',
+    choices: [],
+    defaultVariant: '',
+    // Only sharpness moves: the content, the face and the colour relations all
+    // stay, so the conversion cannot quietly become a re-styling.
+    mayChange: ['sharpness'],
+    subjectAvoid: '塑料感与绘画笔触',
+    action: '把整幅画面转成真实世界的样子，全画面一起转。',
+    fallback: [
+      '整幅画面一起转：人物皮肤与发丝、衣服布料、道具材质、建筑墙面与地面、天空与光，这五类都按真实世界的材质重写，每一处都换成真实材质与真实细节。',
+    ],
+    caution: '背景留着原来的画风会显得人贴在上面，所以这里整幅一起转。',
   },
 ]
 
@@ -460,21 +537,202 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // ------------------------------------------------------------- edit prompts
 
+/**
+ * A preset id that no longer exists is not an error: an old piece of work says
+ * "hair change", the panel reopens it, and the plain edit below is a far better
+ * answer than a red box. Retired ids that still map onto a live preset map.
+ */
 function presetById(id) {
   if (!id) return null
-  const found = PRESETS.find((preset) => preset.id === id)
-  if (!found) throw new HttpError(400, `未知的预设：${id}`)
-  return found
+  const key = String(id)
+  const legacy = LEGACY_PRESET_MAP[key]
+  const target = legacy ? legacy.presetId : key
+  return PRESETS.find((preset) => preset.id === target) || null
+}
+
+/**
+ * Which flavour of a preset this request is. An explicit choice wins, a retired
+ * id keeps the flavour it used to mean, and an attached background photo counts
+ * as the photo flavour on its own — asking the user to describe a background
+ * they already supplied would be a second, conflicting answer.
+ */
+function chooseVariant(preset, options) {
+  if (!preset || !Array.isArray(preset.choices) || preset.choices.length === 0) return ''
+  const asked = options && options.asked !== undefined && options.asked !== null ? String(options.asked).trim() : ''
+  if (options && options.fixed) return options.fixed
+  if (asked && preset.choices.some((choice) => choice.id === asked)) return asked
+  const roles = options && Array.isArray(options.roles) ? options.roles : []
+  if (roles.includes('background') && preset.choices.some((choice) => choice.id === 'photo')) return 'photo'
+  return preset.defaultVariant || preset.choices[0].id
+}
+
+/** The preset plus the variant the request resolved to, retired ids included. */
+function resolvePreset(id, variant, roles) {
+  const preset = presetById(id)
+  if (!preset) return { preset: null, variant: '' }
+  const legacy = LEGACY_PRESET_MAP[String(id)]
+  return {
+    preset,
+    variant: chooseVariant(preset, { asked: variant, fixed: legacy ? legacy.variant : '', roles }),
+  }
+}
+
+/**
+ * The wording one preset (or one of its variants) contributes: what to do, what
+ * to add around it, what it is allowed to change, and what it must not take
+ * from the subject photo. A plain edit gets none of it.
+ */
+function presetShape(preset, variant) {
+  if (!preset) {
+    return { action: '', fallback: [], mayChange: [], avoid: DEFAULT_SUBJECT_AVOID, counts: true }
+  }
+  const part = variant && preset.variants && preset.variants[variant] ? preset.variants[variant] : preset
+  return {
+    action: part.action || '',
+    fallback: Array.isArray(part.fallback) ? part.fallback : [],
+    mayChange: Array.isArray(part.mayChange) ? part.mayChange : preset.mayChange || [],
+    avoid: part.subjectAvoid || preset.subjectAvoid || DEFAULT_SUBJECT_AVOID,
+    // Removing people and things is the one job where a head-count sentence
+    // would contradict the instruction.
+    counts: preset.id !== 'clean-up',
+  }
+}
+
+/** The base picture sentence: an edit keeps the frame, the camera, the body. */
+const BASE_SENTENCE =
+  '以 <Picture 1> 为底图做局部编辑，保持原画幅与原机位，输出与原图同比例的完整画面，主体完整不裁切，四周留约 5% 安全边。'
+
+/** Counting in numbers, not adjectives: this service has no CFG to lean on. */
+const COUNT_SENTENCE =
+  '画面中人物数量与原图一致，头 1、躯干 1、手臂 2 条、手 2 只、每手 5 指、腿 2 条、脚 2 只对应完整，不多不少。'
+
+/**
+ * Always the last sentence. Without it the service likes to fill a clean frame
+ * with decorative lettering of its own.
+ */
+const CLOSING_SENTENCE = '画面不含任何文字、字母、数字与水印。'
+
+/** What a subject photo must not contribute when no preset says otherwise. */
+const DEFAULT_SUBJECT_AVOID = '背景杂物与画面文字'
+
+/** Aspects an earlier sentence already named, so the keep list can skip them. */
+const SUBJECT_SAID = SUBJECT_ITEMS.map(([id]) => id)
+const SUBJECT_SAID_BY_TEXT = ['identity', 'skin', 'hair']
+
+/**
+ * A reference the user did not attach, described in their own words. Each one
+ * replaces exactly the job that reference would have had.
+ */
+const MISSING_SENTENCE = {
+  place: (text) => `场景按文字描述：${text}；人物受光方向随该场景统一。`,
+  action: (text) => `姿态按文字描述：${text}；手脚数量按上面的计数句执行。`,
+  person: (text) =>
+    `人物按文字描述：${text}；其余参考图只提供外观与环境，人物脸部与体型以文字为准，不把参考图里的人带进画面。`,
+}
+
+/** Three optional sentences, read so a stray type cannot reach the prompt. */
+function readMissing(value) {
+  const source = value && typeof value === 'object' ? value : {}
+  const pick = (key) => {
+    const raw = source[key]
+    return typeof raw === 'string' ? raw.trim() : ''
+  }
+  return { place: pick('place'), action: pick('action'), person: pick('person') }
+}
+
+/** Only the half a request actually used, so a stored record stays small. */
+function missingForRecord(value) {
+  const filled = readMissing(value)
+  const kept = {}
+  for (const key of ['place', 'action', 'person']) {
+    if (filled[key]) kept[key] = filled[key]
+  }
+  return Object.keys(kept).length > 0 ? kept : null
 }
 
 /**
  * Build the instruction sent to the model from friendly inputs: what each
  * reference is for, which preset was picked, and the user's own note.
  *
+ * The order is the one the local service was measured to follow: the picture to
+ * edit, the job, one narrow duty per reference, the user's own words, the
+ * scene's rules, what stays, the head count, and the no-lettering sentence last.
+ *
  * A reference whose role is missing or unknown falls back to "composition and
  * camera" -- the reading that keeps the photo recognisable -- and never to
  * "detail", which would let the model redraw fine detail it was not asked to.
  */
+function composeEditPrompt(input) {
+  const refs = usableRefs(input.refs)
+  const note = String(input.note || '').trim()
+  const missing = readMissing(input.missing)
+
+  // An edit needs something to edit. Saying "describe the person instead" here
+  // used to invite a path the service cannot take: there would be no picture to
+  // hand over, so the same request came back with the same error.
+  if (refs.length === 0) {
+    throw new HttpError(400, '至少要放一张要改的图；只想用文字描述，请改用「写一句话出图」')
+  }
+  if (refs.length > IMAGE_LIMITS.maxReferences) {
+    throw new HttpError(400, `参考图最多 ${IMAGE_LIMITS.maxReferences} 张`)
+  }
+  const roles = refs.map((ref) => (ROLE_SENTENCE[ref.role] ? ref.role : 'scene'))
+  const { preset, variant } = resolvePreset(input.presetId, input.variant, roles)
+
+  // Verbatim: the user wrote the whole instruction and asked us to send it as
+  // written. No preset line, no role sentence, no kept list -- adding any of
+  // them here would be exactly the thing the switch exists to turn off.
+  if (isSwitchOn(input.verbatim)) {
+    const source = input.prompt === undefined || input.prompt === null ? note : input.prompt
+    const own = String(source).trim()
+    if (!own) throw new HttpError(400, '直接发送时要先写下完整指令')
+    return {
+      prompt: bindPictureTokens(own, refs.length),
+      presetId: '',
+      variant: '',
+      references: refs.length,
+      roles,
+      verbatim: true,
+    }
+  }
+
+  const hasSubject = roles.includes('subject')
+  // No photo of the person is fine as long as the words describe them; with
+  // neither there is nothing to edit and nothing to draw.
+  if (!hasSubject && !missing.person) {
+    throw new HttpError(400, '至少给一张要改的图，或用一句话描述人物')
+  }
+
+  const shape = presetShape(preset, variant)
+  const parts = []
+  if (hasSubject) parts.push(BASE_SENTENCE)
+  if (shape.action) parts.push(shape.action)
+  roles.forEach((role, index) => {
+    const avoid = role === 'subject' ? shape.avoid : ''
+    parts.push(ROLE_SENTENCE[role](index + 1, shape.mayChange, avoid))
+  })
+  if (missing.place && !roles.includes('background')) parts.push(MISSING_SENTENCE.place(missing.place))
+  if (missing.action && !roles.includes('scene')) parts.push(MISSING_SENTENCE.action(missing.action))
+  if (missing.person && !hasSubject) parts.push(MISSING_SENTENCE.person(missing.person))
+  if (note) parts.push(`另外，${note.replace(/[。；;，,]+$/u, '')}。`)
+  for (const line of shape.fallback) parts.push(line)
+
+  // The keep list repeats nothing the two sentences above already said.
+  const said = hasSubject ? SUBJECT_SAID : SUBJECT_SAID_BY_TEXT
+  const clause = buildPreserveClause(shape.mayChange, said)
+  if (clause) parts.push(clause)
+  if ((hasSubject || missing.person) && shape.counts) parts.push(COUNT_SENTENCE)
+  parts.push(CLOSING_SENTENCE)
+
+  return {
+    prompt: parts.join(''),
+    presetId: preset ? preset.id : '',
+    variant: variant || '',
+    references: refs.length,
+    roles,
+  }
+}
+
 /**
  * The panel sends a boolean, and the body may arrive from a hand-written caller
  * that sends "true". One reading for both routes, so /preview and /edit can
@@ -522,62 +780,95 @@ function bindPictureTokens(text, count) {
     .replace(/第\s*(\d{1,2})\s*张/g, toToken)
 }
 
-function composeEditPrompt(input) {
-  const preset = presetById(input.presetId)
-  const refs = usableRefs(input.refs)
-  const note = String(input.note || '').trim()
+// ------------------------------------------------------------- text prompts
 
-  if (refs.length === 0) throw new HttpError(400, '请先添加至少一张参考图')
-  if (refs.length > IMAGE_LIMITS.maxReferences) {
-    throw new HttpError(400, `参考图最多 ${IMAGE_LIMITS.maxReferences} 张`)
-  }
-  const roles = refs.map((ref) => (ROLE_SENTENCE[ref.role] ? ref.role : 'scene'))
+/** How a shape reads in a sentence: "3:4 竖版", not "896x1216". */
+const RATIO_HINTS = [
+  [1, 1, '1:1 方形'],
+  [3, 4, '3:4 竖版'],
+  [4, 3, '4:3 横版'],
+  [2, 3, '2:3 竖版'],
+  [3, 2, '3:2 横版'],
+  [9, 16, '9:16 竖版'],
+  [16, 9, '16:9 横版'],
+  [21, 9, '21:9 横幅'],
+]
 
-  // Verbatim: the user wrote the whole instruction and asked us to send it as
-  // written. No preset line, no role sentence, no frozen list -- adding any of
-  // them here would be exactly the thing the switch exists to turn off.
-  if (isSwitchOn(input.verbatim)) {
-    const source = input.prompt === undefined || input.prompt === null ? note : input.prompt
-    const own = String(source).trim()
-    if (!own) throw new HttpError(400, '直接发送时要先写下完整指令')
-    return {
-      prompt: bindPictureTokens(own, refs.length),
-      presetId: '',
-      references: refs.length,
-      roles,
-      verbatim: true,
+function ratioLabel(size) {
+  const match = /^(\d+)x(\d+)$/.exec(String(size || ''))
+  if (!match) return '1:1 方形'
+  const width = Number(match[1])
+  const height = Number(match[2])
+  if (!width || !height) return '1:1 方形'
+  const want = width / height
+  let best = RATIO_HINTS[0]
+  let bestGap = Infinity
+  for (const hint of RATIO_HINTS) {
+    const gap = Math.abs(hint[0] / hint[1] - want)
+    if (gap < bestGap) {
+      best = hint
+      bestGap = gap
     }
   }
+  return best[2]
+}
 
-  if (preset) {
-    const missing = preset.needs.filter((role) => !roles.includes(role))
-    if (missing.length > 0) {
-      const names = missing.map((role) => (ROLES.find((r) => r.id === role) || { label: role }).label)
-      throw new HttpError(400, `「${preset.label}」还需要指定：${names.join('、')}`)
-    }
+/**
+ * A mood word turned into something the model can act on. The service does not
+ * understand "氛围感", but it does understand which way the light falls.
+ */
+const MOOD_LIGHT = [
+  [/(暖|温馨|温柔|黄昏|日落|阳光)/, '光线偏暖，画面明亮'],
+  [/(冷|清冷|夜|蓝调|安静)/, '光线偏冷，画面安静'],
+  [/(复古|怀旧|胶片|年代)/, '光线柔和，带一点年代感'],
+  [/(清新|自然|干净|简洁|简约)/, '光线明亮均匀，画面干净'],
+  [/(活力|明快|热闹|喜庆)/, '光线明亮，颜色饱满'],
+]
+
+function lightFor(mood) {
+  const text = String(mood || '')
+  for (const [pattern, sentence] of MOOD_LIGHT) {
+    if (pattern.test(text)) return sentence
   }
+  return '光线自然，画面明亮'
+}
+
+/**
+ * The five boxes a non-technical user can fill for a brand-new picture: 主角 /
+ * 外观 / 场景 / 风格 / 文字. The frame, the subject, the material, the light and
+ * the lettering rule are all spelled out here, because this service has no
+ * prompt enhancer to fill the gaps later.
+ *
+ * An empty box gets a plain, honest description instead of being dropped: a
+ * sentence that is missing is one the model writes for itself.
+ */
+function composeTextPrompt(input) {
+  const source = input && typeof input.template === 'object' && input.template ? input.template : {}
+  const field = (key) => (typeof source[key] === 'string' ? source[key].trim() : '')
+  // A box the user filled ends however they typed it; the sentence around it
+  // owns the full stop, so a trailing one would double up.
+  const tidy = (value) => value.replace(/[。；;，,\s]+$/u, '')
+  const ratio = ratioLabel(input && input.size)
+  const mood = tidy(field('mood'))
+  const hero = tidy(field('hero')) || '一位自然真实的人物，正面朝向镜头，在画面中间完整呈现'
+  const look = tidy(field('look')) || '外观自然真实，材质与细节看得清，皮肤与衣料的纹理自然'
+  const scene = tidy(field('scene')) || '简洁的生活场景，背景干净，主体居于画面中间，光线从一侧照过来'
+  const words = field('text')
 
   const parts = []
-  if (preset) parts.push(preset.instruction)
-  roles.forEach((role, index) => {
-    parts.push(ROLE_SENTENCE[role](index + 1, preset ? preset.mayChange : []))
-  })
-  if (note) parts.push(`另外，${note}`)
-
-  const touchesSubject = roles.includes('subject')
-  if (preset || touchesSubject) {
-    // The freeze list is derived from the preset, so it never contradicts the
-    // instruction above it.
-    const clause = buildPreserveClause(preset ? preset.mayChange : [])
-    if (clause) parts.push(clause)
+  parts.push(`生成一张${ratio}图片，用于${mood ? `${mood}风格的画面` : '日常分享'}。`)
+  parts.push(`画面主体：${hero}。`)
+  parts.push(`外观：${look}。`)
+  parts.push(`场景：${scene}。${lightFor(mood)}。`)
+  if (mood) parts.push(`风格：${mood}。`)
+  if (words) {
+    parts.push(
+      `画面文字逐字为：‘${words}’，居中排布，字号为画面最大一级；以上引号内为画面全部文字，逐字准确呈现，不增字、不减字、不改字、不重复，不出现乱码与伪英文；除此以外画面不含任何文字、字母与数字。`,
+    )
+  } else {
+    parts.push('画面不含任何文字、字母、数字与水印。')
   }
-
-  return {
-    prompt: parts.join('；') + '。',
-    presetId: preset ? preset.id : '',
-    references: refs.length,
-    roles,
-  }
+  return parts.join('')
 }
 
 function defaultOutputDir() {
@@ -1745,6 +2036,10 @@ export function apply(ctx, config) {
       note: String(request.note || ''),
       verbatim: request.verbatim === true,
       roles: usableRefRoles(request.roles),
+      // The two fields 填回面板 needs besides the wording: which flavour of the
+      // preset it was, and what the user said in place of a missing photo.
+      variant: String(request.variant || ''),
+      missing: missingForRecord(request.missing),
       count: Number(request.batch) || items.length || 1,
       error: job.error || '',
       resultNames: items.map((item) => String(item && item.name ? item.name : '')).filter(Boolean),
@@ -1999,6 +2294,8 @@ export function apply(ctx, config) {
       prompt: String((record && record.prompt) || ''),
       note: String((record && record.note) || ''),
       presetId: String((record && record.presetId) || ''),
+      variant: String((record && record.variant) || ''),
+      missing: missingForRecord(record && record.missing),
       size: String((record && record.size) || ''),
       batch: Number(record && record.count) || 1,
       seed: null,
@@ -2047,6 +2344,8 @@ export function apply(ctx, config) {
         roles: usableRefRoles(record.roles),
         size: String(record.size || ''),
         presetId: String(record.presetId || ''),
+        variant: String(record.variant || ''),
+        missing: missingForRecord(record.missing),
         batch: Number(record.count) || 1,
       },
       items: items.map((name) => ({
@@ -2409,11 +2708,16 @@ export function apply(ctx, config) {
   // ---------------------------------------------------------------- dispatch
 
   async function runGenerate(body) {
-    const prompt = String(body?.prompt || '').trim()
-    if (!prompt) throw new HttpError(400, '请先写提示词')
+    // The five-box template is the whole instruction when it is present: the
+    // panel's own wording is then only a fallback, and sending both is not an
+    // error — the template is simply the fuller request.
+    const template = body?.template && typeof body.template === 'object' ? body.template : null
+    const typed = String(body?.prompt || '').trim()
+    if (!template && !typed) throw new HttpError(400, '请先写提示词')
     const conservative = normalizeSize(body?.size, false)
     const caps = await probeImageService().catch(() => null)
     const bounds = caps && caps.allow4k ? normalizeSize(body?.size, true) : conservative
+    const prompt = template ? composeTextPrompt({ template, size: bounds.size }) : typed
     const batch = clampInt(body?.n, 1, IMAGE_LIMITS.maxBatch, 1)
     const seed = parsePositiveInt(body?.seed, undefined)
 
@@ -2485,12 +2789,21 @@ export function apply(ctx, config) {
       if (refs.length === 0) throw new HttpError(400, '图生图至少需要 1 张参考图')
       composed = { prompt: freeform, presetId: '', references: refs.length, roles: refs.map((r) => r.role || 'scene') }
     } else {
-      if (!body?.presetId && !noteText) {
-        // Without either, the composition is "keep everything as it is", which
-        // would spend minutes to return the input photo unchanged.
+      // A retired preset id is not "nothing to do": the work still carries the
+      // user's own words, and a plain edit answers them. Only a request with no
+      // instruction at all is refused, because it would spend minutes to hand
+      // back the photo unchanged.
+      const known = presetById(body?.presetId)
+      if (!known && !body?.presetId && !noteText) {
         throw new HttpError(400, '请说明想改什么，或者选择一个处理方式')
       }
-      composed = composeEditPrompt({ refs, presetId: body?.presetId, note: body?.note })
+      composed = composeEditPrompt({
+        refs,
+        presetId: body?.presetId,
+        variant: body?.variant,
+        note: body?.note,
+        missing: body?.missing,
+      })
     }
 
     const conservative = normalizeSize(body?.size, false)
@@ -2523,9 +2836,12 @@ export function apply(ctx, config) {
         batch: 1,
         seed: seed ?? null,
         presetId: composed.presetId,
+        variant: composed.variant || '',
         verbatim: composed.verbatim === true,
         references: images.length,
         roles: composed.roles,
+        // Kept so 填回面板 can put the words-for-a-missing-photo back too.
+        missing: missingForRecord(body?.missing),
       },
     }
 
@@ -2771,9 +3087,37 @@ export function apply(ctx, config) {
     return { mode: String(input?.mode || 'expand'), prompt: stripFence(content), raw: content, usage }
   }
 
+  /**
+   * What the panel shows before submitting. The same composer as the submit
+   * path, so the preview can never disagree with what the model receives.
+   *
+   * A five-box template is answered here too: it is the one place a caller who
+   * does not want to submit yet can see the text prompt the host would build.
+   */
   function previewEditPrompt(input) {
+    if (input && typeof input.template === 'object' && input.template) {
+      let size = '1024x1024'
+      try {
+        size = normalizeSize(input.size, false).size
+      } catch {
+        /* a bad size is reported by the real run; the preview shows the default */
+      }
+      return {
+        prompt: composeTextPrompt({ template: input.template, size }),
+        mode: 'text2image',
+        presetId: '',
+        references: 0,
+        roles: [],
+      }
+    }
     const composed = composeEditPrompt(input)
-    return { prompt: composed.prompt, presetId: composed.presetId, references: composed.references, roles: composed.roles }
+    return {
+      prompt: composed.prompt,
+      presetId: composed.presetId,
+      variant: composed.variant || '',
+      references: composed.references,
+      roles: composed.roles,
+    }
   }
 
   // ------------------------------------------------------------------ routes
@@ -2929,10 +3273,28 @@ export function apply(ctx, config) {
       }
       if (sub === 'presets') {
         sendJson(res, 200, {
-          presets: PRESETS.map(({ id, label, summary, needs, optional, caution, scene, mayChange }) => ({
-            id, label, summary, needs: needs || [], optional: optional || [], caution: caution || '', scene,
-            changes: describeChanges(mayChange),
-          })),
+          // Everything the panel needs to draw one row of buttons and the one
+          // box under them. The wording of the prompt itself never leaves the
+          // host, so a preset cannot half-exist in two places.
+          presets: PRESETS.map(
+            ({ id, label, summary, needs, optional, caution, scene, mayChange, focusLabel, focusPlaceholder, choices, defaultVariant }) => ({
+              id,
+              label,
+              summary,
+              needs: needs || [],
+              optional: optional || [],
+              caution: caution || '',
+              scene,
+              changes: describeChanges(mayChange),
+              focusLabel: focusLabel || '',
+              focusPlaceholder: focusPlaceholder || '',
+              choices: (Array.isArray(choices) ? choices : []).map(({ id: choiceId, label: choiceLabel }) => ({
+                id: choiceId,
+                label: choiceLabel,
+              })),
+              defaultVariant: defaultVariant || '',
+            }),
+          ),
           roles: ROLES,
           limits: IMAGE_LIMITS,
         })
@@ -3310,6 +3672,8 @@ export const __test = {
   PRESETS,
   ROLES,
   PRESERVE_ITEMS,
+  BG_CHOICES,
+  LEGACY_PRESET_MAP,
   buildPreserveClause,
   buildSubjectSentence,
   bindPictureTokens,
@@ -3318,4 +3682,8 @@ export const __test = {
   resolveSettings,
   migrateSettings,
   composeEditPrompt,
+  composeTextPrompt,
+  presetById,
+  resolvePreset,
+  ratioLabel,
 }

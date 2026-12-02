@@ -204,6 +204,18 @@ check('不叠加冻结清单', !String(first.prompt).includes('保持不变'), S
 check('不叠加「不增删物体」', !String(first.prompt).includes('不增加也不删除任何物体'), String(first.prompt))
 check('不叠加角色句式', !String(first.prompt).includes('为主体'), String(first.prompt))
 check('不叠加预设指令', !String(first.prompt).includes('把人物从原背景中干净地分离出来'), String(first.prompt))
+// The template grew several new sentences (a base-image line, per-picture
+// duties, light fallbacks and a closing "no lettering" line). Straight-through
+// mode must still send exactly one sentence: the user's own.
+check('不叠加底图句', !String(first.prompt).includes('为底图做局部编辑'), String(first.prompt))
+check('不叠加「只取…不取…」', !String(first.prompt).includes('只取'), String(first.prompt))
+check('不叠加人物计数句', !String(first.prompt).includes('头 1、躯干 1'), String(first.prompt))
+check('不叠加光照兜底句', !String(first.prompt).includes('人物受光方向'), String(first.prompt))
+check(
+  '不叠加收尾的封闭句',
+  !String(first.prompt).includes('画面不含任何文字、字母、数字与水印'),
+  String(first.prompt),
+)
 
 captured = []
 response = await call(queueApp.base, '/edit', { refs, note: '把背景换成海边日落', size: '1024x1024' })
@@ -216,6 +228,11 @@ check('不带开关时描述被包进「另外」', String(second.prompt).includ
 
 response = await call(queueApp.base, '/preview', { refs, note: own, verbatim: true })
 check('预览接口支持 verbatim', response.status === 200 && response.json.prompt === bound, response.text)
+check(
+  '预览的直发也不带新增的兜底句与封闭句',
+  response.status === 200 && !/画面不含任何文字|人物受光方向|只取|为底图/.test(String(response.json.prompt)),
+  response.text,
+)
 response = await call(queueApp.base, '/preview', { refs, note: '换个背景' })
 check('预览接口默认仍然合成', response.status === 200 && String(response.json.prompt).includes('保持不变'), response.text)
 response = await call(queueApp.base, '/preview', { refs, note: own, verbatim: 'true' })
@@ -270,6 +287,11 @@ check('直连模式受理 verbatim', response.status === 200, response.text)
 check('直连模式收到提交', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
 check('直连模式走 edits 直连端点', String((captured.at(-1) || {}).url).includes('/v1/images/edits'), String((captured.at(-1) || {}).url))
 check('直连模式 prompt 也是原文', (captured.at(-1) || {}).prompt === bound, String((captured.at(-1) || {}).prompt))
+check(
+  '直连模式也不叠加兜底句与封闭句',
+  !/画面不含任何文字|人物受光方向|只取|为底图|保持不变/.test(String((captured.at(-1) || {}).prompt)),
+  String((captured.at(-1) || {}).prompt),
+)
 
 const syncGallery = await waitForItem(syncApp.base, (item) => item.prompt === bound)
 check('直连模式结果也落库', syncGallery.ok, JSON.stringify(syncGallery.items.map((i) => i.prompt)))

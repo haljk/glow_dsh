@@ -1,10 +1,10 @@
 /**
  * Regression checks for the Glow host half.
  *
- * Everything asserted here is pure: presets, the frozen list, the role
- * sentences, size snapping and settings migration. None of it needs a running
- * plugin context or a live image service, so the whole file is safe to run
- * anywhere Node is installed:
+ * Everything asserted here is pure: presets, the kept list, the role
+ * sentences, the two prompt composers, size snapping and settings migration.
+ * None of it needs a running plugin context or a live image service, so the
+ * whole file is safe to run anywhere Node is installed:
  *
  *   node tools/check-glow.mjs
  *
@@ -17,6 +17,7 @@ const {
   PRESETS,
   ROLES,
   PRESERVE_ITEMS,
+  BG_CHOICES,
   buildPreserveClause,
   buildSubjectSentence,
   bindPictureTokens,
@@ -25,6 +26,10 @@ const {
   resolveSettings,
   migrateSettings,
   composeEditPrompt,
+  composeTextPrompt,
+  presetById,
+  resolvePreset,
+  ratioLabel,
 } = __test
 
 let failed = 0
@@ -44,14 +49,27 @@ function equal(name, actual, expected) {
   ok(name, same, same ? '' : `期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`)
 }
 
+/** A prompt is measured the way the service pays for it: one character each. */
+const chars = (text) => [...String(text)].length
+
+/** The five jobs a non-technical user can pick from, and nothing else. */
+const PRESET_IDS = ['bg-replace', 'outfit-replace', 'clean-up', 'restore', 'to-real']
+
+/** The sentence that must always close an edit prompt. */
+const CLOSING = '画面不含任何文字、字母、数字与水印。'
+
+/** The old wording that summoned what it named, and must not come back. */
+const OLD_OBJECTS_TEXT = '不增加也不删除任何物体'
+
 // --------------------------------------------------------------- 结构常量
 
 /**
- * These counts are the contract the two clients share: nine presets, six
+ * These counts are the contract the two clients share: five presets, six
  * roles, twelve protected aspects. A silent edit here changes what every
  * generated instruction says, which is why it is pinned.
  */
-equal('预设是 9 个', PRESETS.length, 9)
+equal('预设是 5 个', PRESETS.length, 5)
+equal('预设就是这五件事', PRESETS.map((preset) => preset.id), PRESET_IDS)
 equal('角色是 6 种', ROLES.length, 6)
 equal('受保护项是 12 个', PRESERVE_ITEMS.length, 12)
 ok(
@@ -73,10 +91,55 @@ ok(
   ),
 )
 
-// ------------------------------------------------------- 冻结清单由预设派生
+// ------------------------------------------------- 界面要的业务字段都在预设里
 
 /**
- * The frozen list must be the total table minus whatever the preset is allowed
+ * The panel draws one row of buttons and one box under them. Every field it
+ * needs has to exist on the preset, or the row renders a blank label.
+ */
+for (const preset of PRESETS) {
+  ok(`「${preset.label}」有名称`, Boolean(preset.label), preset.id)
+  ok(`「${preset.label}」有一句话说明`, Boolean(preset.summary), preset.id)
+  ok(`「${preset.label}」有输入框标题`, Boolean(preset.focusLabel), preset.id)
+  ok(`「${preset.label}」有输入框提示语`, Boolean(preset.focusPlaceholder), preset.id)
+  ok(`「${preset.label}」有注意事项`, Boolean(preset.caution), preset.id)
+  ok(`「${preset.label}」写了要什么参考图`, Array.isArray(preset.needs), preset.id)
+  ok(
+    `「${preset.label}」的按钮文字不带专业词`,
+    !/[a-z]{3,}|mayChange|presetId|variant/i.test(preset.label + preset.summary + preset.focusLabel),
+    preset.label,
+  )
+}
+
+// 换背景是唯一有四个选项的预设
+const bgPreset = PRESETS.find((preset) => preset.id === 'bg-replace')
+equal(
+  '换背景的四个选项就是这四种',
+  (bgPreset.choices || []).map((choice) => choice.id),
+  ['describe', 'photo', 'solid', 'id-photo'],
+)
+ok(
+  '换背景的每个选项都有中文标签',
+  (bgPreset.choices || []).every((choice) => Boolean(choice.label) && !/[a-z]/i.test(choice.label)),
+  JSON.stringify((bgPreset.choices || []).map((choice) => choice.label)),
+)
+equal('选项表与预设用的是同一份', (bgPreset.choices || []).length, BG_CHOICES.length)
+ok(
+  '其余预设没有选项',
+  PRESETS.filter((preset) => preset.id !== 'bg-replace').every(
+    (preset) => !Array.isArray(preset.choices) || preset.choices.length === 0,
+  ),
+)
+ok(
+  '每个预设都声明了默认选项',
+  PRESETS.every((preset) => (preset.choices || []).length > 0 ? Boolean(preset.defaultVariant) : true),
+)
+equal('换背景默认按一句话描述', bgPreset.defaultVariant, 'describe')
+
+// ------------------------------------------------------- 保留清单由预设派生
+
+/**
+ * The kept list must be the total table minus whatever the preset is allowed
  * to change. A preset that both changes and freezes the light is the classic
  * bug this guards: the instruction contradicts itself and the model obeys
  * whichever half it reads last.
@@ -86,29 +149,33 @@ for (const preset of PRESETS) {
   const allowed = new Set(preset.mayChange)
   for (const [id, label] of PRESERVE_ITEMS) {
     if (allowed.has(id)) {
-      ok(`「${preset.label}」的冻结清单不含自己允许改的「${label}」`, !clause.includes(label), clause)
+      ok(`「${preset.label}」的保留清单不含自己允许改的「${label}」`, !clause.includes(label), clause)
     } else {
-      ok(`「${preset.label}」的冻结清单含「${label}」`, clause.includes(label), clause)
+      ok(`「${preset.label}」的保留清单含「${label}」`, clause.includes(label), clause)
     }
   }
 }
 
+ok('换背景的保留清单不含背景内容', !buildPreserveClause(['background', 'lighting', 'palette']).includes('背景内容'))
+ok('换衣服的保留清单不含服装', !buildPreserveClause(['outfit']).includes('服装其余部分'))
+ok('转真实世界的保留清单不含清晰度', !buildPreserveClause(['sharpness']).includes('画面清晰度与噪点'))
 ok(
-  '换光线的冻结清单不含光照方向与强度',
-  !buildPreserveClause(['lighting']).includes('光照方向与强度'),
+  '物体不再用否定句表达',
+  buildPreserveClause([]).includes('画面中的物体数量与位置保持不变'),
+  buildPreserveClause([]),
 )
+ok('旧的否定句已经不在了', !buildPreserveClause([]).includes(OLD_OBJECTS_TEXT), buildPreserveClause([]))
+ok('允许增删物体时没有物体句', !buildPreserveClause(['objects']).includes('物体数量与位置'))
 ok(
-  '换背景的冻结清单不含背景内容',
-  !buildPreserveClause(['background', 'lighting', 'palette']).includes('背景内容'),
+  '保留句是正向表达：没有「不」开头的分句',
+  !/；不/.test(buildPreserveClause([])),
+  buildPreserveClause([]),
 )
-ok(
-  '不增删物体默认保留',
-  buildPreserveClause([]).includes('不增加也不删除任何物体'),
-)
-ok(
-  '预设允许增删物体时可以去掉那句',
-  !buildPreserveClause(['objects']).includes('不增加也不删除任何物体'),
-)
+
+// 先前说过的项不再重复
+const deduped = buildPreserveClause([], ['identity', 'skin', 'hair', 'expression', 'pose', 'camera'])
+ok('已经说过的项不再重复', !deduped.includes('发型') && !deduped.includes('人物身份'), deduped)
+ok('没有重复时对象数句仍然保留', deduped.includes('画面中的物体数量与位置保持不变'), deduped)
 
 // ------------------------------------------------------------- 主体句与角色
 
@@ -116,38 +183,324 @@ ok(
   '主体句始终以 Picture n 开头',
   buildSubjectSentence(1, []).startsWith('以 <Picture 1> 为主体'),
 )
+ok('主体句要求保留身份与五官比例', buildSubjectSentence(1, []).includes('五官比例'), buildSubjectSentence(1, []))
+ok('主体句要求保留发型', buildSubjectSentence(1, []).includes('发型'))
 ok(
-  '换发型时主体句不再要求保留发型',
-  !buildSubjectSentence(1, ['hair']).includes('发型'),
+  '姿态允许改时主体句不再要求保留姿态',
+  !buildSubjectSentence(1, ['pose']).includes('姿态'),
+  buildSubjectSentence(1, ['pose']),
 )
 ok(
-  '不改发型时主体句要求保留发型',
-  buildSubjectSentence(1, []).includes('发型'),
+  '主体句补齐了「只取…不取…」',
+  buildSubjectSentence(1, [], '旧背景与画面文字').includes('只取这些，不取该图的旧背景与画面文字'),
+  buildSubjectSentence(1, [], '旧背景与画面文字'),
 )
 
-const composed = composeEditPrompt({
-  presetId: 'hair-change',
-  note: '剪短一点',
+// ---------------------------------------------- 五个预设都能拼出完整提示词
+
+/**
+ * One pass over the five presets with the references each one actually asks
+ * for. These are the assertions that describe the product: every preset ends
+ * on the closing sentence, stays inside the length the service likes, and
+ * never says anything its own table forbids.
+ */
+const REFS_FOR = {
+  'bg-replace': [{ role: 'subject' }, { role: 'background' }],
+  'outfit-replace': [{ role: 'subject' }, { role: 'outfit' }],
+  'clean-up': [{ role: 'subject' }],
+  restore: [{ role: 'subject' }],
+  'to-real': [{ role: 'subject' }],
+}
+
+const NOTE_FOR = {
+  'bg-replace': '换成海边的日落',
+  'outfit-replace': '米白色针织开衫',
+  'clean-up': '去掉背景里的两个路人',
+  restore: '修到能看清脸就行',
+  'to-real': '像手机随手拍的生活照',
+}
+
+const composedByPreset = {}
+for (const preset of PRESETS) {
+  const refs = REFS_FOR[preset.id]
+  const note = NOTE_FOR[preset.id]
+  const out = composeEditPrompt({ presetId: preset.id, note, refs })
+  composedByPreset[preset.id] = out
+  const prompt = out.prompt
+  const length = chars(prompt)
+
+  equal(`「${preset.label}」拼出的预设 id 正确`, out.presetId, preset.id)
+  equal(`「${preset.label}」记下了参考图数量`, out.references, refs.length)
+  ok(`「${preset.label}」从底图句开始`, prompt.startsWith('以 <Picture 1> 为底图做局部编辑'), prompt.slice(0, 40))
+  ok(`「${preset.label}」带上了用户的补充`, prompt.includes(`另外，${note}。`), note)
+  ok(`「${preset.label}」有保留句`, prompt.includes('保持不变'), prompt.slice(-120))
+  ok(`「${preset.label}」不再用旧的否定句`, !prompt.includes(OLD_OBJECTS_TEXT), OLD_OBJECTS_TEXT)
+  ok(`「${preset.label}」最后一句是封闭句`, prompt.endsWith(CLOSING), prompt.slice(-40))
+  ok(`「${preset.label}」长度落在 300–800 字`, length >= 300 && length <= 800, String(length))
+  // 最常见的真实路径是「选个处理方式就直接出图」，一句补充都不写——长度也得够。
+  const bare = chars(composeEditPrompt({ presetId: preset.id, refs }).prompt)
+  ok(`「${preset.label}」不写补充也落在 300–800 字`, bare >= 300 && bare <= 800, String(bare))
+  ok(`「${preset.label}」只有一句封闭句`, prompt.split(CLOSING).length === 2, prompt)
+
+  // 每张图一句职责，且每句都写了「只取…不取…」
+  const duties = prompt
+    .split('。')
+    .filter((line) => /<Picture \d+>/.test(line) && !line.startsWith('以 <Picture 1> 为底图'))
+  equal(`「${preset.label}」每张参考图一句职责`, duties.length, refs.length)
+  ok(
+    `「${preset.label}」职责句都带「只取」与「不取」`,
+    duties.every((line) => line.includes('只取') && line.includes('不取')),
+    JSON.stringify(duties),
+  )
+
+  // 保留句不重复前面已经说过的身份、五官、发型
+  const clause = prompt.slice(prompt.indexOf('除上述改动外'))
+  ok(
+    `「${preset.label}」的保留句不重复身份与发型`,
+    !clause.includes('人物身份与面部特征') && !clause.includes('发型'),
+    clause,
+  )
+  if (preset.id === 'clean-up') {
+    ok(`「${preset.label}」的保留句不拦着删东西`, !clause.includes('画面中的物体数量与位置保持不变'), clause)
+  } else {
+    ok(`「${preset.label}」的保留句保留物体数量`, clause.includes('画面中的物体数量与位置保持不变'), clause)
+  }
+}
+
+// 长度：五个预设都不超过 800，最短的也在 300 以上
+ok(
+  '五个预设的字数都在 300–800 之间',
+  PRESETS.every((preset) => {
+    const length = chars(composedByPreset[preset.id].prompt)
+    return length >= 300 && length <= 800
+  }),
+  JSON.stringify(PRESETS.map((preset) => chars(composedByPreset[preset.id].prompt))),
+)
+
+// ------------------------------------------------------ 每个预设刻意不加什么
+
+/**
+ * The table of "deliberately not added" is the part a future edit is most
+ * likely to undo by accident, so each line is pinned on its own.
+ */
+const solid = composeEditPrompt({ presetId: 'bg-replace', variant: 'solid', refs: [{ role: 'subject' }] }).prompt
+ok('纯色底不加阴影句', !/阴影/.test(solid), solid)
+ok('纯色底不加倒影句', !/倒影/.test(solid), solid)
+ok('纯色底要求四周留白均匀', solid.includes('四周留白均匀'), solid)
+ok('纯色底说的是单色背景', solid.includes('单色背景'), solid)
+
+const idPhoto = composeEditPrompt({
+  presetId: 'bg-replace',
+  variant: 'id-photo',
   refs: [{ role: 'subject' }],
-})
-ok('编辑指令包含主体段', composed.prompt.includes('<Picture 1>'))
-ok('编辑指令包含用户描述', composed.prompt.includes('剪短一点'))
-ok('编辑指令包含冻结段', composed.prompt.includes('保持不变'))
-ok('编辑指令包含不增删物体', composed.prompt.includes('不增加也不删除任何物体'))
+}).prompt
+ok('证件照底不加阴影句', !/阴影/.test(idPhoto), idPhoto)
+ok('证件照底不加倒影句', !/倒影/.test(idPhoto), idPhoto)
+ok('证件照底要求正面端正', idPhoto.includes('正面端正'), idPhoto)
+ok('证件照底要求光线均匀', idPhoto.includes('光线均匀'), idPhoto)
 
-const defaulted = composeEditPrompt({
-  presetId: 'hair-change',
-  note: '',
-  refs: [{ role: 'subject' }, {}],
+const photoBg = composeEditPrompt({
+  presetId: 'bg-replace',
+  variant: 'photo',
+  refs: [{ role: 'subject' }, { role: 'background' }],
+}).prompt
+ok('照片背景写了倒影只在有玻璃金属水面时出现', /玻璃、金属或水面/.test(photoBg), photoBg)
+ok('照片背景要求受光方向一致', photoBg.includes('受光方向与新背景的光线方向一致'), photoBg)
+// 指南里「像贴上去」的头号修复项：人物要踩在地上。纯色底没有地面，所以只有这两条有。
+ok('照片背景补了接触阴影', photoBg.includes('收紧的深色接触阴影'), photoBg)
+const describedBg = composeEditPrompt({
+  presetId: 'bg-replace',
+  variant: 'describe',
+  note: '海边日落',
+  refs: [{ role: 'subject' }],
+}).prompt
+ok('一句话说的地方也补了接触阴影', describedBg.includes('收紧的深色接触阴影'), describedBg)
+
+// 传了背景图却没选变体：按「照片当背景」办，而不是让用户再描述一遍
+const inferred = composeEditPrompt({ presetId: 'bg-replace', refs: [{ role: 'subject' }, { role: 'background' }] })
+equal('带背景图时自动按照片背景处理', inferred.variant, 'photo')
+ok('自动判定后说的是照片里的场景', inferred.prompt.includes('另一张照片里的场景'), inferred.prompt)
+const described = composeEditPrompt({ presetId: 'bg-replace', refs: [{ role: 'subject' }], note: '海边日落' })
+equal('没带背景图时按一句话描述处理', described.variant, 'describe')
+const explicitVariant = composeEditPrompt({
+  presetId: 'bg-replace',
+  variant: 'solid',
+  refs: [{ role: 'subject' }, { role: 'background' }],
 })
-equal('第 2 张参考图默认角色是 scene', defaulted.roles[1], 'scene')
+equal('明说的变体优先于推断', explicitVariant.variant, 'solid')
+
+const outfit = composeEditPrompt({ presetId: 'outfit-replace', refs: [{ role: 'subject' }, { role: 'outfit' }] }).prompt
+ok('换衣服不加阴影句', !/阴影/.test(outfit), outfit)
+ok('换衣服不加倒影句', !/倒影/.test(outfit), outfit)
+ok('换衣服要求褶皱跟原场景一致', outfit.includes('褶皱走向跟原场景一致'), outfit)
+
+const cleanup = composeEditPrompt({ presetId: 'clean-up', refs: [{ role: 'subject' }] }).prompt
+ok('去杂物没有人头计数句', !cleanup.includes('头 1、躯干 1'), cleanup)
+ok('去杂物没有人物数量句', !cleanup.includes('人物数量与原图一致'), cleanup)
+ok('去杂物不给补出来的东西加影子', !/影子|阴影/.test(cleanup), cleanup)
+ok('去杂物要求补上的区域自然衔接', cleanup.includes('自然衔接'), cleanup)
+ok('去杂物保留原光向', cleanup.includes('原来的光线方向'), cleanup)
+
+const restore = composeEditPrompt({ presetId: 'restore', refs: [{ role: 'subject' }] }).prompt
+ok('老照片修复没有融合句', !restore.includes('融合'), restore)
+ok('老照片修复不重新打光', !/受光|重新打光/.test(restore), restore)
+ok('老照片修复保留年代颗粒', restore.includes('年代颗粒'), restore)
+ok('老照片修复保留人物神态', restore.includes('人物神态'), restore)
+ok('老照片修复去掉噪点与划痕', restore.includes('噪点与划痕'), restore)
+
+const toReal = composeEditPrompt({ presetId: 'to-real', refs: [{ role: 'subject' }] }).prompt
+ok('转真实世界不是只转人物', !/只转人物|只把人物|只转换人物/.test(toReal), toReal)
+ok('转真实世界写了人物与发丝', toReal.includes('人物皮肤与发丝'), toReal)
+ok('转真实世界写了衣服布料', toReal.includes('衣服布料'), toReal)
+ok('转真实世界写了道具材质', toReal.includes('道具材质'), toReal)
+ok('转真实世界写了建筑墙面与地面', toReal.includes('建筑墙面与地面'), toReal)
+ok('转真实世界写了天空与光', toReal.includes('天空与光'), toReal)
+ok('转真实世界要求整幅一起转', toReal.includes('整幅画面一起转'), toReal)
+ok('转真实世界保留了人物长相', toReal.includes('面部特征'), toReal)
+ok('转真实世界保留了整体色调', toReal.includes('整体色调'), toReal)
+
+// 计数句：除「去杂物」外都有
+for (const preset of PRESETS) {
+  const prompt = composedByPreset[preset.id].prompt
+  if (preset.id === 'clean-up') {
+    ok('「去掉路人或杂物」没有计数句', !prompt.includes('头 1、躯干 1'), prompt)
+  } else {
+    ok(`「${preset.label}」有计数句`, prompt.includes('头 1、躯干 1、手臂 2 条、手 2 只、每手 5 指'), prompt)
+    ok(`「${preset.label}」的计数句说不多不少`, prompt.includes('不多不少'), prompt)
+  }
+}
+
+// ------------------------------------------------ 缺参考图时用文字顶上
+
+/**
+ * A missing picture is a perfectly normal request ("换成海边日落"), so the
+ * composer has to fill the hole in words instead of refusing to work.
+ */
+const withPlace = composeEditPrompt({
+  presetId: 'bg-replace',
+  refs: [{ role: 'subject' }],
+  note: '换成海边日落',
+  missing: { place: '海边日落' },
+})
+ok('缺背景图时用文字描述场景', withPlace.prompt.includes('场景按文字描述：海边日落'), withPlace.prompt)
+ok('缺背景图时受光跟着场景走', withPlace.prompt.includes('人物受光方向随该场景统一'), withPlace.prompt)
+
+const withAction = composeEditPrompt({
+  presetId: 'bg-replace',
+  refs: [{ role: 'subject' }],
+  note: '换成海边日落',
+  missing: { action: '双手插兜站着' },
+})
+ok('缺姿态时用文字描述姿态', withAction.prompt.includes('姿态按文字描述：双手插兜站着'), withAction.prompt)
+ok('缺姿态时计数句接管手脚', withAction.prompt.includes('手脚数量按上面的计数句执行'), withAction.prompt)
+
+const noSubject = composeEditPrompt({
+  presetId: 'bg-replace',
+  refs: [{ role: 'background' }],
+  missing: { person: '三十岁左右的短发女性' },
+})
+ok('缺主体图时用文字描述人物', noSubject.prompt.includes('人物按文字描述：三十岁左右的短发女性'), noSubject.prompt)
+ok(
+  '缺主体图时说明参考图只管外观与环境',
+  noSubject.prompt.includes('其余参考图只提供外观与环境'),
+  noSubject.prompt,
+)
+ok('缺主体图时不给底图句（没有可编辑的主体图）', !noSubject.prompt.startsWith('以 <Picture 1> 为底图'), noSubject.prompt.slice(0, 30))
+ok('缺主体图时仍然落在 300–800 字', chars(noSubject.prompt) >= 300, String(chars(noSubject.prompt)))
+
+// 有主体图时不硬塞人物文字
+const subjectAndPerson = composeEditPrompt({
+  presetId: 'bg-replace',
+  refs: [{ role: 'subject' }],
+  note: '换成海边日落',
+  missing: { person: '三十岁左右的短发女性' },
+})
+ok('有主体图时不用文字盖掉照片里的人', !subjectAndPerson.prompt.includes('人物按文字描述'), subjectAndPerson.prompt)
+
+// 三个字段可以一次全用
+const allMissing = composeEditPrompt({
+  presetId: 'bg-replace',
+  refs: [{ role: 'detail' }],
+  missing: { place: '雨夜街口', action: '侧身回望', person: '穿风衣的中年男士' },
+})
+ok('三个文字兜底可以同时生效', allMissing.prompt.includes('场景按文字描述：雨夜街口'), allMissing.prompt)
+ok('三个文字兜底里姿态也生效', allMissing.prompt.includes('姿态按文字描述：侧身回望'), allMissing.prompt)
+ok('三个文字兜底里人物也生效', allMissing.prompt.includes('人物按文字描述：穿风衣的中年男士'), allMissing.prompt)
+ok('三个文字兜底时仍然收在封闭句', allMissing.prompt.endsWith(CLOSING), allMissing.prompt.slice(-30))
+
+// 既没有主体图也没有人物文字，才报错
+const refused = (() => {
+  try {
+    composeEditPrompt({ presetId: 'bg-replace', refs: [{ role: 'background' }] })
+    return 'no-throw'
+  } catch (error) {
+    return error.status
+  }
+})()
+equal('既没主体图也没人物文字时拒绝', refused, 400)
+const refusedEmpty = (() => {
+  try {
+    composeEditPrompt({ presetId: 'bg-replace', refs: [] })
+    return 'no-throw'
+  } catch (error) {
+    return error.message
+  }
+})()
+equal('一句图都没有时给的是可照做的提示', refusedEmpty, '至少要放一张要改的图；只想用文字描述，请改用「写一句话出图」')
+const refusedPerson = (() => {
+  try {
+    composeEditPrompt({ refs: [{ role: 'background' }], missing: { person: '短发女性' } })
+    return 'no-throw'
+  } catch (error) {
+    return error.status
+  }
+})()
+const plainEdit = composeEditPrompt({ refs: [{ role: 'subject' }], note: '把背景换成海边日落' })
+equal('没选预设也能拼出提示词', plainEdit.presetId, '')
+ok('没选预设时用户原话照样进提示词', plainEdit.prompt.includes('另外，把背景换成海边日落。'), plainEdit.prompt)
+ok('没选预设时仍然收在封闭句', plainEdit.prompt.endsWith(CLOSING), plainEdit.prompt.slice(-30))
+ok('没选预设时长度仍在 300–800 字', chars(plainEdit.prompt) >= 300 && chars(plainEdit.prompt) <= 800, String(chars(plainEdit.prompt)))
+equal('没主体图但有文字描述时照常合成', refusedPerson, 'no-throw')
+
+// ------------------------------------------------------ 老作品的旧预设 id
+
+/**
+ * An old piece of work says "hair change" or "cutout". Redoing it must not
+ * fail: the ids that still map onto a live preset map, the rest fall back to a
+ * plain edit.
+ */
+equal('旧的抠图 id 映射到换背景', presetById('cutout-white').id, 'bg-replace')
+equal('旧的抠图 id 映射到纯色底', resolvePreset('cutout-white').variant, 'solid')
+equal('旧的证件照 id 映射到换背景', presetById('id-photo').id, 'bg-replace')
+equal('旧的证件照 id 映射到证件照底', resolvePreset('id-photo').variant, 'id-photo')
+ok(
+  '旧的抠图 id 拼出的是纯色底提示词',
+  composeEditPrompt({ presetId: 'cutout-white', note: '换个底', refs: [{ role: 'subject' }] }).prompt.includes(
+    '单色背景',
+  ),
+  composeEditPrompt({ presetId: 'cutout-white', note: '换个底', refs: [{ role: 'subject' }] }).prompt,
+)
+equal('已经撤掉的旧 id 不抛错', presetById('hair-change'), null)
+equal('换光线这个旧预设也查不到了', presetById('light-change'), null)
+equal('空 id 就是没有预设', presetById(''), null)
+const retired = (() => {
+  try {
+    return composeEditPrompt({ presetId: 'expression', note: '笑得自然一点', refs: [{ role: 'subject' }] })
+  } catch (error) {
+    return { failed: error.status }
+  }
+})()
+equal('旧 id 按没选预设处理', retired.presetId, '')
+ok('旧 id 也不会被当成错误', !retired.failed, JSON.stringify(retired))
+ok('旧 id 仍然带着用户原话', String(retired.prompt).includes('另外，笑得自然一点。'), String(retired.prompt))
+ok('旧 id 拼出来的仍然收在封闭句', String(retired.prompt).endsWith(CLOSING), String(retired.prompt).slice(-30))
 
 // --------------------------------------------------- 直接发送（不套模板）
 
 /**
  * The switch on the panel promises "your words go out as written". These
- * assertions are the promise: if a preset line, a role sentence or the freeze
- * list ever sneaks back in, this group fails.
+ * assertions are the promise: if a preset line, a role sentence, the kept list
+ * or any of the new fallbacks ever sneaks back in, this group fails.
  */
 const own = '把图1里的人放到图2的沙滩上，保持原来的光线和肤色'
 const bound = '把<Picture 1>里的人放到<Picture 2>的沙滩上，保持原来的光线和肤色'
@@ -156,33 +509,26 @@ const verbatim = composeEditPrompt({
   note: own,
   verbatim: true,
 })
-equal(
-  '直接发送时只把 图N 换成 <Picture n>，其余一字不改',
-  verbatim.prompt,
-  '把<Picture 1>里的人放到<Picture 2>的沙滩上，保持原来的光线和肤色',
-)
+equal('直接发送时只把 图N 换成 <Picture n>，其余一字不改', verbatim.prompt, bound)
+ok('直接发送时不带底图句', !verbatim.prompt.includes('为底图做局部编辑'), verbatim.prompt)
 ok('直接发送时不带预设指令', !verbatim.prompt.includes('把人物从原背景中干净地分离出来'))
-ok('直接发送时不带冻结清单', !verbatim.prompt.includes('保持不变'))
-ok('直接发送时不带「不增删物体」', !verbatim.prompt.includes('不增加也不删除任何物体'))
+ok('直接发送时不带保留清单', !verbatim.prompt.includes('保持不变'))
+ok('直接发送时不带旧的否定句', !verbatim.prompt.includes(OLD_OBJECTS_TEXT))
 ok('直接发送时不带角色句式', !verbatim.prompt.includes('为主体'))
+ok('直接发送时不带封闭句', !verbatim.prompt.includes(CLOSING), verbatim.prompt)
+ok('直接发送时不带计数句', !verbatim.prompt.includes('头 1、躯干 1'), verbatim.prompt)
+ok('直接发送时不带「只取…不取…」', !verbatim.prompt.includes('只取'), verbatim.prompt)
 equal('直接发送时不带预设 id', verbatim.presetId, '')
 equal('直接发送时标记为 verbatim', verbatim.verbatim, true)
 
 const verbatimPreset = composeEditPrompt({
   refs: [{ role: 'subject' }],
-  presetId: 'hair-change',
-  note: '换个更短的刘海',
+  presetId: 'restore',
+  note: '把划痕修掉',
   verbatim: true,
 })
-ok(
-  '直接发送时即使选了预设也不叠加预设指令',
-  !verbatimPreset.prompt.includes('改变人物的发型与发色'),
-)
-equal(
-  '直接发送时不因为预设的 needs 而报错',
-  verbatimPreset.prompt,
-  '换个更短的刘海',
-)
+ok('直接发送时即使选了预设也不叠加预设指令', !verbatimPreset.prompt.includes('修复到清晰自然的样子'))
+equal('直接发送时不因为预设的 needs 而报错', verbatimPreset.prompt, '把划痕修掉')
 
 const verbatimBlank = (() => {
   try {
@@ -205,11 +551,7 @@ const verbatimNoRefs = (() => {
 equal('直接发送时仍要求至少一张参考图', verbatimNoRefs, 400)
 
 // 编号越界不臆造
-equal(
-  '指向不存在的图时原样保留',
-  bindPictureTokens('图5 和 图1', 2),
-  '图5 和 <Picture 1>',
-)
+equal('指向不存在的图时原样保留', bindPictureTokens('图5 和 图1', 2), '图5 和 <Picture 1>')
 equal('「第2张」这种说法也能认', bindPictureTokens('把第2张的背景换掉', 3), '把<Picture 2>的背景换掉')
 equal('已经是 token 的不再重复替换', bindPictureTokens('<Picture 3> 里的猫', 3), '<Picture 3> 里的猫')
 // 地图1 / 示意图2 are descriptions, not image references.
@@ -228,6 +570,69 @@ ok('字符串 "true" 不带模板', !stringFlag.prompt.includes('保持不变'))
 // 参考图里混进空值不应崩
 const dirty = composeEditPrompt({ refs: [null, { role: 'subject' }], note: own, verbatim: true })
 equal('空参考图被忽略后仍能直发', dirty.references, 1)
+
+// ------------------------------------------- 文生图：五格模板拼成一段话
+
+/**
+ * 主角 / 外观 / 场景 / 风格 / 文字. The user fills boxes, the host writes the
+ * instruction: this service has no prompt enhancer, so every gap the user
+ * leaves has to be filled here or the model fills it itself.
+ */
+const fullTemplate = composeTextPrompt({
+  size: '896x1216',
+  template: {
+    hero: '一位抱着芍药的女生',
+    look: '圆短发、左耳金豆耳钉、米白针织衫',
+    scene: '下午四点的老城门口',
+    mood: '温暖',
+    text: '春和花事',
+  },
+})
+ok('模板第一句交代比例与用途', fullTemplate.startsWith('生成一张3:4 竖版图片，用于温暖风格的画面。'), fullTemplate.slice(0, 40))
+ok('模板写了画面主体', fullTemplate.includes('画面主体：一位抱着芍药的女生。'), fullTemplate)
+ok('模板写了外观', fullTemplate.includes('外观：圆短发、左耳金豆耳钉、米白针织衫。'), fullTemplate)
+ok('模板写了场景', fullTemplate.includes('场景：下午四点的老城门口。'), fullTemplate)
+ok('模板把风格词补成一句光', fullTemplate.includes('光线偏暖，画面明亮'), fullTemplate)
+ok('模板写了风格', fullTemplate.includes('风格：温暖。'), fullTemplate)
+ok('有文字时逐字加引号', fullTemplate.includes('‘春和花事’'), fullTemplate)
+ok('有文字时最后是封闭句', fullTemplate.includes('以上引号内为画面全部文字'), fullTemplate)
+ok('有文字时写明不增字不减字', fullTemplate.includes('不增字、不减字、不改字、不重复'), fullTemplate)
+ok('有文字时排除伪英文与乱码', fullTemplate.includes('不出现乱码与伪英文'), fullTemplate)
+ok('有文字时最后一句仍然是封闭句', fullTemplate.trim().endsWith('字母与数字。'), fullTemplate.slice(-30))
+ok('五格模板长度落在 120–400 字', chars(fullTemplate) >= 120 && chars(fullTemplate) <= 400, String(chars(fullTemplate)))
+
+const noTextTemplate = composeTextPrompt({
+  size: '1024x1024',
+  template: { hero: '一只橘猫', look: '橘色短毛', scene: '午后木桌上', mood: '', text: '' },
+})
+ok('没填文字时写不含任何文字', noTextTemplate.includes('画面不含任何文字、字母、数字与水印。'), noTextTemplate)
+ok('没填文字时没有引号文字块', !noTextTemplate.includes('画面文字逐字为'), noTextTemplate)
+ok('没填风格时不写风格段', !noTextTemplate.includes('风格：'), noTextTemplate)
+ok('没填风格时用途回落到日常分享', noTextTemplate.includes('用于日常分享'), noTextTemplate)
+ok('方图读作 1:1 方形', noTextTemplate.startsWith('生成一张1:1 方形图片'), noTextTemplate.slice(0, 30))
+
+const emptyTemplate = composeTextPrompt({ size: '', template: {} })
+ok('空模板也能拼出完整提示词', chars(emptyTemplate) >= 120, String(chars(emptyTemplate)))
+ok('空模板补上通用外观', emptyTemplate.includes('外观自然真实'), emptyTemplate)
+ok('空模板补上通用人物', emptyTemplate.includes('画面主体：一位自然真实的人物'), emptyTemplate)
+ok('空模板补上通用场景', emptyTemplate.includes('场景：简洁的生活场景'), emptyTemplate)
+ok('空模板也收在不含文字上', emptyTemplate.endsWith('画面不含任何文字、字母、数字与水印。'), emptyTemplate.slice(-30))
+ok('空模板不超过 400 字', chars(emptyTemplate) <= 400, String(chars(emptyTemplate)))
+
+const trimmed = composeTextPrompt({
+  size: '1536x864',
+  template: { hero: '咖啡杯。', look: '白陶瓷杯身，', scene: '浅灰平铺桌面。', mood: '清冷', text: '5.20 开业' },
+})
+ok('用户自己带的句号不重复', !trimmed.includes('咖啡杯。。') && !trimmed.includes('桌面。。'), trimmed)
+ok('横图读作 16:9 横版', trimmed.startsWith('生成一张16:9 横版图片'), trimmed.slice(0, 30))
+ok('清冷补成偏冷的光', trimmed.includes('光线偏冷，画面安静'), trimmed)
+ok('数字与日期原样进引号', trimmed.includes('‘5.20 开业’'), trimmed)
+
+equal('3:4 竖图读作 3:4 竖版', ratioLabel('896x1216'), '3:4 竖版')
+equal('方图读作 1:1 方形', ratioLabel('1024x1024'), '1:1 方形')
+equal('16:9 读作横版', ratioLabel('1536x864'), '16:9 横版')
+equal('9:16 读作竖版', ratioLabel('864x1536'), '9:16 竖版')
+equal('不认识的尺寸回落到方图', ratioLabel('不是尺寸'), '1:1 方形')
 
 // --------------------------------------------------------------- 尺寸归一
 
@@ -270,11 +675,7 @@ ok(
 equal('超限的 3:4 原图最大边收敛到 2048', Math.max(tall.width, tall.height), 2048)
 
 const wide = normalizeSize({ width: 4032, height: 3024 })
-ok(
-  '超限的 4:3 原图方向不被颠倒',
-  wide.width > wide.height,
-  wide.size,
-)
+ok('超限的 4:3 原图方向不被颠倒', wide.width > wide.height, wide.size)
 
 equal('空尺寸回落到 1024x1024', normalizeSize('').size, '1024x1024')
 equal('非法尺寸抛出可读错误', (() => {

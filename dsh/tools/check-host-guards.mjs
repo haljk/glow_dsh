@@ -970,6 +970,187 @@ response = await call('/jobs/retry', { id: jobId })
 check('重试已完成的任务返回 409', response.status === 409, `${response.status} ${response.text}`)
 check('409 说明可以填回面板再提交', String(response.json?.error || '').includes('填回面板'), response.text)
 
+// ==================================== 8) 五个预设与五格模板要走完整条链路
+
+/**
+ * The panel draws its buttons and its one input box straight from /presets, so
+ * the route has to carry the business fields, not just an id. And a retired
+ * preset id — an old work being redone — must not turn into a 500.
+ */
+const presetResponse = await call('/presets')
+const presetRows = Array.isArray(presetResponse.json?.presets) ? presetResponse.json.presets : []
+check('预设收敛成五个', presetRows.length === 5, JSON.stringify(presetRows.map((row) => row.id)))
+check(
+  '五个预设就是这五件事',
+  JSON.stringify(presetRows.map((row) => row.id)) ===
+    JSON.stringify(['bg-replace', 'outfit-replace', 'clean-up', 'restore', 'to-real']),
+  JSON.stringify(presetRows.map((row) => row.id)),
+)
+check(
+  '每个预设都带输入框标题与提示语',
+  presetRows.every((row) => Boolean(row.focusLabel) && Boolean(row.focusPlaceholder)),
+  JSON.stringify(presetRows.map((row) => row.focusLabel)),
+)
+check(
+  '每个预设都带说明、注意事项与引用图要求',
+  presetRows.every(
+    (row) => Boolean(row.summary) && Boolean(row.caution) && Array.isArray(row.needs) && Array.isArray(row.optional),
+  ),
+  JSON.stringify(presetRows.map((row) => row.summary)),
+)
+const bgRow = presetRows.find((row) => row.id === 'bg-replace') || {}
+check(
+  '换背景的四个选项原样给到界面',
+  JSON.stringify((bgRow.choices || []).map((choice) => choice.id)) ===
+    JSON.stringify(['describe', 'photo', 'solid', 'id-photo']),
+  JSON.stringify(bgRow.choices),
+)
+check(
+  '换背景的每个选项都有中文标签',
+  (bgRow.choices || []).length === 4 && (bgRow.choices || []).every((choice) => /[\u4e00-\u9fa5]/.test(choice.label)),
+  JSON.stringify((bgRow.choices || []).map((choice) => choice.label)),
+)
+check(
+  '界面拿不到拼提示词用的内部文字',
+  Boolean(bgRow.id) && !('variants' in bgRow) && !('action' in bgRow) && !('instruction' in bgRow),
+  Object.keys(bgRow).join(','),
+)
+
+// 旧的预设 id：映射到新预设，或按普通编辑处理，两种都不能 500
+response = await call('/preview', {
+  refs: [{ role: 'subject' }],
+  presetId: 'cutout-white',
+  note: '换个干净底',
+})
+check('旧的抠图预设仍能预览', response.status === 200, `${response.status} ${response.text}`)
+check(
+  '旧的抠图预设映射到纯色底',
+  String(response.json?.prompt || '').includes('单色背景'),
+  String(response.json?.prompt).slice(0, 80),
+)
+response = await call('/preview', { refs: [{ role: 'subject' }], presetId: 'id-photo', note: '换个证件照底' })
+check(
+  '旧的证件照预设映射到证件照底',
+  response.status === 200 && String(response.json?.prompt || '').includes('证件照'),
+  String(response.json?.prompt).slice(0, 80),
+)
+response = await call('/preview', { refs: [{ role: 'subject' }], presetId: 'expression', note: '笑得自然一点' })
+check('撤掉的旧预设预览不报错', response.status === 200, `${response.status} ${response.text}`)
+check('撤掉的旧预设按普通编辑处理', response.json?.presetId === '', JSON.stringify(response.json?.presetId))
+
+const retiredEdit = await call('/edit', {
+  refs: [{ role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],
+  presetId: 'hair-change',
+  note: '把刘海剪短一点',
+  size: '896x1216',
+})
+check('撤掉的旧预设提交也照常受理', retiredEdit.status === 200 && Boolean(retiredEdit.json?.job?.id), retiredEdit.text)
+check(
+  '旧预设提交时按普通编辑记参数',
+  retiredEdit.json?.job?.request?.presetId === '' && retiredEdit.json?.job?.request?.note === '把刘海剪短一点',
+  JSON.stringify(retiredEdit.json?.job?.request),
+)
+check(
+  '旧预设拼出的提示词里没有预设主句',
+  String(retiredEdit.json?.job?.request?.prompt || '').includes('另外，把刘海剪短一点'),
+  String(retiredEdit.json?.job?.request?.prompt).slice(-80),
+)
+
+// 变体与「缺的那张图用文字顶上」都要记进任务，否则重做时用户还得重新想一遍
+const variantEdit = await call('/edit', {
+  refs: [
+    { role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` },
+    { role: 'background', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` },
+  ],
+  presetId: 'bg-replace',
+  variant: 'solid',
+  missing: { action: '双手插兜站着', place: '', person: '' },
+  size: '896x1216',
+})
+check('选了哪种底也记进任务', variantEdit.json?.job?.request?.variant === 'solid', variantEdit.text)
+check(
+  '缺参考图的文字也记进任务',
+  variantEdit.json?.job?.request?.missing?.action === '双手插兜站着',
+  JSON.stringify(variantEdit.json?.job?.request?.missing),
+)
+check(
+  '空着的文字不进记录',
+  variantEdit.json?.job?.request?.missing && !('place' in variantEdit.json.job.request.missing),
+  JSON.stringify(variantEdit.json?.job?.request?.missing),
+)
+check(
+  '选的底真的进了提示词',
+  String(variantEdit.json?.job?.request?.prompt || '').includes('单色背景'),
+  String(variantEdit.json?.job?.request?.prompt).slice(0, 80),
+)
+
+// 五格模板：给了模板就由宿主拼提示词，prompt 也在时以模板为准
+response = await call('/preview', {
+  template: {
+    hero: '一只橘猫',
+    look: '橘色短毛',
+    scene: '午后的木桌上',
+    mood: '温暖',
+    text: '春日限定',
+  },
+})
+const previewTemplate = String(response.json?.prompt || '')
+check('预览也能拼五格模板', response.status === 200 && previewTemplate.includes('画面主体：一只橘猫。'), response.text)
+check('模板预览带上了逐字引号', previewTemplate.includes('‘春日限定’'), previewTemplate)
+check(
+  '模板预览收在不含文字句上',
+  previewTemplate.endsWith('画面不含任何文字、字母、数字与水印。') ||
+    previewTemplate.includes('除此以外画面不含任何文字、字母与数字。'),
+  previewTemplate.slice(-40),
+)
+check('模板预览标记成文生图', response.json?.mode === 'text2image', String(response.json?.mode))
+
+response = await call('/generate', {
+  template: { hero: '一只橘猫', look: '橘色短毛', scene: '午后的木桌上', mood: '温暖', text: '' },
+  size: '1024x1024',
+  n: 1,
+})
+const templatePrompt = String(response.json?.job?.request?.prompt || '')
+check('给了五格模板就由宿主拼提示词', response.status === 200 && templatePrompt.includes('画面主体：一只橘猫。'), response.text)
+check('模板拼出的提示词写了场景', templatePrompt.includes('场景：午后的木桌上。'), templatePrompt)
+check('没填文字时写不含任何文字', templatePrompt.includes('画面不含任何文字、字母、数字与水印。'), templatePrompt)
+check('模板拼出的提示词不带引号文字块', !templatePrompt.includes('画面文字逐字为'), templatePrompt)
+
+response = await call('/generate', {
+  prompt: '用户自己写的旧提示词',
+  template: { hero: '一只橘猫', look: '', scene: '', mood: '', text: '' },
+  size: '1024x1024',
+  n: 1,
+})
+const bothPrompt = String(response.json?.job?.request?.prompt || '')
+check('prompt 与 template 同给时以模板为准', response.status === 200 && bothPrompt.includes('画面主体：一只橘猫。'), response.text)
+check('模板优先时用户提示词不再出现', !bothPrompt.includes('用户自己写的旧提示词'), bothPrompt)
+check('模板优先时也不报错', response.status === 200, `${response.status} ${response.text}`)
+
+response = await call('/generate', { size: '1024x1024' })
+check('既没提示词也没模板时仍然拒绝', response.status === 400, `${response.status} ${response.text}`)
+
+// 缺参考图走文字兜底：这条路必须通到 HTTP 接口，而不是只在函数里成立
+response = await call('/preview', {
+  refs: [{ role: 'subject' }],
+  missing: { place: '雨夜街口' },
+})
+check('缺背景图时预览不报错', response.status === 200, `${response.status} ${response.text}`)
+check('缺背景图时预览带上了场景文字', String(response.json?.prompt || '').includes('场景按文字描述：雨夜街口'), response.text)
+response = await call('/preview', {
+  refs: [{ role: 'background' }],
+  missing: { person: '三十岁左右的短发女性' },
+})
+check('缺主体图时预览不报错', response.status === 200, `${response.status} ${response.text}`)
+check('缺主体图时预览带上了人物文字', String(response.json?.prompt || '').includes('人物按文字描述'), response.text)
+response = await call('/preview', { refs: [] })
+check('一张图都没有时返回 400', response.status === 400, `${response.status} ${response.text}`)
+check(
+  '文案说清没有图就走文生图',
+  String(response.json?.error || '').includes('写一句话出图'),
+  response.text,
+)
+
 // -------------------------------------------------------------------- 收尾
 
 server.close()
