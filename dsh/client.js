@@ -91,9 +91,12 @@ window.__ModuleLoader__.load({
       return Math.round(base * images)
     }
 
-    /** Turn the model token users should never have to read into their own numbering. */
-    function humanisePrompt(text) {
-      return String(text || '').replace(/<Picture\s+(\d+)>/gi, '图$1')
+    /**
+     * 屏幕上看到的就是要发出去的那段，不做美化替换：`<Picture 1>` 是本机模型的
+     * 正式写法，把它改显示成「图1」会让人以为发出去的是另一段话。
+     */
+    function asSent(text) {
+      return String(text || '')
     }
 
     function fileUrl(name) {
@@ -1862,6 +1865,12 @@ window.__ModuleLoader__.load({
           if (id === 'text' && ratio === 'source') setRatio('1:1')
           // 那条「原来的处理方式已经取消」只对刚填回的那一次有意义。
           setPresetDropped(false)
+          // 处理方式只属于精修：带着它切到别的板块，换背景的选项会跟着混进
+          // 多图的请求里（屏幕上已经看不到它了）。
+          if (id !== 'retouch') {
+            setPresetId('')
+            setVariant('')
+          }
           const limit = id === 'retouch' ? 2 : MAX_COMBINE_REFS
           setRefs((current) => {
             if (current.length <= limit) return current
@@ -2264,7 +2273,11 @@ window.__ModuleLoader__.load({
               )
               return
             }
-            if (!presetId && !editNote.trim()) {
+            // 精修：既没选处理方式、也没写要求，等于没有任何改动指令，得拦。
+            // 但第二张图被标成「背景/衣服」时，那个用途本身就是指令（和服务端
+            // 同一条规矩）；合并不受这条限制——每张图的用途就是全部内容。
+            const rolesCarryWork = refs.some((ref) => ref.role && ref.role !== 'subject')
+            if (scenario === 'retouch' && !presetId && !editNote.trim() && !rolesCarryWork) {
               setError('先说想改什么（比如"背景换成海边日落"），或者选一个处理方式')
               return
             }
@@ -2336,7 +2349,7 @@ window.__ModuleLoader__.load({
                     },
               },
             })
-            setPreviewText(humanisePrompt(data.prompt))
+            setPreviewText(asSent(data.prompt))
           } catch (err) {
             setError(err.message)
           } finally {
@@ -2367,7 +2380,7 @@ window.__ModuleLoader__.load({
                 },
               })
               // Never overwrite what the user typed; offer it for confirmation.
-              setAssistOut({ kind: 'edit', text: humanisePrompt(data.instruction) })
+              setAssistOut({ kind: 'edit', text: asSent(data.instruction) })
             } else {
               const data = await call('/prompt', {
                 method: 'POST',
@@ -3775,7 +3788,7 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { className: 'mw-jobnote' },
-                      job.note || humanisePrompt(job.request && job.request.prompt).slice(0, 60),
+                      job.note || asSent(job.request && job.request.prompt).slice(0, 60),
                     ),
                     // A real <progress> so the bar is not just a coloured div.
                     h('progress', {
@@ -3859,7 +3872,7 @@ window.__ModuleLoader__.load({
                   h(
                     'span',
                     { className: 'grow', title: reason || job.note || '' },
-                    reason || job.note || humanisePrompt(job.request && job.request.prompt).slice(0, 40),
+                    reason || job.note || asSent(job.request && job.request.prompt).slice(0, 40),
                   ),
                   canRetry
                     ? h(

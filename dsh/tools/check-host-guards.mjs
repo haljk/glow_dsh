@@ -65,6 +65,8 @@ const EDIT_TASK_ID = 'task-edit-1'
 
 let serviceUrl = ''
 let downloads = 0
+// 每次取图请求的地址都记下来：计数器会被在飞的那次请求干扰，地址表不会。
+const downloadLog = []
 
 /**
  * Every POST this service received, in order, with the Idempotency-Key it
@@ -84,6 +86,7 @@ const service = http.createServer((req, res) => {
 
     if (req.method === 'GET' && /\/result(-2)?\.png$/.test(url)) {
       downloads += 1
+      downloadLog.push(url)
       res.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG_BYTES.length })
       res.end(PNG_BYTES)
       return
@@ -388,6 +391,9 @@ const savedOne = await waitFor(
 )
 check('第一轮先写下了一张图', Boolean(savedOne), JSON.stringify(fs.readdirSync(out)))
 const downloadsBeforeRetry = downloads
+// 用「取过哪些地址」判断，而不是计数器：重试期间可能刚好有一次在飞的请求落下来，
+// 计数器会让这条断言时红时绿（验收时复现过），地址表不会。
+const logBeforeRetry = downloadLog.slice()
 check('第一轮把两张图都下载了', downloadsBeforeRetry === 2, String(downloadsBeforeRetry))
 const namesBeforeRetry = fs.readdirSync(out).filter((name) => name.endsWith('.png'))
 for (const target of blocked) fs.rmSync(target, { recursive: true, force: true })
@@ -412,10 +418,13 @@ check(
   JSON.stringify([...rows].map(([slot, list]) => [slot, list.map((meta) => meta.name)])),
 )
 check('第一张图没有重复入库', (rows.get(0) || []).length === 1, JSON.stringify(rows.get(0)))
+// 用「取过哪些地址」判断，而不是计数器：重试期间可能刚好有一次在飞的请求落下来，
+// 计数器会让这条断言时红时绿（验收时复现过），地址表不会。
+const retryLog = downloadLog.slice(logBeforeRetry.length)
 check(
-  '已存的那张没有被重新下载',
-  downloads === downloadsBeforeRetry + 1,
-  `downloads ${downloadsBeforeRetry} → ${downloads}`,
+  '重试只取了缺的那一张',
+  retryLog.length === 1 && /result-2\.png$/.test(retryLog[0]),
+  JSON.stringify(retryLog),
 )
 check('重试只补写了缺的那一张', pngs() === namesBeforeRetry.length + 1, `png=${pngs()}`)
 
@@ -1037,6 +1046,32 @@ check(
 response = await call('/preview', { refs: [{ role: 'subject' }], presetId: 'expression', note: '笑得自然一点' })
 check('撤掉的旧预设预览不报错', response.status === 200, `${response.status} ${response.text}`)
 check('撤掉的旧预设按普通编辑处理', response.json?.presetId === '', JSON.stringify(response.json?.presetId))
+
+// 多图：两张图各有用途、那句说明留空，是正常请求——照片的用途本身就是指令。
+// 反例：只有一张「主体」图、既没处理方式也没说明，那才是真的没内容可做。
+const combineBare = await call('/edit', {
+  refs: [
+    { role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` },
+    { role: 'scene', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` },
+  ],
+  size: '1024x1024',
+})
+check('多图说明留空也受理', combineBare.status === 200 && Boolean(combineBare.json?.job?.id), combineBare.text)
+check(
+  '多图留空时按用途拼出职责句',
+  String(combineBare.json?.job?.request?.prompt || '').includes('构图与机位参考'),
+  String(combineBare.json?.job?.request?.prompt).slice(0, 160),
+)
+const subjectOnly = await call('/edit', {
+  refs: [{ role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],
+  size: '1024x1024',
+})
+check('只有主体图、又没说明时才拒', subjectOnly.status === 400, `${subjectOnly.status} ${subjectOnly.text}`)
+check(
+  '拒绝时给出的正是「请说明想改什么」',
+  String(subjectOnly.json?.error || '').includes('请说明想改什么'),
+  subjectOnly.text,
+)
 
 const retiredEdit = await call('/edit', {
   refs: [{ role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],

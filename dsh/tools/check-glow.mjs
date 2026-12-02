@@ -27,6 +27,9 @@ const {
   migrateSettings,
   composeEditPrompt,
   composeTextPrompt,
+  EDIT_RULES,
+  EDIT_REDRAW_RULES,
+  assistRules,
   presetById,
   resolvePreset,
   ratioLabel,
@@ -231,7 +234,13 @@ for (const preset of PRESETS) {
 
   equal(`「${preset.label}」拼出的预设 id 正确`, out.presetId, preset.id)
   equal(`「${preset.label}」记下了参考图数量`, out.references, refs.length)
-  ok(`「${preset.label}」从底图句开始`, prompt.startsWith('以 <Picture 1> 为底图做局部编辑'), prompt.slice(0, 40))
+  ok(
+    `「${preset.label}」从正确的开头句开始`,
+    prompt.startsWith(
+      preset.redraw ? '以 <Picture 1> 为参考重画成一张真实世界的照片' : '以 <Picture 1> 为底图做局部编辑',
+    ),
+    prompt.slice(0, 40),
+  )
   ok(`「${preset.label}」带上了用户的补充`, prompt.includes(`另外，${note}。`), note)
   ok(`「${preset.label}」有保留句`, prompt.includes('保持不变'), prompt.slice(-120))
   ok(`「${preset.label}」不再用旧的否定句`, !prompt.includes(OLD_OBJECTS_TEXT), OLD_OBJECTS_TEXT)
@@ -242,10 +251,15 @@ for (const preset of PRESETS) {
   ok(`「${preset.label}」不写补充也落在 300–800 字`, bare >= 300 && bare <= 800, String(bare))
   ok(`「${preset.label}」只有一句封闭句`, prompt.split(CLOSING).length === 2, prompt)
 
-  // 每张图一句职责，且每句都写了「只取…不取…」
+  // 每张图一句职责，且每句都写了「只取…不取…」（开头两句不算职责句）
   const duties = prompt
     .split('。')
-    .filter((line) => /<Picture \d+>/.test(line) && !line.startsWith('以 <Picture 1> 为底图'))
+    .filter(
+      (line) =>
+        /<Picture \d+>/.test(line) &&
+        !line.startsWith('以 <Picture 1> 为底图') &&
+        !line.startsWith('以 <Picture 1> 为参考重画'),
+    )
   equal(`「${preset.label}」每张参考图一句职责`, duties.length, refs.length)
   ok(
     `「${preset.label}」职责句都带「只取」与「不取」`,
@@ -355,9 +369,20 @@ ok('转真实世界写了衣服布料', toReal.includes('衣服布料'), toReal)
 ok('转真实世界写了道具材质', toReal.includes('道具材质'), toReal)
 ok('转真实世界写了建筑墙面与地面', toReal.includes('建筑墙面与地面'), toReal)
 ok('转真实世界写了天空与光', toReal.includes('天空与光'), toReal)
-ok('转真实世界要求整幅一起转', toReal.includes('整幅画面一起转'), toReal)
-ok('转真实世界保留了人物长相', toReal.includes('面部特征'), toReal)
-ok('转真实世界保留了整体色调', toReal.includes('整体色调'), toReal)
+ok('转真实世界要求整幅一起重画', toReal.includes('整幅画面一起重画'), toReal)
+ok('转真实世界点明是重画不是上色', toReal.includes('不做描摹上色'), toReal)
+ok('转真实世界明确不取原图的画风与五官比例', toReal.includes('不取它的画风、五官比例与人体比例'), toReal)
+ok(
+  '转真实世界不出现"完整保留五官比例"这种把动画脸搬过去的说法',
+  !toReal.includes('完整保留其身份、面部特征与五官比例'),
+  toReal,
+)
+ok('转真实世界按真人比例与骨骼重画', toReal.includes('头身比例') && toReal.includes('按真人骨骼'), toReal)
+ok('转真实世界写了真实皮肤质感', toReal.includes('毛孔') && toReal.includes('细小绒毛'), toReal)
+ok('转真实世界写了真实发丝', toReal.includes('一根根分离的真实发丝'), toReal)
+ok('转真实世界要求像相机直出', toReal.includes('相机直出'), toReal)
+ok('转真实世界不再锁住整体色调（真实色彩要重建）', !toReal.includes('整体色调'), toReal)
+ok('转真实世界不再用"底图做局部编辑"的描摹口吻', !toReal.includes('为底图做局部编辑'), toReal)
 
 // 计数句：除「去杂物」外都有
 for (const preset of PRESETS) {
@@ -503,13 +528,14 @@ ok('旧 id 拼出来的仍然收在封闭句', String(retired.prompt).endsWith(C
  * or any of the new fallbacks ever sneaks back in, this group fails.
  */
 const own = '把图1里的人放到图2的沙滩上，保持原来的光线和肤色'
-const bound = '把<Picture 1>里的人放到<Picture 2>的沙滩上，保持原来的光线和肤色'
+// 直发一个字都不改：连「图1」也不换成 <Picture 1>（本机实测「图1」同样有效）。
+const unchangedText = '把图1里的人放到图2的沙滩上，保持原来的光线和肤色'
 const verbatim = composeEditPrompt({
   refs: [{ role: 'subject' }, { role: 'scene' }],
   note: own,
   verbatim: true,
 })
-equal('直接发送时只把 图N 换成 <Picture n>，其余一字不改', verbatim.prompt, bound)
+equal('直接发送时一个字都不改（含「图1」）', verbatim.prompt, unchangedText)
 ok('直接发送时不带底图句', !verbatim.prompt.includes('为底图做局部编辑'), verbatim.prompt)
 ok('直接发送时不带预设指令', !verbatim.prompt.includes('把人物从原背景中干净地分离出来'))
 ok('直接发送时不带保留清单', !verbatim.prompt.includes('保持不变'))
@@ -564,7 +590,7 @@ equal('「把图1」这种正常说法照常替换', bindPictureTokens('把图1�
 // 字符串 "true" 与布尔 true 同义（/preview 与 /edit 必须一致）
 const twoRefs = [{ role: 'subject' }, { role: 'scene' }]
 const stringFlag = composeEditPrompt({ refs: twoRefs, note: own, verbatim: 'true' })
-equal('字符串 "true" 也走直发', stringFlag.prompt, bound)
+equal('字符串 "true" 也走直发', stringFlag.prompt, unchangedText)
 ok('字符串 "true" 不带模板', !stringFlag.prompt.includes('保持不变'))
 
 // 参考图里混进空值不应崩
@@ -711,6 +737,27 @@ try {
   rejected = error.status === 400 ? 400 : 500
 }
 equal('非 http(s) 地址被拒绝', rejected, 400)
+
+// 「帮我写成精准的修改要求」必须跟着处理方式换规则：转真实世界那一档如果还让
+// 模型锁定「五官比例」，用户点一下就会把那段旧话拼进提示词，重画又变成动画脸。
+ok('普通那套规则仍然锁五官比例', EDIT_RULES.includes('五官比例'), EDIT_RULES.slice(0, 60))
+ok('重绘那一档明确不许锁五官比例', EDIT_REDRAW_RULES.includes('不得要求'), EDIT_REDRAW_RULES.slice(0, 60))
+ok('重绘那一档要求按真人比例重画', EDIT_REDRAW_RULES.includes('按真人比例'), EDIT_REDRAW_RULES.slice(0, 60))
+ok('重绘那一档给的是真实质感词', EDIT_REDRAW_RULES.includes('毛孔'), EDIT_REDRAW_RULES.slice(0, 60))
+ok('两套规则不是同一份', EDIT_RULES !== EDIT_REDRAW_RULES)
+// 真正要看的是「按标记取哪一套」，不是「文本存在」
+ok('转真实世界这一档切到重绘规则', assistRules(presetById('to-real')) === EDIT_REDRAW_RULES)
+ok('换背景仍然用普通规则', assistRules(presetById('bg-replace')) === EDIT_RULES)
+ok('没选处理方式时用普通规则', assistRules(null) === EDIT_RULES)
+ok('两套规则内容确实不同', EDIT_RULES !== EDIT_REDRAW_RULES)
+
+// 模板模式允许统一编号写法；直发不改（这一点由 check-edit-verbatim 钉住）
+const noted = composeEditPrompt({
+  presetId: 'bg-replace',
+  refs: [{ role: 'subject' }, { role: 'background' }],
+  note: '照着图1的样子',
+}).prompt
+ok('模板模式下补充里的「图1」统一成 <Picture 1>', noted.includes('照着<Picture 1>的样子'), noted.slice(0, 60))
 
 // ---------------------------------------------------------------------- 汇总
 

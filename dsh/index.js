@@ -400,6 +400,55 @@ const LEGACY_PRESET_MAP = {
  * situation, not a model parameter. `mayChange` is the only technical field the
  * panel receives, and only as its human-readable `changes`.
  */
+// 提示词助手的系统规则。放在模块顶层，测试可以直接断言两套规则的分工。
+  const PROMPT_RULES = [
+    '你是一位图像生成提示词工程师，服务于 MiniMax H3-Image 模型。',
+    '该模型是 6 步引导蒸馏模型：没有 CFG 负向分支，负向提示词会被完全忽略。',
+    '硬性规则：',
+    '1. 只输出提示词正文，不要解释、不要标题、不要编号、不要用引号把整段包起来。',
+    '2. 必须写到可观察的视觉事实：主体数量与材质、环境与背景、光线方向与质感、色调、构图与镜头、画面风格。',
+    '3. 禁止空话（"高质量""杰作""8K 超清"），替换为具体描述，例如"柔和的侧逆光在釉面留下高光""浅景深虚化背景"。',
+    '4. 所有排除要求必须改写为正向视觉陈述：不说"不要杂乱"，而说"背景干净，纯白色无缝背景，主体四周留白"；不得出现"不要/避免/没有/no/without/avoid"这类否定句式。',
+    '5. 需要在画面中出现文字时，用双引号原样写出文字内容，并说明位置与字体风格。',
+  ].join('\n')
+
+  const EDIT_RULES = [
+    '你是一位图片修饰指令撰写助手，服务于一个图像编辑模型。',
+    '用户不是专业人士，会给出模糊的要求；你的任务是把要求写成一条精确、可执行的编辑指令。',
+    '硬性规则：',
+    '1. 只输出指令正文，不要解释、不要分点、不要用引号包裹。',
+    '2. 必须明确指出"只改哪里"，并用一句话锁定"其余全部不变"：人物身份与面部特征、五官比例、肤色、体型、表情、发型、姿态、镜头角度、光照方向、清晰度、构图。',
+    '3. 参考图按顺序用 <Picture 1>、<Picture 2> 指代，写清每张图被引用作什么用途。',
+    '4. 不得出现否定句式（不要/避免/没有/no/without/avoid）；需要排除的东西改写为正向描述。',
+    '5. 不得编造用户没提供的参考图编号，也不得超出用户给定的图片数量。',
+    '6. 长度控制在 40–120 字。',
+  ].join('\n')
+
+  /**
+   * 「转真实世界」是整幅重画，不是局部修饰：这一档如果还让模型"锁定五官比例"，
+   * 那段补充句会原样拼进提示词，把重画又拉回动画脸。所以换一套规则。
+   */
+  const EDIT_REDRAW_RULES = [
+    '你是一位图片重绘指令撰写助手，服务于一个图像编辑模型。',
+    '这次的活是「整幅重画成真实照片」，不是给原图上色，也不是局部修图。',
+    '硬性规则：',
+    '1. 只输出指令正文，不要解释、不要分点、不要用引号包裹。',
+    '2. 只取原图可辨识的身份特征（发型轮廓、脸型气质、服饰款式），不得要求"保留五官比例、肤色、体型"——动画的比例放进真实照片会变形。',
+    '3. 明确写出人物按真实人类重画：五官按真人尺寸与骨骼，身材按真人比例，眼睛不过分放大。',
+    '4. 需要真实质感时用具体物理词（毛孔、细小绒毛、油光、肤色不均、发丝分离、布料纤维），不要用"超写实""电影级"这类空话。',
+    '5. 参考图按顺序用 <Picture 1>、<Picture 2> 指代。',
+    '6. 不得出现否定句式（不要/避免/没有/no/without/avoid）；要排除的东西改写成正向描述。',
+    '7. 不得编造用户没提供的参考图编号。',
+    '8. 长度控制在 80–200 字。',
+  ].join('\n')
+
+/**
+ * 助手用哪一套规则，由处理方式决定：「转真实世界」是整幅重画，锁五官比例那段话
+ * 会把它拉回动画脸。放在模块顶层，测试才能钉住「按标记取哪一套」。
+ */
+function assistRules(preset) {
+  return preset && preset.redraw ? EDIT_REDRAW_RULES : EDIT_RULES
+}
 const PRESETS = [
   {
     id: 'bg-replace',
@@ -514,22 +563,30 @@ const PRESETS = [
   {
     id: 'to-real',
     label: '转真实世界',
-    summary: '把画出来的人物和场景转成真实照片的样子',
+    summary: '把画出来的人物和场景重画成一张真实照片',
     scene: 'retouch',
     needs: ['subject'],
     focusLabel: '想让它看起来像什么',
     focusPlaceholder: '用一句话说想看起来像什么，例如：像手机随手拍的生活照（可留空）',
     choices: [],
     defaultVariant: '',
-    // Only sharpness moves: the content, the face and the colour relations all
-    // stay, so the conversion cannot quietly become a re-styling.
-    mayChange: ['sharpness'],
-    subjectAvoid: '塑料感与绘画笔触',
-    action: '把整幅画面转成真实世界的样子，全画面一起转。',
+    // 这是重绘，不是给原图上色：画风要整幅换掉，所以背景、光色与服装都允许变；
+    // 人物的可辨识特征、构图与配色关系仍然留着。
+    redraw: true,
+    mayChange: ['sharpness', 'lighting', 'palette', 'background', 'outfit'],
+    subjectAvoid: '动画的脸型比例、平涂色块与描边',
+    // 开头句（REDRAW_SENTENCE）已经把「整幅重画」说清了，这里不再重复一遍。
+    action: '',
     fallback: [
-      '整幅画面一起转：人物皮肤与发丝、衣服布料、道具材质、建筑墙面与地面、天空与光，这五类都按真实世界的材质重写，每一处都换成真实材质与真实细节。',
+      '整幅画面一起重画：人物皮肤与发丝、衣服布料、道具材质、建筑墙面与地面、天空与光，这五类都换成真实世界的材质与细节。',
+      // 指南里最要紧的一条：动漫的五官比例与肤质在真实世界里是不成立的，
+      // 所以这句必须点名"按真人重画"，否则模型会把大眼小脸一起搬过来。
+      '人物的比例按真实成年人重画：头身比例、肩宽与四肢长度按真人写实；五官按真实人类的尺寸与结构重画，眼睛不过分放大，脸型与下颌按真人骨骼。',
+      '皮肤是真实的皮肤质感：可见毛孔与细小绒毛，鼻翼与额头有轻微油光，肤色有自然的不均匀与细微色差，唇部有唇纹，不是平涂的纯色。',
+      '头发是一根根分离的真实发丝，有碎发与自然蓬松度，不是整块发片。',
+      '光影按真实世界重建：单一自然光源、柔和的方向性阴影、皮肤有通透的次表面感；画面像相机直出，有自然的景深、轻微的镜头噪点与真实的高光滚降。',
     ],
-    caution: '背景留着原来的画风会显得人贴在上面，所以这里整幅一起转。',
+    caution: '这一项是整幅重画，不是给原图上色：人脸会按真人比例重新画，所以和动画里的样子不会一模一样。',
   },
 ]
 
@@ -584,7 +641,7 @@ function resolvePreset(id, variant, roles) {
  */
 function presetShape(preset, variant) {
   if (!preset) {
-    return { action: '', fallback: [], mayChange: [], avoid: DEFAULT_SUBJECT_AVOID, counts: true }
+    return { action: '', fallback: [], mayChange: [], avoid: DEFAULT_SUBJECT_AVOID, counts: true, redraw: false }
   }
   const part = variant && preset.variants && preset.variants[variant] ? preset.variants[variant] : preset
   return {
@@ -595,12 +652,25 @@ function presetShape(preset, variant) {
     // Removing people and things is the one job where a head-count sentence
     // would contradict the instruction.
     counts: preset.id !== 'clean-up',
+    // 整幅重画的预设（转真实世界）换掉开头句与主体句，见 REDRAW_SENTENCE。
+    redraw: Boolean(part.redraw || preset.redraw),
   }
 }
 
 /** The base picture sentence: an edit keeps the frame, the camera, the body. */
 const BASE_SENTENCE =
   '以 <Picture 1> 为底图做局部编辑，保持原画幅与原机位，输出与原图同比例的完整画面，主体完整不裁切，四周留约 5% 安全边。'
+
+/**
+ * 重绘类预设（转真实世界）的开头。这里刻意不说「底图」「局部编辑」：那两句
+ * 会把模型推向"照着像素描一遍"，而动画的像素本身在真实世界里是不成立的。
+ */
+const REDRAW_SENTENCE =
+  '以 <Picture 1> 为参考重画成一张真实世界的照片：保留原画面的人物可辨识特征、服饰款式、构图与配色关系，其余全部按真实世界重画，不做描摹上色。'
+
+/** 重绘类的主体重绘句：比例按真人来，不再沿用原图的五官比例。 */
+const SUBJECT_SENTENCE_REDRAW =
+  '只取 <Picture 1> 里可辨识的身份特征（发型轮廓、脸型气质、服饰款式），不取它的画风、五官比例与人体比例；面部与身材按真实人类重画：五官按真人尺寸与骨骼结构，身材按真人比例，眼睛不过分放大。'
 
 /** Counting in numbers, not adjectives: this service has no CFG to lean on. */
 const COUNT_SENTENCE =
@@ -680,14 +750,15 @@ function composeEditPrompt(input) {
   const { preset, variant } = resolvePreset(input.presetId, input.variant, roles)
 
   // Verbatim: the user wrote the whole instruction and asked us to send it as
-  // written. No preset line, no role sentence, no kept list -- adding any of
-  // them here would be exactly the thing the switch exists to turn off.
+  // written. Nothing is added and nothing is rewritten here -- not the preset
+  // line, not the role sentences, and not the picture numbering either: 「图1」是
+  // 本机模型认识的写法之一（实测有效），把它改成 <Picture 1> 也算改了用户的原文。
   if (isSwitchOn(input.verbatim)) {
     const source = input.prompt === undefined || input.prompt === null ? note : input.prompt
     const own = String(source).trim()
     if (!own) throw new HttpError(400, '直接发送时要先写下完整指令')
     return {
-      prompt: bindPictureTokens(own, refs.length),
+      prompt: own,
       presetId: '',
       variant: '',
       references: refs.length,
@@ -705,16 +776,26 @@ function composeEditPrompt(input) {
 
   const shape = presetShape(preset, variant)
   const parts = []
-  if (hasSubject) parts.push(BASE_SENTENCE)
+  if (hasSubject) parts.push(shape.redraw ? REDRAW_SENTENCE : BASE_SENTENCE)
   if (shape.action) parts.push(shape.action)
   roles.forEach((role, index) => {
     const avoid = role === 'subject' ? shape.avoid : ''
-    parts.push(ROLE_SENTENCE[role](index + 1, shape.mayChange, avoid))
+    // 重绘类预设不能再说「完整保留五官比例」——动画的比例搬进真实照片就是
+    // 那句「很丑」的根源。这里只保留可辨识特征，比例交给下面的重绘句。
+    const sentence = role === 'subject' && shape.redraw
+      ? SUBJECT_SENTENCE_REDRAW
+      : ROLE_SENTENCE[role](index + 1, shape.mayChange, avoid)
+    parts.push(sentence)
   })
   if (missing.place && !roles.includes('background')) parts.push(MISSING_SENTENCE.place(missing.place))
   if (missing.action && !roles.includes('scene')) parts.push(MISSING_SENTENCE.action(missing.action))
   if (missing.person && !hasSubject) parts.push(MISSING_SENTENCE.person(missing.person))
-  if (note) parts.push(`另外，${note.replace(/[。；;，,]+$/u, '')}。`)
+  // 模板模式下允许统一记号：模板正文用的是 <Picture n>，用户补充里若写「图1」
+  // 就统一成同一种写法（指南 5.1：一条提示词只用一种编号写法）。直发不走这里。
+  if (note) {
+    const spoken = bindPictureTokens(note, refs.length).replace(/[。；;，,]+$/u, '')
+    parts.push(`另外，${spoken}。`)
+  }
   for (const line of shape.fallback) parts.push(line)
 
   // The keep list repeats nothing the two sentences above already said.
@@ -2790,11 +2871,14 @@ export function apply(ctx, config) {
       composed = { prompt: freeform, presetId: '', references: refs.length, roles: refs.map((r) => r.role || 'scene') }
     } else {
       // A retired preset id is not "nothing to do": the work still carries the
-      // user's own words, and a plain edit answers them. Only a request with no
-      // instruction at all is refused, because it would spend minutes to hand
-      // back the photo unchanged.
+      // user's own words, and a plain edit answers them. A request with no
+      // instruction at all is refused only when the pictures say nothing either:
+      // in the multi-picture mode each photo's purpose *is* the instruction
+      // ("<Picture 2> 是背景" already means "把它换上去"), so an empty note there
+      // is a normal request, not an empty one.
       const known = presetById(body?.presetId)
-      if (!known && !body?.presetId && !noteText) {
+      const rolesCarryWork = refs.some((ref) => (ref?.role || 'scene') !== 'subject')
+      if (!known && !body?.presetId && !noteText && !rolesCarryWork) {
         throw new HttpError(400, '请说明想改什么，或者选择一个处理方式')
       }
       composed = composeEditPrompt({
@@ -2933,29 +3017,10 @@ export function apply(ctx, config) {
 
   // ----------------------------------------------------------- prompt assist
 
-  const PROMPT_RULES = [
-    '你是一位图像生成提示词工程师，服务于 MiniMax H3-Image 模型。',
-    '该模型是 6 步引导蒸馏模型：没有 CFG 负向分支，负向提示词会被完全忽略。',
-    '硬性规则：',
-    '1. 只输出提示词正文，不要解释、不要标题、不要编号、不要用引号把整段包起来。',
-    '2. 必须写到可观察的视觉事实：主体数量与材质、环境与背景、光线方向与质感、色调、构图与镜头、画面风格。',
-    '3. 禁止空话（"高质量""杰作""8K 超清"），替换为具体描述，例如"柔和的侧逆光在釉面留下高光""浅景深虚化背景"。',
-    '4. 所有排除要求必须改写为正向视觉陈述：不说"不要杂乱"，而说"背景干净，纯白色无缝背景，主体四周留白"；不得出现"不要/避免/没有/no/without/avoid"这类否定句式。',
-    '5. 需要在画面中出现文字时，用双引号原样写出文字内容，并说明位置与字体风格。',
-  ].join('\n')
 
-  const EDIT_RULES = [
-    '你是一位图片修饰指令撰写助手，服务于一个图像编辑模型。',
-    '用户不是专业人士，会给出模糊的要求；你的任务是把要求写成一条精确、可执行的编辑指令。',
-    '硬性规则：',
-    '1. 只输出指令正文，不要解释、不要分点、不要用引号包裹。',
-    '2. 必须明确指出"只改哪里"，并用一句话锁定"其余全部不变"：人物身份与面部特征、五官比例、肤色、体型、表情、发型、姿态、镜头角度、光照方向、清晰度、构图。',
-    '3. 参考图按顺序用 <Picture 1>、<Picture 2> 指代，写清每张图被引用作什么用途。',
-    '4. 不得出现否定句式（不要/避免/没有/no/without/avoid）；需要排除的东西改写为正向描述。',
-    '5. 不得编造用户没提供的参考图编号，也不得超出用户给定的图片数量。',
-    '6. 长度控制在 40–120 字。',
-  ].join('\n')
-
+  /**
+   * 助手用哪一套规则见模块顶层的 assistRules（按处理方式的整幅重画标记切换）。
+   */
   function buildAssistMessages(input) {
     const mode = String(input?.mode || 'expand')
     const idea = String(input?.idea || '').trim()
@@ -2973,7 +3038,7 @@ export function apply(ctx, config) {
       })
       const preset = PRESETS.find((p) => p.id === input?.presetId)
       return [
-        { role: 'system', content: EDIT_RULES },
+        { role: 'system', content: assistRules(preset) },
         {
           role: 'user',
           content: [
@@ -3683,6 +3748,10 @@ export const __test = {
   migrateSettings,
   composeEditPrompt,
   composeTextPrompt,
+  PROMPT_RULES,
+  EDIT_RULES,
+  EDIT_REDRAW_RULES,
+  assistRules,
   presetById,
   resolvePreset,
   ratioLabel,

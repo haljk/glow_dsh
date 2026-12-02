@@ -545,6 +545,10 @@ globalThis.fetch = async (url, init) => {
     reply = RETRY_REPLY
   } else if (target.startsWith('/api/glow/jobs')) {
     reply = JOBS
+  } else if (target.startsWith('/api/glow/preview')) {
+    // 预览就是要发出去的那一段：这里故意用带 <Picture 1> 的原文，
+    // 界面必须原样显示，而不是换成「图1」。
+    reply = { status: 200, body: { prompt: '把 <Picture 1> 里的人放到 <Picture 2> 的沙滩上', presetId: '', references: 2, roles: [] } }
   } else if (target.startsWith('/api/glow/file/') || target.startsWith('/api/glow/taskref/')) {
     const gone = copyReply.status !== 200 || copyReply.fail.some((part) => target.includes(part))
     if (gone) return { ok: false, status: copyReply.status === 200 ? 500 : copyReply.status, text: async () => '{}' }
@@ -3159,6 +3163,13 @@ check(
 // 屏幕上没有的东西不能偷偷发出去：换到合并，精修的处理方式就得留在精修。
 pressScenario(tree, '多张图合在一起')
 tree = paint()
+// 反向再走一遍验收报的那条路：先在精修里选「换背景」并留下选项，再切到合并。
+pressScenario(tree, '拿一张照片精修')
+tree = paint()
+press(tree, '换背景')
+tree = paint()
+pressScenario(tree, '多张图合在一起')
+tree = paint()
 const crossNote = fieldByLabel(tree, '想怎么合')
 if (crossNote) crossNote.props.onChange({ target: { value: '把图1的人放到图2里' } })
 tree = paint()
@@ -3198,6 +3209,30 @@ check('合并模式第 2 张的下拉默认「背景」', Boolean(roleTwo) && ro
 check(
   '反向：同一个查找器在合并模式里确实找得到两项（所以精修里「没有」不是瞎的）',
   Boolean(roleOne) && Boolean(roleTwo) && refRoleSelect(tree, 1) !== refRoleSelect(tree, 2),
+)
+
+// ---- 合并模式：那句「想怎么合」留空也必须能提交（两张图的用途就是指令）
+// 截图里报障就是这一条：人物图 + 姿势图都传了，指令留空，却提示「请说明想改什么」。
+const crossEmptyNote = fieldByLabel(tree, '想怎么合')
+check('合并模式的说明框还在，而且默认是空的', Boolean(crossEmptyNote) && String(crossEmptyNote.props.value) === '', String(crossEmptyNote && crossEmptyNote.props.value))
+const editsBeforeEmptyCombine = postCount('/api/glow/edit')
+press(tree, '开始修改')
+await settle()
+tree = paint()
+const emptyCombinePost = lastPost('/api/glow/edit')
+check(
+  '说明留空也能提交，不再报「请说明想改什么」',
+  postCount('/api/glow/edit') === editsBeforeEmptyCombine + 1 && !textOf(tree).includes('请说明想改什么'),
+  textOf(tree).slice(0, 200),
+)
+check(
+  '留空提交时请求里没有 note、也没有处理方式',
+  Boolean(emptyCombinePost) &&
+    emptyCombinePost.body.note === undefined &&
+    emptyCombinePost.body.presetId === undefined &&
+    emptyCombinePost.body.variant === undefined &&
+    emptyCombinePost.body.refs.length === 2,
+  JSON.stringify(emptyCombinePost && emptyCombinePost.body),
 )
 
 // ---- 新⑪ 缺参考：填了才带，不填照样能提交；只有「没图也没人物」才拦
@@ -3267,6 +3302,54 @@ check(
   JSON.stringify(plainCombinePost && plainCombinePost.body),
 )
 
+// 反向：精修里「没选处理方式 + 没写要求」仍然要拦——别把合并的放行顺手带过来。
+tree = await mount()
+pressScenario(tree, '拿一张照片精修')
+tree = paint()
+await addRefFromCard(tree, 0)
+tree = paint()
+const editsBeforeBareRetouch = postCount('/api/glow/edit')
+press(tree, '开始修改')
+await settle()
+tree = paint()
+check(
+  '精修里既没选处理方式也没写要求时照样拦下',
+  textOf(tree).includes('先说想改什么') && postCount('/api/glow/edit') === editsBeforeBareRetouch,
+  textOf(tree).slice(0, 200),
+)
+
+// 同一形状的真实来源：「按这张的参数重做」一条多图结果——两张图、说明为空、
+// 没有处理方式。它的用途本身就够当指令，重做回来必须能直接再提交。
+historyWith([{
+  name: 'combo-1.png',
+  mode: 'image2image',
+  size: '1024x1024',
+  note: '',
+  fileUrl: '/api/glow/file/combo-1.png',
+  archived: false,
+  references: 2,
+  refFiles: ['combo-1.ref-1.png', 'combo-1.ref-2.png'],
+  refRoles: ['subject', 'scene'],
+}])
+copyReply = { status: 200, width: 640, height: 512, fail: [] }
+tree = await mount()
+press(tree, '按这张的参数重做')
+await settleRefs()
+tree = paint()
+check('重做回来是两张图', refRowCount(tree) === 2, String(refRowCount(tree)))
+const editsBeforeRoleOnly = postCount('/api/glow/edit')
+press(tree, '开始修改')
+await settle()
+const roleOnlyPost = lastPost('/api/glow/edit')
+check(
+  '重做的多图记录说明为空也能直接再提交',
+  postCount('/api/glow/edit') === editsBeforeRoleOnly + 1 &&
+    Boolean(roleOnlyPost) &&
+    roleOnlyPost.body.note === undefined &&
+    roleOnlyPost.body.presetId === undefined &&
+    roleOnlyPost.body.refs.length === 2,
+  JSON.stringify(roleOnlyPost && roleOnlyPost.body),
+)
 // 完全没有图、也没写人物：这时才拦。
 tree = await mount()
 pressScenario(tree, '多张图合在一起')
@@ -3300,7 +3383,29 @@ check(
 )
 check('合并面板的界面文案里没有「色调/构图/机位/焦段/色温」', bannedWordsIn(tree).length === 0, bannedWordsIn(tree).join('/'))
 
-// ---- 新⑫ 直发开着：预设、选项、missing、五格都不出现，body 里也没有这些字段
+// ---- 新⑫ 预览必须原样显示：屏幕上看到的就是发出去的那段，`<Picture 1>` 不美化
+historyWith([{ name: 'pv.png', mode: 'image2image', size: '1024x1024', fileUrl: '/api/glow/file/pv.png', archived: false }])
+tree = await mount()
+pressScenario(tree, '多张图合在一起')
+tree = paint()
+toggleVerbatim(tree)
+tree = paint()
+await addRefFromCard(tree, 0)
+tree = paint()
+// ---- 新⑬ 直发开着：预设、选项、missing、五格都不出现，body 里也没有这些字段
+const previewBtn = buttonByText(tree, '看看我们会怎么告诉模型')
+check('预览按钮在（直发关掉之后）', Boolean(previewBtn))
+if (previewBtn) previewBtn.props.onClick()
+await settle()
+tree = paint()
+const codeBox = findAll(tree, (node) => String(node.props.className || '') === 'mw-code')[0]
+check(
+  '预览原样显示 <Picture 1>，不换成「图1」',
+  Boolean(codeBox) && textOf(codeBox).includes('<Picture 1>') && !/(^|[^<])图1/.test(textOf(codeBox).replace('<Picture 1>', '')),
+  codeBox ? textOf(codeBox) : 'no preview',
+)
+
+
 historyWith([{ name: 'base.png', mode: 'image2image', size: '1024x1024', fileUrl: '/api/glow/file/base.png', archived: false }])
 tree = await mount()
 pressScenario(tree, '拿一张照片精修')

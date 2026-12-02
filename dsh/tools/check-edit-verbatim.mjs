@@ -177,7 +177,8 @@ const refs = [
   { role: 'scene', dataUrl: PNG },
 ]
 const own = '把图1里的人放到图2的沙滩上，保持原来的光线和肤色'
-const bound = '把<Picture 1>里的人放到<Picture 2>的沙滩上，保持原来的光线和肤色'
+// 直发一个字都不改：连「图1」也不换成 <Picture 1>（本机实测「图1」同样有效）。
+const unchanged = own
 
 /** Poll the gallery until an entry satisfying `predicate` shows up. */
 async function waitForItem(base, predicate, ms = 20000) {
@@ -199,7 +200,7 @@ check('verbatim 请求被受理', response.status === 200, response.text)
 check('队列收到提交', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
 const first = captured.at(-1) || {}
 check('提交走 edits 端点', String(first.url).includes('/v1/images/jobs/edits'), String(first.url))
-check('prompt 就是用户原文（只换 token）', first.prompt === bound, String(first.prompt))
+check('prompt 就是用户原文，一个字都不改（含「图1」）', first.prompt === unchanged, String(first.prompt))
 check('不叠加冻结清单', !String(first.prompt).includes('保持不变'), String(first.prompt))
 check('不叠加「不增删物体」', !String(first.prompt).includes('不增加也不删除任何物体'), String(first.prompt))
 check('不叠加角色句式', !String(first.prompt).includes('为主体'), String(first.prompt))
@@ -227,7 +228,7 @@ check('不带开关时仍然有角色句', String(second.prompt).includes('为�
 check('不带开关时描述被包进「另外」', String(second.prompt).includes('另外，把背景换成海边日落'), String(second.prompt))
 
 response = await call(queueApp.base, '/preview', { refs, note: own, verbatim: true })
-check('预览接口支持 verbatim', response.status === 200 && response.json.prompt === bound, response.text)
+check('预览接口支持 verbatim', response.status === 200 && response.json.prompt === unchanged, response.text)
 check(
   '预览的直发也不带新增的兜底句与封闭句',
   response.status === 200 && !/画面不含任何文字|人物受光方向|只取|为底图/.test(String(response.json.prompt)),
@@ -236,7 +237,7 @@ check(
 response = await call(queueApp.base, '/preview', { refs, note: '换个背景' })
 check('预览接口默认仍然合成', response.status === 200 && String(response.json.prompt).includes('保持不变'), response.text)
 response = await call(queueApp.base, '/preview', { refs, note: own, verbatim: 'true' })
-check('字符串 "true" 与布尔一致（预览）', response.status === 200 && response.json.prompt === bound, response.text)
+check('字符串 "true" 与布尔一致（预览）', response.status === 200 && response.json.prompt === unchanged, response.text)
 
 response = await call(queueApp.base, '/edit', { refs, note: '   ', verbatim: true })
 check('内容为空时拒绝', response.status === 400, response.text)
@@ -257,9 +258,9 @@ check('含「图」的词请求被受理', response.status === 200, response.tex
 check('含「图」的词也提交了', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
 check('含「图」的词不被误替换', (captured.at(-1) || {}).prompt === '地图1上的标记去掉', String((captured.at(-1) || {}).prompt))
 
-const queueGallery = await waitForItem(queueApp.base, (item) => item.prompt === bound)
+const queueGallery = await waitForItem(queueApp.base, (item) => item.prompt === unchanged)
 check('直发的结果落进了画廊', queueGallery.ok, JSON.stringify(queueGallery.items.map((i) => i.prompt)))
-const verbatimItem = queueGallery.items.find((item) => item.prompt === bound)
+const verbatimItem = queueGallery.items.find((item) => item.prompt === unchanged)
 check('排队模式落库 verbatim 为 true', verbatimItem && verbatimItem.verbatim === true, String(verbatimItem && verbatimItem.verbatim))
 
 const templated = await waitForItem(queueApp.base, (item) => String(item.prompt).includes('保持不变'))
@@ -286,16 +287,16 @@ response = await call(syncApp.base, '/edit', { refs, note: own, verbatim: true, 
 check('直连模式受理 verbatim', response.status === 200, response.text)
 check('直连模式收到提交', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
 check('直连模式走 edits 直连端点', String((captured.at(-1) || {}).url).includes('/v1/images/edits'), String((captured.at(-1) || {}).url))
-check('直连模式 prompt 也是原文', (captured.at(-1) || {}).prompt === bound, String((captured.at(-1) || {}).prompt))
+check('直连模式 prompt 也是原文', (captured.at(-1) || {}).prompt === unchanged, String((captured.at(-1) || {}).prompt))
 check(
   '直连模式也不叠加兜底句与封闭句',
   !/画面不含任何文字|人物受光方向|只取|为底图|保持不变/.test(String((captured.at(-1) || {}).prompt)),
   String((captured.at(-1) || {}).prompt),
 )
 
-const syncGallery = await waitForItem(syncApp.base, (item) => item.prompt === bound)
+const syncGallery = await waitForItem(syncApp.base, (item) => item.prompt === unchanged)
 check('直连模式结果也落库', syncGallery.ok, JSON.stringify(syncGallery.items.map((i) => i.prompt)))
-const syncItem = syncGallery.items.find((item) => item.prompt === bound)
+const syncItem = syncGallery.items.find((item) => item.prompt === unchanged)
 check('直连模式落库 verbatim 为 true', syncItem && syncItem.verbatim === true, String(syncItem && syncItem.verbatim))
 
 // ------------------------------------------------------------------ 收尾
