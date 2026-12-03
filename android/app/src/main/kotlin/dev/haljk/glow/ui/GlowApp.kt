@@ -1,10 +1,12 @@
 package dev.haljk.glow.ui
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.content.FileProvider
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -1262,6 +1264,27 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
     var archivedOnly by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
+    // The export writes the PDFs, then the system share sheet takes over: mail, chat, or a
+    // file manager. Nothing leaves the phone until the user picks a destination.
+    val shareContext = LocalContext.current
+    LaunchedEffect(vm.pendingShare) {
+        val files = vm.pendingShare
+        if (files.isEmpty()) return@LaunchedEffect
+        val uris = files.mapNotNull { file ->
+            runCatching {
+                FileProvider.getUriForFile(shareContext, "${shareContext.packageName}.files", file)
+            }.getOrNull()
+        }
+        if (uris.isNotEmpty()) {
+            val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "application/pdf"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            shareContext.startActivity(Intent.createChooser(send, "发送 PDF"))
+        }
+        vm.pendingShare = emptyList()
+    }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<Set<String>>(emptySet()) }
     val list = if (archivedOnly) vm.archivedItems else vm.activeItems
@@ -1301,6 +1324,11 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
                                 onClick = { selected = list.map { it.name }.toSet() },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) { Text("全选") }
+                            TextButton(
+                                onClick = { vm.exportPdf(list.filter { it.name in selected }) },
+                                enabled = selected.isNotEmpty() && !vm.exporting,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text(if (vm.exporting) "导出中…" else "导出 PDF") }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(

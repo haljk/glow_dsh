@@ -24,7 +24,10 @@ import dev.haljk.glow.core.SizeFit
 import dev.haljk.glow.data.ResultScenario
 import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.FavoriteSave
+import dev.haljk.glow.data.ExportItem
+import dev.haljk.glow.data.ExportQuality
 import dev.haljk.glow.data.FavoriteStore
+import dev.haljk.glow.data.PdfExporter
 import dev.haljk.glow.data.GalleryItem
 import dev.haljk.glow.data.GalleryStore
 import dev.haljk.glow.data.ImageIntake
@@ -826,6 +829,57 @@ class GlowViewModel(
             return false
         }
         return true
+    }
+
+    // ------------------------------------------------------------ batch export
+
+    var exporting by mutableStateOf(false)
+        private set
+
+    /** Files waiting to be handed to the system share sheet; the screen fires and clears it. */
+    var pendingShare by mutableStateOf<List<File>>(emptyList())
+
+    /**
+     * Turn the chosen results into PDFs and hand them to the share sheet.
+     *
+     * Nothing leaves the phone to do this: the pages are drawn locally with `PdfDocument`,
+     * so exporting a private photo does not upload it anywhere. A file that has gone missing
+     * is skipped and named at the end rather than failing the batch.
+     */
+    fun exportPdf(items: List<GalleryItem>, quality: ExportQuality = ExportQuality.PHONE) {
+        if (exporting || items.isEmpty()) return
+        exporting = true
+        viewModelScope.launch {
+            try {
+                val payload = withContext(Dispatchers.IO) {
+                    items.mapNotNull { item ->
+                        val image = galleryStore.fileOf(item.name).takeIf { it.isFile } ?: return@mapNotNull null
+                        val reference = item.refFiles.firstOrNull()
+                            ?.let { galleryStore.fileOf(it) }
+                            ?.takeIf { it.isFile }
+                        ExportItem(name = item.name, image = image, reference = reference)
+                    }
+                }
+                if (payload.isEmpty()) {
+                    post("这些图都不在了，没能导出")
+                    return@launch
+                }
+                val result = withContext(Dispatchers.IO) {
+                    PdfExporter(File(getApplication<Application>().cacheDir, "exports")).export(payload, quality)
+                }
+                if (result.files.isEmpty()) {
+                    post("没能导出，图可能已经被删了")
+                    return@launch
+                }
+                pendingShare = result.files
+                val skipped = if (result.skipped.isEmpty()) "" else "；${result.skipped.size} 张没取到"
+                post("已导出 ${payload.size - result.skipped.size} 张，共 ${result.files.size} 份$skipped")
+            } catch (error: Exception) {
+                post("导出失败：${error.message ?: "未知原因"}")
+            } finally {
+                exporting = false
+            }
+        }
     }
 
     fun saveFavorite(title: String) {
