@@ -763,8 +763,8 @@ historyWith([TABLE_RESULT])
 let tree = await mount()
 check('历史读到了，界面没有显示成空', !textOf(tree).includes('还没有历史记录。'), textOf(tree).slice(0, 120))
 check(
-  '重做之前尺寸摘要还是默认的方图（说明下面这条不是白捡的）',
-  sizeLineOf(tree).includes('1:1') && sizeLineOf(tree).includes('1024×1024'),
+  '重做之前尺寸摘要还是默认的方图 + 高清档（说明下面这条不是白捡的）',
+  sizeLineOf(tree).includes('1:1') && sizeLineOf(tree).includes('1536×1536'),
   sizeLineOf(tree),
 )
 
@@ -793,8 +793,8 @@ tree = await mount()
 press(tree, '按这张的参数重做')
 tree = paint()
 check(
-  '没有记下尺寸时才回落到 1:1 / 1024×1024',
-  sizeLineOf(tree).includes('1:1') && sizeLineOf(tree).includes('1024×1024'),
+  '没有记下尺寸时才回落到 1:1 / 高清档（1536×1536）',
+  sizeLineOf(tree).includes('1:1') && sizeLineOf(tree).includes('1536×1536'),
   sizeLineOf(tree),
 )
 

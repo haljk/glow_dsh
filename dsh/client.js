@@ -1201,7 +1201,8 @@ window.__ModuleLoader__.load({
 
         const [ratio, setRatio] = React.useState('1:1')
         const [customSize, setCustomSize] = React.useState('')
-        const [density, setDensity] = React.useState('normal')
+        // 产品定的默认档是「高清」：默认就按能交付的清晰度出图，要快再自己降一档。
+        const [density, setDensity] = React.useState('sharp')
         const [sizeOpen, setSizeOpen] = React.useState(false)
         const [sizeAdvanced, setSizeAdvanced] = React.useState(false)
         const [batch, setBatch] = React.useState(1)
