@@ -28,7 +28,7 @@
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 49 个 Kotlin 文件、11322 行（main 27 / 8584，test 22 / 2738） |
+| 代码规模 | 49 个 Kotlin 文件、11331 行（main 27 / 8590，test 22 / 2741） |
 | 单元测试 | 135 例，21 个测试类 |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），一次一个任务，带常驻通知 |
@@ -220,6 +220,6 @@ APK 内实测一致）；它随每条提交递增，以脚本打印的号为准�
 | --- | --- |
 | 滑动对比两张图落在同一矩形、按结果比例、原图裁边 | 已对齐（`ui/CompareLayout.kt`） |
 | 任务记录按上限淘汰（插件 200 条）；删记录要二次确认 | 已对齐（`TaskStore.MAX_RECORDS`） |
-| 常用提示词按名字存（名字必填 ≤40 字、列表只显名字、旧条目补名字、删除两步确认） | 已对齐（`data/Settings.kt` 的 `FavoriteStore`、`ui/GlowApp.kt` 的名称对话框） |
+| 常用提示词按名字存（名字必填 ≤40 字、列表只显名字、旧条目补名字、删除两步确认） | 已对齐（`data/Settings.kt` 的 `FavoriteStore`、`ui/GlowApp.kt` 的名称对话框）；**条数 5 vs 插件 10，未对齐** |
 | 按这张的参数重做（连同参考图与各自用途、部分缺失会报数）/ 继续改这张 | 已对齐（`GlowViewModel.redoWith` / `continueEditing`，`DESIGN.md` §9.3；记录与 pending 都带 `scenario` / `refRoles` / `verbatim`） |
 | 编辑结果点开直接进对比 | **有意不同**：安卓放在缩略图的「对比」角标上，竖屏并排看不清（`DESIGN.md` §9） |
