@@ -11,6 +11,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.IBinder
 import android.os.PowerManager
+import android.widget.Toast
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import dev.haljk.glow.MainActivity
@@ -34,11 +35,13 @@ import dev.haljk.glow.data.ResultScenario
 import dev.haljk.glow.data.Settings
 import dev.haljk.glow.data.SettingsStore
 import dev.haljk.glow.data.TaskStore
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -60,6 +63,11 @@ import java.util.Locale
 class GenerationService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // One job at a time: the panel already prevents a second submit, but a resume fired by the
+    // system can land while a job is running, and two coroutines used to kill each other on
+    // their way out (plain stopSelf() took the whole service down).
+    private var running = false
+
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -71,6 +79,18 @@ class GenerationService : Service() {
         if (request == null) {
             stopSelf(startId)
             return START_NOT_STICKY
+        }
+        // Two jobs in one service used to fight: each coroutine's finally called stopSelf()
+        // without a start id, so whichever finished first tore down the other. One job at a
+        // time is also what the panel and the docs promise.
+        synchronized(this) {
+            if (running) {
+                Log.w(TAG, "a job is already running; refusing ${request.summary}")
+                Toast.makeText(this, "已有一张在生成，等它结束再提交", Toast.LENGTH_SHORT).show()
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            running = true
         }
 
         createChannel()
@@ -128,7 +148,8 @@ class GenerationService : Service() {
                 // behind and the system then reports "Stop FGS timeout".
                 releaseLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                synchronized(this@GenerationService) { running = false }
+                stopSelf(startId)
             }
         }
         return START_NOT_STICKY
@@ -357,21 +378,43 @@ class GenerationService : Service() {
         }
     }
 
-    /** Submit, honouring the queue's own back-off instead of one we invented. */
+    /** Submit, honouring the queue's own back-off instead of one we invented.
+     *
+     * The whole submit phase gets [SUBMIT_BUDGET_MS], not each attempt: a service that is
+     * simply unreachable used to cost one 30-second timeout per try, so a dead address took
+     * minutes to report. A 429 is the exception — the server is telling us to wait, so the
+     * wait is added back to the budget instead of eating it.
+     */
     private suspend fun submit(
         client: ModelClient,
         request: JobRequest,
         references: List<RefImage>,
         idempotencyKey: String,
     ): String {
+        val deadline = AtomicLong(System.currentTimeMillis() + SUBMIT_BUDGET_MS)
         var attempt = 0
+        var lastReason = ""
         while (true) {
             attempt++
+            val remaining = deadline.get() - System.currentTimeMillis()
+            if (remaining <= 0) {
+                Log.w(TAG, "submit budget spent: $lastReason")
+                throw ModelException(
+                    "${SUBMIT_BUDGET_MS / 1000} 秒内试了 $attempt 次都没能提交" +
+                        if (lastReason.isNotBlank()) "：$lastReason" else "",
+                )
+            }
             try {
-                val state = if (request.isEdit) {
-                    client.submitEdit(request.prompt, request.size, request.seed, references, idempotencyKey)
-                } else {
-                    client.submitTextToImage(request.prompt, request.size, request.count, request.seed, idempotencyKey)
+                val state = withTimeoutOrNull(remaining) {
+                    if (request.isEdit) {
+                        client.submitEdit(request.prompt, request.size, request.seed, references, idempotencyKey)
+                    } else {
+                        client.submitTextToImage(request.prompt, request.size, request.count, request.seed, idempotencyKey)
+                    }
+                }
+                if (state == null) {
+                    lastReason = "连不上出图服务"
+                    throw QueueRetriable("等待超时")
                 }
                 if (state.id.isEmpty()) throw QueueRetriable("服务端没有返回任务号")
                 return state.id
@@ -380,9 +423,12 @@ class GenerationService : Service() {
                     Log.w(TAG, "server stayed busy: ${busy.message}")
                     throw ModelException("服务端一直很忙，换个时间再试")
                 }
+                // Waiting for a full queue is not a failure, so it does not spend the budget.
+                deadline.addAndGet(busy.retryAfterMs)
                 updateProgress("服务端正忙，${busy.retryAfterMs / 1000} 秒后重试（第 $attempt 次）")
                 delay(busy.retryAfterMs)
             } catch (retriable: QueueRetriable) {
+                lastReason = retriable.message ?: "连不上出图服务"
                 if (attempt >= MAX_SUBMIT_ATTEMPTS) {
                     // The transport detail goes to the log; the user gets a sentence they
                     // can act on instead of the service's own wording.
@@ -676,6 +722,9 @@ class GenerationService : Service() {
         private const val MAX_STATUS_FAILURES = 45
 
         private const val MAX_SUBMIT_ATTEMPTS = 6
+
+/** Whole-submit-phase budget: the panel promises 30 seconds, so this is 30 seconds. */
+private const val SUBMIT_BUDGET_MS = 30_000L
 
         fun start(context: Context, request: JobRequest) {
             val intent = Intent(context, GenerationService::class.java)
