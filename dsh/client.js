@@ -371,8 +371,8 @@ window.__ModuleLoader__.load({
       return PDF_TIERS.find((tier) => tier.id === id) || PDF_TIERS[0]
     }
 
-    /** `20261201-1315`: the stamp in the download's name. */
-    function pdfStamp(date) {
+    /** `20261201-1315`: the stamp in the name of any file this panel hands over. */
+    function fileStamp(date) {
       const pad = (n) => String(n).padStart(2, '0')
       return String(date.getFullYear()) + pad(date.getMonth() + 1) + pad(date.getDate()) +
         '-' + pad(date.getHours()) + pad(date.getMinutes())
@@ -384,7 +384,60 @@ window.__ModuleLoader__.load({
      */
     function pdfFileName(count, now, group) {
       const part = group ? '第' + group.index + '组共' + group.total + '组-' : ''
-      return '阁楼导出-' + pdfStamp(now || new Date()) + '-' + part + count + '张.pdf'
+      return '阁楼导出-' + fileStamp(now || new Date()) + '-' + part + count + '张.pdf'
+    }
+
+    /**
+     * `glow-config-20261203-1905.json` — the same name the Host puts in the
+     * download header. Plain ASCII on purpose: this file is picked up by another
+     * device, and a name with Chinese characters or a colon does not survive
+     * every transfer.
+     */
+    function configFileName(now) {
+      return 'glow-config-' + fileStamp(now || new Date()) + '.json'
+    }
+
+    /** `2026-12-03 19:05`, in this machine's clock: what the file says about itself. */
+    function fileTimeText(iso) {
+      const at = new Date(iso)
+      if (!iso || Number.isNaN(at.getTime())) return '文件里没写导出时间'
+      const pad = (n) => String(n).padStart(2, '0')
+      return at.getFullYear() + '-' + pad(at.getMonth() + 1) + '-' + pad(at.getDate()) +
+        ' ' + pad(at.getHours()) + ':' + pad(at.getMinutes())
+    }
+
+    /**
+     * What is wrong with a picked file, in one sentence — or '' when its shape
+     * is the one this version writes. Only the outer shell is judged here: an
+     * address that will not parse is the Host's call, and it answers in words
+     * the panel shows as they are.
+     */
+    function configFileProblem(data) {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return '这不是配置文件：里面应该是一段 JSON 对象。'
+      }
+      if (data.format !== 'glow-config') {
+        return '这不是阁楼的配置文件（文件里 format 不是 glow-config）。'
+      }
+      // 和 Host 同一条规矩：`version` 只认 JSON 整数。`true`、`"1"` 被 Number()
+      // 读成 1 会让一份写错的文件在界面上「看起来没问题」，白跑一趟 Host。
+      const version = data.version
+      if (version === undefined || version === null) {
+        return '这份文件没有写版本号（version 应为整数 1），没法确认它和这一版对不对得上。'
+      }
+      if (typeof version !== 'number' || !Number.isInteger(version)) {
+        return '这份文件的 version 必须是整数（收到 ' + JSON.stringify(version) + '），没法确认它和这一版对不对得上。'
+      }
+      if (version < 1) {
+        return '这份文件的 version 必须是整数，且从 1 开始（收到 ' + version + '）。'
+      }
+      if (version > 1) {
+        return '这份文件来自更新的版本（version 是 ' + version + '，这一版只认到 1），请先升级阁楼。'
+      }
+      if (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings)) {
+        return '这份文件里没有设置项（settings），没法覆盖本机配置。'
+      }
+      return ''
     }
 
     /** Bytes of an ASCII string: the PDF body carries nothing else. */
@@ -470,9 +523,9 @@ window.__ModuleLoader__.load({
       return bytes
     }
 
-    /** Hand the bytes over as a file; `application/pdf` is what a phone opens. */
-    function savePdfFile(bytes, name) {
-      const blob = new Blob([bytes], { type: 'application/pdf' })
+    /** Hand parts over as a file; `type` is what the device uses to pick an app. */
+    function saveFile(parts, name, type) {
+      const blob = new Blob(parts, { type })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
@@ -480,6 +533,20 @@ window.__ModuleLoader__.load({
       link.click()
       // The address only has to outlive the moment the download starts.
       setTimeout(() => URL.revokeObjectURL(url), 0)
+    }
+
+    /** `application/pdf` is what a phone opens for a batch of pictures. */
+    function savePdfFile(bytes, name) {
+      saveFile([bytes], name, 'application/pdf')
+    }
+
+    /**
+     * The config file is handed over as a <a download> for the same reason the
+     * PDF is: a navigation to the route would show JSON as a page, on the one
+     * browser that has to produce a file the user can carry away.
+     */
+    function saveConfigFile(text, name) {
+      saveFile([text], name, 'application/json;charset=utf-8')
     }
 
     /** Hold the next download back a moment, so the browser sees them one by one. */
@@ -1367,6 +1434,17 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         // bare sentence would be the only thing on screen for every row.
         const [favoriteTitle, setFavoriteTitle] = React.useState('')
 
+        // ---- 配置搬家：导出成一个文件带走，换设备时导入回来
+        // The picked file waits here as data until 确认覆盖 is pressed twice, so
+        // choosing a file never writes anything by itself.
+        const [configFile, setConfigFile] = React.useState(null)
+        const [configError, setConfigError] = React.useState('')
+        const [configBusy, setConfigBusy] = React.useState(false)
+        const [configTruncated, setConfigTruncated] = React.useState(0)
+        const [configAsk, setConfigAsk] = React.useState(false)
+        const configInputRef = React.useRef(null)
+        const configCancelRef = React.useRef(null)
+
         // ---- model services (stored outside the repository)
         const [settingsOpen, setSettingsOpen] = React.useState(false)
         const [settingsData, setSettingsData] = React.useState(null)
@@ -1546,6 +1624,133 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
             setSettingsError(err.message)
           } finally {
             setSettingsBusy(false)
+          }
+        }
+
+        // ------------------------------------------------------- 配置搬家
+
+        /**
+         * 导出：拿 Host 组装好的那份，再按同样的缩进写成文件。
+         *
+         * The bytes are re-printed here rather than saved as the response body,
+         * so the file always carries the documented two-space layout even if the
+         * transport ever changes; the format itself is decided in one place, the
+         * Host.
+         */
+        async function exportConfig() {
+          setConfigBusy(true)
+          setConfigError('')
+          try {
+            const data = await call('/config/export')
+            saveConfigFile(JSON.stringify(data, null, 2), configFileName())
+            notify('已导出配置文件')
+          } catch (err) {
+            setConfigError('导出没成功：' + err.message)
+          } finally {
+            setConfigBusy(false)
+          }
+        }
+
+        /**
+         * 文件里的常用提示词**实际会进来几条**。
+         *
+         * 契约是「按顺序取前 10 条、同一句话只留一条」，所以确认框不该先报「13 条」
+         * 再补一句「超出的不会进来」——那等于让人自己算一遍。这里按同一条规矩先算
+         * 出来：会进来几条写在正文里，丢掉的那几条写在下面。
+         */
+        function configImportCounts(list) {
+          const items = Array.isArray(list) ? list : []
+          const cap = Math.max(1, Number(favoriteLimit) || 10)
+          const head = items.slice(0, cap)
+          const seen = new Set()
+          let named = 0
+          for (const item of head) {
+            const text = String(item && item.text !== undefined && item.text !== null ? item.text : '').trim()
+            if (!text) continue
+            named += 1
+            seen.add(text)
+          }
+          return {
+            total: items.length,
+            limit: cap,
+            incoming: seen.size,
+            overLimit: Math.max(0, items.length - head.length),
+            duplicate: named - seen.size,
+          }
+        }
+
+        /** 丢掉的那几条是怎么丢的：一句白话，只列真的发生了的情况。 */
+        function configDroppedText(counts) {
+          const parts = []
+          if (counts.overLimit > 0) {
+            parts.push('还有 ' + counts.overLimit + ' 条超过 ' + counts.limit + ' 条上限，不会进来')
+          }
+          if (counts.duplicate > 0) {
+            parts.push('另有 ' + counts.duplicate + ' 条和前面的重复，只留第一条')
+          }
+          if (parts.length === 0) return ''
+          return '文件里共 ' + counts.total + ' 条常用提示词：' + parts.join('；') + '。'
+        }
+
+        /**
+         * 选好文件只是读进来看，不动任何东西：覆盖要再点一次，还要过一次确认。
+         * A file picked by mistake is the most likely thing to happen here, and
+         * it must cost nothing.
+         */
+        async function pickConfigFile(event) {
+          const files = (event && event.target && Array.from(event.target.files || [])) || []
+          // Cleared so picking the same file twice fires again.
+          if (event && event.target) event.target.value = ''
+          if (files.length === 0) return
+          setConfigError('')
+          setConfigTruncated(0)
+          setConfigFile(null)
+          setConfigAsk(false)
+          const file = files[0]
+          let text = ''
+          try {
+            text = await file.text()
+          } catch {
+            setConfigError('这个文件读不出来，请再选一次。')
+            return
+          }
+          let parsed = null
+          try {
+            parsed = JSON.parse(text)
+          } catch {
+            setConfigError('这不是配置文件：内容不是合法的 JSON，请选「导出配置文件」生成的那一份。')
+            return
+          }
+          const problem = configFileProblem(parsed)
+          if (problem) {
+            setConfigError(problem)
+            return
+          }
+          setConfigFile({ name: file.name || '配置文件', data: parsed })
+        }
+
+        /**
+         * 导入=整体替换。确认之后才发请求；Host 那边先校验再落盘，所以被拒的
+         * 文件不会留下半套配置。成功后重新读设置与常用提示词，界面立刻是新
+         * 的那一套，而不是等下次打开面板。
+         */
+        async function importConfig() {
+          if (!configFile) return
+          setConfigAsk(false)
+          setConfigBusy(true)
+          setConfigError('')
+          try {
+            const data = await call('/config/import', { method: 'POST', body: configFile.data })
+            setConfigFile(null)
+            setConfigTruncated(Number(data && data.favorites && data.favorites.truncated) || 0)
+            notify('配置已导入')
+            await loadSettings()
+            loadFavorites()
+            refreshCaps()
+          } catch (err) {
+            setConfigError('导入没成功：' + err.message)
+          } finally {
+            setConfigBusy(false)
           }
         }
 
@@ -2976,6 +3181,9 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                 h('div', { className: 'mw-label' }, '你想画什么'),
                 h('textarea', {
                   className: 'mw-ta', rows: 4, value: textPrompt, disabled: submitting,
+                  // 2000 是配置文件里一条常用提示词的上限。这里先截住，面板存得下的
+                  // 东西导入端就收得下——否则自己导出的文件会被自己拒掉。
+                  maxLength: 2000,
                   'aria-label': '你想画什么',
                   placeholder: '用大白话就行，例如：一只戴墨镜的橘猫坐在窗台上晒太阳，下午的光很暖',
                   onChange: (e) => writeDraft('text', e.target.value),
@@ -3232,6 +3440,8 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                 : null,
               h('textarea', {
                 className: 'mw-ta', rows: verbatim ? 6 : 3, value: editNote, disabled: submitting,
+                // 同上：存成常用提示词的那句话要和配置文件的上限一致。
+                maxLength: 2000,
                 'aria-label': verbatim ? '完整指令' : focusInput ? focusInput.label : isRetouch ? '再补充具体要求' : '想怎么合',
                 placeholder: verbatim
                   ? '例如：把图1里的人放到图2的沙滩上，保持原来的光线和肤色'
@@ -3695,6 +3905,111 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                       { className: 'mw-hint' },
                       '开着的时候，"这张是怎么改出来的"才能在图上看参考图；关掉能省空间，但旧图就再也对不上原图了。',
                     ),
+                  ),
+                  // ---- 配置搬家：换设备时把这一套地址和常用提示词带走
+                  // 放在现有设置项之后：导出的正是上面这几项，文件里没有别的东西。
+                  h(
+                    'div',
+                    { className: 'mw-field' },
+                    h('div', { className: 'mw-label' }, '配置'),
+                    h(
+                      'div',
+                      { className: 'mw-row', style: { marginTop: 4 } },
+                      h(
+                        'button',
+                        {
+                          type: 'button', className: 'mw-btn', 'aria-label': '导出配置文件',
+                          disabled: settingsBusy || configBusy, onClick: exportConfig,
+                        },
+                        '导出配置文件',
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button', className: 'mw-btn', 'aria-label': '从文件导入',
+                          disabled: settingsBusy || configBusy,
+                          onClick: () => configInputRef.current && configInputRef.current.click(),
+                        },
+                        '从文件导入',
+                      ),
+                      h('input', {
+                        ref: configInputRef, type: 'file', accept: 'application/json,.json',
+                        style: { display: 'none' }, onChange: pickConfigFile,
+                        'aria-label': '选择配置文件',
+                      }),
+                    ),
+                    // 覆盖会把本机这一套整个换掉，所以先把文件里的内容摆出来：
+                    // 选错文件、拿到别人的文件，在这一步就能看出来。
+                    configFile
+                      ? h(
+                          'div',
+                          { className: 'mw-note', style: { marginTop: 8 } },
+                          h('div', null, '要导入的文件：' + configFile.name),
+                          h('div', null, '导出时间：' + fileTimeText(configFile.data.exportedAt)),
+                          h(
+                            'div',
+                            null,
+                            '队列服务地址：' + (configFile.data.settings.imageBaseUrl || '文件里没填'),
+                          ),
+                          h(
+                            'div',
+                            null,
+                            '模型服务地址（回滚用）：' + (configFile.data.settings.imageSyncBaseUrl || '文件里没填'),
+                          ),
+                          h(
+                            'div',
+                            null,
+                            '提示词服务地址：' + (configFile.data.settings.llmBaseUrl || '文件里没填'),
+                          ),
+                          h('div', null, '模型名：' + (configFile.data.settings.llmModel || '文件里没填')),
+                          h(
+                            'div',
+                            null,
+                            '常用提示词：' +
+                              (Array.isArray(configFile.data.favorites) ? configFile.data.favorites.length : 0) +
+                              ' 条',
+                          ),
+                          h(
+                            'div',
+                            { className: 'mw-row', style: { marginTop: 8 } },
+                            h(
+                              'button',
+                              {
+                                type: 'button', className: 'mw-btn primary', 'aria-label': '确认覆盖本机配置',
+                                disabled: configBusy, onClick: () => setConfigAsk(true),
+                              },
+                              '确认覆盖',
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button', className: 'mw-btn', 'aria-label': '换一个文件',
+                                disabled: configBusy, onClick: () => setConfigFile(null),
+                              },
+                              '换一个文件',
+                            ),
+                          ),
+                        )
+                      : h(
+                          'div',
+                          { className: 'mw-hint' },
+                          '导出得到一份 .json 文件，里面是上面这 9 项和常用提示词（导出端自己的保存目录不带走）。' +
+                            '导入会把本机这一套整个换掉，不是合并。',
+                        ),
+                    // 这条错误是异步出现的（读完文件、或被服务端拒了），
+                    // role=alert 让读屏软件把它念出来，而不是只留在屏上。
+                    configError ? h('div', { className: 'mw-err', role: 'alert' }, configError) : null,
+                    configTruncated > 0
+                      ? h(
+                          'div',
+                          { className: 'mw-warn' },
+                          '文件里的常用提示词超过上限，只导入了前 ' +
+                            favoriteLimit +
+                            ' 条，其余 ' +
+                            configTruncated +
+                            ' 条没有进来。',
+                        )
+                      : null,
                   ),
                   h(
                     'div',
@@ -5251,6 +5566,65 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           ),
         )
 
+        // ---- 导入配置：第二次确认。选文件不算确认，点「确认覆盖」也还没写，
+        // 真正替换本机这一套的是这里，所以默认焦点落在「不导入」。
+        // 条数用「实际会进来多少」：文件 13 条时说的是 10 条，丢掉的那几条在下面一行。
+        const configCounts = configImportCounts(configFile ? configFile.data.favorites : [])
+        // 丢掉的那几条只在真的在问的时候才说；没有丢的就整行不出现。
+        const configDropped = configAsk && configFile ? configDroppedText(configCounts) : ''
+        const configConfirmDialog = h(
+          Modal,
+          {
+            open: configAsk,
+            className: 'mw-dlg',
+            labelledBy: 'glow-config-import-title',
+            initialFocus: configCancelRef,
+            onClose: () => setConfigAsk(false),
+          },
+          h(
+            'div',
+            { className: 'mw-dlghead' },
+            h('h1', { className: 'mw-dlgtitle', id: 'glow-config-import-title' }, '要用这份文件覆盖本机配置吗'),
+          ),
+          h(
+            'div',
+            { className: 'mw-dlgbody' },
+            h(
+              'p',
+              { style: { margin: '0 0 10px' } },
+              // 只有真的在问的时候才写这几句：对话框开着才有覆盖这回事。
+              configAsk && configFile
+                ? '会覆盖本机 9 项配置与 ' +
+                    configCounts.incoming +
+                    ' 条常用提示词：原来的地址、模型名和这些提示词都会被替换，换完不能撤回。'
+                : '',
+            ),
+            configDropped
+              ? h('p', { className: 'mw-hint', style: { margin: 0 } }, configDropped)
+              : null,
+          ),
+          h(
+            'div',
+            { className: 'mw-dlgfoot' },
+            h(
+              'button',
+              {
+                type: 'button', className: 'mw-btn', ref: configCancelRef,
+                onClick: () => setConfigAsk(false),
+              },
+              '不导入',
+            ),
+            h(
+              'button',
+              {
+                type: 'button', className: 'mw-btn danger', 'aria-label': '确认用文件覆盖本机配置',
+                onClick: importConfig,
+              },
+              '覆盖本机配置',
+            ),
+          ),
+        )
+
         return h(
           'div',
           // `data-glow-root` + tabIndex -1 give the window-wide notice somewhere
@@ -5281,6 +5655,7 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           sizeSheet,
           deleteDialog,
           favoriteDeleteDialog,
+          configConfirmDialog,
           settingsDialog(),
           viewerNode,
         )

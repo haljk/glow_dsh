@@ -16,6 +16,10 @@
  *   5. 提交阶段有总预算 — a task that cannot reach the queue fails in about 30 秒
  *      instead of six minutes, says why, and keeps its request so the very same
  *      body can be sent again with one click, under the same Idempotency-Key.
+ *   6. 配置搬家是整体替换 — /config/export hands over one JSON file with a
+ *      download name, /config/import replaces both settings.json and
+ *      favorites.json on disk, and a file that is refused leaves both files
+ *      exactly as they were. No half-imported machine.
  *
  * A fake image service, a throwaway HOME and a throwaway output directory are
  * used throughout, so nothing here touches the user's real settings, gallery or
@@ -69,6 +73,18 @@ let downloads = 0
 const downloadLog = []
 
 /**
+ * 第 3 节用的仪器：插件第一次取 `result-2.png` 是第一轮，第二次来取就说明它
+ * 正在重试。重试是**插件自己的节奏**（轮询间隔），测试端没法准确掐住那一刻，
+ * 所以把「撤掉阻断 + 拍下重试前的取图日志与已写下的图」放在这一次请求里做：
+ * 请求到达 → 撤阻断 → 返回图片 → 插件接着落盘。顺序由 HTTP 请求本身保证，
+ * 不再依赖「3 秒阻断窗口」和轮询时机这种会飘的东西。
+ */
+let onRetryFetch = null
+const retrySnapshots = []
+
+const result2Count = () => downloadLog.filter((url) => /\/result-2\.png$/.test(url)).length
+
+/**
  * Every POST this service received, in order, with the Idempotency-Key it
  * carried. A retry is only safe while that key stays the same, so the check has
  * to see what actually left the plugin.
@@ -85,6 +101,11 @@ const service = http.createServer((req, res) => {
     }
 
     if (req.method === 'GET' && /\/result(-2)?\.png$/.test(url)) {
+      if (typeof onRetryFetch === 'function' && /\/result-2\.png$/.test(url) && result2Count() === 1) {
+        const hook = onRetryFetch
+        onRetryFetch = null
+        retrySnapshots.push(hook())
+      }
       downloads += 1
       downloadLog.push(url)
       res.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG_BYTES.length })
@@ -274,10 +295,14 @@ function stampAt(ms) {
  * the task stays in flight for a retry. That is the "saved, then the rest of the
  * run broke" state, reached from the outside without patching the plugin.
  *
- * Only the seconds the first attempt can start in are blocked, and the caller
- * removes them as soon as that attempt has written its picture, so the retry
- * itself is never blocked.
+ * The window is deliberately much wider than the attempt itself (a couple of
+ * minutes rather than a few seconds): its *length* must never be part of the
+ * reasoning, because a busy machine can take longer than a narrow window and
+ * then the first attempt would simply succeed. It is the caller that takes the
+ * block away — at the moment the plugin comes back for the missing picture,
+ * which is a fact the test can observe instead of a moment it has to guess.
  */
+const BLOCK_WINDOW_SECONDS = 120
 function blockSidecarWrites(seconds, seed) {
   const made = []
   const now = Date.now()
@@ -378,31 +403,55 @@ check(
 // The second slot's sidecar write is blocked, so the first attempt saves slot 0
 // completely and then breaks on slot 1 — the task stays in flight and the batch
 // is collected a second time.
+//
+// 这里的判断全部改成**事件驱动**，不再看阻断窗口有多长、也不猜重试在哪一刻发生：
+//   ① 阻断窗口开到 2 分钟，足够宽，第一轮必定失败；
+//   ② 插件第二次来取 result-2.png 就算「它开始重试了」——就在那次请求里撤掉阻断、
+//      记下此刻的取图日志与已经写下的图（这份快照就是「第一轮的状态」）；
+//   ③ 之后等任务变成 done（上限放宽到 60 秒），再断言重试只取、只写了一张。
 const BLOCKED_SEED = 12
-const blocked = blockSidecarWrites(3, BLOCKED_SEED)
+const blocked = blockSidecarWrites(BLOCK_WINDOW_SECONDS, BLOCKED_SEED)
 const attempt = await call('/generate', { prompt: '黄昏的窗台', size: '1024x1024', n: 2 })
 check('批量任务被受理', attempt.status === 200, attempt.text)
 const jobId = attempt.json?.job?.id
 check('拿到任务号', Boolean(jobId), attempt.text)
 
-const savedOne = await waitFor(
-  () => (fs.readdirSync(out).some((name) => name.endsWith(`-${BLOCKED_SEED}.png`)) ? true : null),
-  10000,
-)
-check('第一轮先写下了一张图', Boolean(savedOne), JSON.stringify(fs.readdirSync(out)))
-const downloadsBeforeRetry = downloads
-// 用「取过哪些地址」判断，而不是计数器：重试期间可能刚好有一次在飞的请求落下来，
-// 计数器会让这条断言时红时绿（验收时复现过），地址表不会。
-const logBeforeRetry = downloadLog.slice()
-check('第一轮把两张图都下载了', downloadsBeforeRetry === 2, String(downloadsBeforeRetry))
-const namesBeforeRetry = fs.readdirSync(out).filter((name) => name.endsWith('.png'))
-for (const target of blocked) fs.rmSync(target, { recursive: true, force: true })
+onRetryFetch = () => {
+  const snapshot = {
+    // 这一次请求还没记进地址表，所以快照正好停在第一轮的两张图上。
+    log: downloadLog.slice(),
+    pngs: fs.readdirSync(out).filter((name) => name.endsWith('.png')),
+  }
+  for (const target of blocked) fs.rmSync(target, { recursive: true, force: true })
+  return snapshot
+}
 
 const done = await waitFor(async () => {
   const job = await findJob(jobId)
   return job && job.status === 'done' ? job : null
-}, 30000)
+}, 60000)
 check('重试之后任务完成', Boolean(done), JSON.stringify(done && done.status))
+
+const retrySnapshot = retrySnapshots[0] || null
+check(
+  '这一节真的走了「第一轮失败、第二轮补上」这条路（阻断窗口足够宽）',
+  Boolean(retrySnapshot),
+  `重试取图 ${retrySnapshots.length} 次 / ${JSON.stringify(downloadLog)}`,
+)
+const firstAttemptLog = (retrySnapshot && retrySnapshot.log) || []
+check(
+  '第一轮把两张图都下载了',
+  firstAttemptLog.length === 2 &&
+    firstAttemptLog.some((url) => /\/result\.png$/.test(url)) &&
+    firstAttemptLog.some((url) => /\/result-2\.png$/.test(url)),
+  JSON.stringify(firstAttemptLog),
+)
+check(
+  '第一轮先写下了缺的那一张的图（只是旁车没写成）',
+  Boolean(retrySnapshot) && retrySnapshot.pngs.some((name) => name.endsWith(`-${BLOCKED_SEED}.png`)),
+  JSON.stringify((retrySnapshot && retrySnapshot.pngs) || []),
+)
+
 const items = (done && done.items) || []
 check('重试仍然返回两张可展示的结果', items.length === 2, JSON.stringify(items.map((item) => item.name)))
 check(
@@ -418,15 +467,23 @@ check(
   JSON.stringify([...rows].map(([slot, list]) => [slot, list.map((meta) => meta.name)])),
 )
 check('第一张图没有重复入库', (rows.get(0) || []).length === 1, JSON.stringify(rows.get(0)))
-// 用「取过哪些地址」判断，而不是计数器：重试期间可能刚好有一次在飞的请求落下来，
-// 计数器会让这条断言时红时绿（验收时复现过），地址表不会。
-const retryLog = downloadLog.slice(logBeforeRetry.length)
+// 重试期间的取图日志：只该有缺的那一张，result.png 一次都不许再出现。
+const retryLog = downloadLog.slice(firstAttemptLog.length)
 check(
   '重试只取了缺的那一张',
   retryLog.length === 1 && /result-2\.png$/.test(retryLog[0]),
   JSON.stringify(retryLog),
 )
-check('重试只补写了缺的那一张', pngs() === namesBeforeRetry.length + 1, `png=${pngs()}`)
+check(
+  '重试没有再取已经存好的那一张',
+  !retryLog.some((url) => /\/result\.png$/.test(url)),
+  JSON.stringify(retryLog),
+)
+check(
+  '重试只补写了缺的那一张',
+  pngs() === (retrySnapshot ? retrySnapshot.pngs.length + 1 : -1),
+  `png=${pngs()} / 重试前 ${retrySnapshot ? retrySnapshot.pngs.length : '?'}`,
+)
 
 const firstRow = (rows.get(0) || [])[0]
 check(
@@ -1190,8 +1247,288 @@ check(
   response.text,
 )
 
-// -------------------------------------------------------------------- 收尾
+// ================================================== 6) 配置搬家是整体替换
 
+// 这一节最后跑：它会把 settings.json 与 favorites.json 都换掉，前面几节依赖的
+// 地址和那 10 条常用提示词就都不在了。
+const SETTINGS_ON_DISK = path.join(home, '.glow', 'settings.json')
+
+/** 一个文件的当前内容；不存在就是 null，这样"没写"和"清空"能分开。 */
+function rawOf(file) {
+  try {
+    return fs.readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+/** 磁盘上的常用提示词条目，按文件里写的顺序。 */
+function favoriteItemsOnDisk() {
+  try {
+    const parsed = JSON.parse(rawOf(FAVORITES) || '{}')
+    return Array.isArray(parsed.items) ? parsed.items : []
+  } catch {
+    return []
+  }
+}
+
+response = await fetch(`${base}/config/export`)
+const exportText = await response.text()
+check('导出返回 200', response.status === 200, `${response.status} ${exportText.slice(0, 120)}`)
+check(
+  '导出的类型是 JSON + utf-8',
+  String(response.headers.get('content-type') || '') === 'application/json; charset=utf-8',
+  String(response.headers.get('content-type')),
+)
+const disposition = String(response.headers.get('content-disposition') || '')
+check(
+  '导出带下载头，文件名是 ASCII 的时间戳',
+  /^attachment; filename="glow-config-\d{8}-\d{4}\.json"$/.test(disposition),
+  disposition,
+)
+let exportFile = null
+try {
+  exportFile = JSON.parse(exportText)
+} catch {
+  /* 下面几条会把问题指出来 */
+}
+check('导出的内容是完整的配置文件', exportFile?.format === 'glow-config' && exportFile?.version === 1, exportText.slice(0, 120))
+check('导出正好 9 项设置', Object.keys(exportFile?.settings || {}).length === 9, JSON.stringify(Object.keys(exportFile?.settings || {})))
+check('导出是两空格缩进（人也能看）', exportText.startsWith('{\n  "format": "glow-config"'), exportText.slice(0, 40))
+check(
+  '导出的常用提示词不带本机 id',
+  Array.isArray(exportFile?.favorites) && exportFile.favorites.length === 10 && exportFile.favorites.every((item) => !('id' in item)),
+  JSON.stringify(exportFile?.favorites && exportFile.favorites.slice(0, 2)),
+)
+check(
+  '导出的每条都是名字 + 原话 + 模式',
+  Array.isArray(exportFile?.favorites) &&
+    exportFile.favorites.every(
+      (item) => typeof item.title === 'string' && item.title && typeof item.text === 'string' && item.text &&
+        (item.mode === 'text2image' || item.mode === 'image2image'),
+    ),
+  JSON.stringify(exportFile?.favorites && exportFile.favorites.slice(0, 2)),
+)
+
+// 一份从"另一台设备"拿来的文件：地址换掉、常用提示词只剩两条、还带一个
+// 别处的保存目录。source 是 android —— 导入方不该要求它必须是 dsh。
+const IMPORT_SETTINGS = {
+  imageApiMode: 'queue',
+  imageBaseUrl: `${serviceUrl}/v2`,
+  imageSyncBaseUrl: `${serviceUrl}/v2-sync`,
+  llmBaseUrl: `${serviceUrl}/v2-llm`,
+  llmModel: 'imported-model',
+  outputDir: 'D:\\别的设备\\glow',
+  imageTimeoutMs: 300000,
+  llmTimeoutMs: 60000,
+  keepReferenceCopies: false,
+}
+const IMPORT_FILE = {
+  format: 'glow-config',
+  version: 1,
+  exportedAt: '2026-12-03T19:05:00.000Z',
+  source: 'android',
+  settings: IMPORT_SETTINGS,
+  favorites: [
+    { title: '导入的一条', text: '导入的原话一', mode: 'image2image' },
+    { title: '导入的二条', text: '导入的原话二', mode: 'text2image' },
+  ],
+}
+const settingsBefore = rawOf(SETTINGS_ON_DISK)
+const favoritesBefore = rawOf(FAVORITES)
+check('导入前磁盘上有 10 条常用提示词（说明下面不是白捡的）', favoriteItemsOnDisk().length === 10, String(favoriteItemsOnDisk().length))
+
+response = await call('/config/import', IMPORT_FILE)
+check('导入返回 200', response.status === 200, `${response.status} ${response.text}`)
+check('响应写明已导入', response.json?.ok === true, response.text)
+check(
+  '响应带回新的 9 项设置',
+  Object.keys(response.json?.settings || {}).length === 9 && response.json?.settings?.llmModel === 'imported-model',
+  JSON.stringify(response.json?.settings),
+)
+check(
+  '响应带回条数与截断数',
+  response.json?.favorites?.count === 2 && response.json?.favorites?.truncated === 0,
+  JSON.stringify(response.json?.favorites),
+)
+
+let settingsOnDisk = null
+try {
+  settingsOnDisk = JSON.parse(rawOf(SETTINGS_ON_DISK) || '{}')
+} catch {
+  /* 下面几条会指出来 */
+}
+check(
+  '磁盘上的 settings.json 真的被替换',
+  settingsOnDisk?.llmModel === 'imported-model' && settingsOnDisk?.imageBaseUrl === IMPORT_SETTINGS.imageBaseUrl,
+  JSON.stringify(settingsOnDisk),
+)
+check(
+  '导入把 9 项都写进了 settings.json',
+  Object.keys(settingsOnDisk || {}).sort().join(',') === Object.keys(IMPORT_SETTINGS).sort().join(','),
+  JSON.stringify(Object.keys(settingsOnDisk || {})),
+)
+check(
+  '导出端的保存目录没有跟过来',
+  settingsOnDisk?.outputDir !== IMPORT_SETTINGS.outputDir,
+  String(settingsOnDisk?.outputDir),
+)
+check(
+  '原来的地址确实被换掉了',
+  settingsOnDisk?.imageBaseUrl !== settingsBefore && settingsOnDisk?.imageBaseUrl !== serviceUrl,
+  String(settingsOnDisk?.imageBaseUrl),
+)
+
+const importedItems = favoriteItemsOnDisk()
+check('磁盘上的 favorites.json 只剩导入的那两条', importedItems.length === 2, JSON.stringify(importedItems.map((item) => item.title)))
+check(
+  '导入的条目按文件里的顺序写下',
+  importedItems.map((item) => item.title).join('/') === '导入的一条/导入的二条',
+  JSON.stringify(importedItems.map((item) => item.title)),
+)
+check(
+  '导入的条目带上了名字、原话与模式',
+  importedItems[0]?.text === '导入的原话一' && importedItems[0]?.mode === 'image2image' &&
+    importedItems[1]?.mode === 'text2image',
+  JSON.stringify(importedItems),
+)
+check(
+  '导入的条目是本机新编的 id',
+  importedItems.every((item) => typeof item.id === 'string' && item.id.length > 0),
+  JSON.stringify(importedItems.map((item) => item.id)),
+)
+
+response = await call('/favorites')
+check(
+  '读接口拿到的是导入后的两条',
+  response.json?.items?.length === 2 && response.json.items[0].title === '导入的一条',
+  response.text,
+)
+response = await call('/settings')
+check('读设置拿到的是导入后的地址', response.json?.settings?.llmModel === 'imported-model', response.text)
+
+// 被拒的文件一个字都不许写。
+const settingsNow = rawOf(SETTINGS_ON_DISK)
+const favoritesNow = rawOf(FAVORITES)
+const REFUSED = [
+  ['format 不是 glow-config', { ...IMPORT_FILE, format: 'glow-theme' }],
+  ['版本号来自更新的版本', { ...IMPORT_FILE, version: 2 }],
+  ['地址不是 http(s)', { ...IMPORT_FILE, settings: { ...IMPORT_SETTINGS, llmBaseUrl: 'ftp://example.com' } }],
+  ['常用提示词没有名字', { ...IMPORT_FILE, favorites: [{ text: '没有名字的一句' }] }],
+  ['标题超过 40 个字', { ...IMPORT_FILE, favorites: [{ title: '长'.repeat(41), text: '一句' }] }],
+  ['原话超过 2000 个字', { ...IMPORT_FILE, favorites: [{ title: '很长', text: '字'.repeat(2001) }] }],
+  ['常用提示词不是列表', { ...IMPORT_FILE, favorites: { title: '不是列表' } }],
+]
+for (const [name, bad] of REFUSED) {
+  response = await call('/config/import', bad)
+  check(`${name}时返回 400`, response.status === 400, `${response.status} ${response.text}`)
+  check(
+    `${name}时磁盘一个字都没写`,
+    rawOf(SETTINGS_ON_DISK) === settingsNow && rawOf(FAVORITES) === favoritesNow,
+    '被拒绝的文件改写了磁盘',
+  )
+  check(`${name}时错误信息是中文`, /[\u4e00-\u9fa5]/.test(String(response.json?.error || '')), response.text)
+}
+
+response = await call('/config/import', { ...IMPORT_FILE, format: 'glow-theme' })
+check('拒绝时说明 format 应该是什么', String(response.json?.error || '').includes('glow-config'), response.text)
+response = await call('/config/import', { ...IMPORT_FILE, version: 2 })
+check('拒绝时说明文件来自更新的版本', String(response.json?.error || '').includes('这份文件来自更新的版本'), response.text)
+response = await call('/config/import', { ...IMPORT_FILE, settings: { ...IMPORT_SETTINGS, llmBaseUrl: 'ftp://x' } })
+check(
+  '拒绝时点名是哪个设置项',
+  String(response.json?.error || '').includes('llmBaseUrl'),
+  response.text,
+)
+
+// 超过上限按顺序截断，多余的条数写在响应里。
+response = await call('/config/import', {
+  ...IMPORT_FILE,
+  favorites: Array.from({ length: 13 }, (_, index) => ({ title: `第${index + 1}条`, text: `第${index + 1}条原话` })),
+})
+check('超上限的文件仍然导入成功', response.status === 200, `${response.status} ${response.text}`)
+check('超上限时只留 10 条', response.json?.favorites?.count === 10, JSON.stringify(response.json?.favorites))
+check('超上限时响应给出截断数', response.json?.favorites?.truncated === 3, JSON.stringify(response.json?.favorites))
+check('磁盘上也只留了 10 条', favoriteItemsOnDisk().length === 10, String(favoriteItemsOnDisk().length))
+check(
+  '留下的是文件里靠前的 10 条',
+  favoriteItemsOnDisk().map((item) => item.title).join('/') === Array.from({ length: 10 }, (_, index) => `第${index + 1}条`).join('/'),
+  JSON.stringify(favoriteItemsOnDisk().map((item) => item.title)),
+)
+
+// ---- 写不进去时：两份文件都得回到导入前（全或无）
+// 用「同名目录占住路径」让那次写必然失败，这是从外面能造出来的真实写失败，
+// 不用改插件、也不用只读目录（Windows 上目录的只读属性对新建文件无效）。
+const favoritesBeforeFailedImport = rawOf(FAVORITES)
+const settingsBytesBeforeFailure = rawOf(SETTINGS_ON_DISK)
+fs.rmSync(SETTINGS_ON_DISK, { force: true })
+fs.mkdirSync(SETTINGS_ON_DISK, { recursive: true })
+response = await call('/config/import', {
+  ...IMPORT_FILE,
+  favorites: [{ title: '不该进来的', text: '不该进来的一句' }],
+})
+check('设置文件写不进去时导入返回 500', response.status === 500, `${response.status} ${response.text}`)
+check(
+  '失败时明确说已恢复到导入前的状态',
+  String(response.json?.error || '').includes('已恢复到导入前的状态'),
+  response.text,
+)
+check(
+  '设置写不进去时常用提示词一个字节都没动',
+  rawOf(FAVORITES) === favoritesBeforeFailedImport,
+  'favorites.json 被改写了',
+)
+check(
+  '设置那条路径上还是原来的东西（没被写成半截）',
+  fs.statSync(SETTINGS_ON_DISK).isDirectory(),
+  '设置文件被换成了普通文件',
+)
+
+// 反过来再验一次「已经写下去的那份会被恢复」：设置先写成功、常用提示词写失败，
+// 磁盘上的 settings.json 必须回到导入前，面板里的值也不能变。
+fs.rmSync(SETTINGS_ON_DISK, { recursive: true, force: true })
+fs.writeFileSync(SETTINGS_ON_DISK, settingsBytesBeforeFailure, 'utf8')
+const settingsBeforeRollback = rawOf(SETTINGS_ON_DISK)
+fs.rmSync(FAVORITES, { force: true })
+fs.mkdirSync(FAVORITES, { recursive: true })
+response = await call('/config/import', {
+  ...IMPORT_FILE,
+  settings: { ...IMPORT_SETTINGS, llmModel: '写到一半的模型名' },
+})
+check('常用提示词写不进去时导入返回 500', response.status === 500, `${response.status} ${response.text}`)
+check(
+  '失败时照样说已恢复到导入前的状态',
+  String(response.json?.error || '').includes('已恢复到导入前的状态'),
+  response.text,
+)
+check(
+  '已经写下去的 settings.json 被恢复成导入前的内容',
+  rawOf(SETTINGS_ON_DISK) === settingsBeforeRollback,
+  `${rawOf(SETTINGS_ON_DISK)}`,
+)
+response = await call('/settings')
+check(
+  '面板里的设置也没有变成文件里的那一套',
+  response.json?.settings?.llmModel === 'imported-model',
+  response.text,
+)
+check('半截导入没有留下临时文件', !fs.existsSync(`${FAVORITES}.scratch`), '留下了 favorites.json.scratch')
+
+// 收尾：把目录换回普通文件，后面的跨站检查还要读它。
+fs.rmSync(FAVORITES, { recursive: true, force: true })
+fs.writeFileSync(FAVORITES, favoritesBeforeFailedImport, 'utf8')
+
+// 这是个能换掉整套配置的接口：跨站请求必须进不来，读取也一样。
+const crossPost = await fetch(`${base}/config/import`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(IMPORT_FILE),
+})
+check('导入不带 x-glow 头时被拒', crossPost.status === 403, String(crossPost.status))
+const crossGet = await fetch(`${base}/config/export`, { headers: { 'sec-fetch-site': 'cross-site' } })
+check('跨站读导出被拒', crossGet.status === 403, String(crossGet.status))
+
+// -------------------------------------------------------------------- 收尾
 server.close()
 service.close()
 fs.rmSync(out, { recursive: true, force: true })

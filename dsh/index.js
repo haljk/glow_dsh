@@ -21,7 +21,7 @@
  * enforces — see docs/DETAIL.md for the probe results.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import http from 'node:http'
@@ -265,6 +265,262 @@ const FAVORITES_FILE = 'favorites.json'
 const MAX_FAVORITES = 10
 /** A saved prompt is picked by its name, so the name has to fit one line. */
 const MAX_FAVORITE_TITLE = 40
+/**
+ * A saved prompt is one sentence to reuse, not a document. The cap also keeps
+ * a config file small enough that a person can open it and read it — which is
+ * the whole reason the transfer is a file instead of a QR code.
+ */
+const MAX_FAVORITE_TEXT = 2000
+
+/**
+ * What a transferred file says about itself. `format` is what tells a Glow file
+ * apart from some other JSON picked by mistake, and `version` is what lets a
+ * file written by a newer app be refused instead of half-read.
+ *
+ * The nine settings in the file are exactly the ones the panel may edit — see
+ * `EDITABLE_FIELDS`. One list, so a setting cannot be added to the panel and
+ * forgotten in the file (or the other way round).
+ */
+const CONFIG_FORMAT = 'glow-config'
+const CONFIG_VERSION = 1
+const CONFIG_SOURCE = 'dsh'
+const CONFIG_SETTINGS_FIELDS = EDITABLE_FIELDS
+
+/** Address settings, said the way the panel says them, for error messages. */
+const CONFIG_URL_LABELS = {
+  imageBaseUrl: '队列服务地址',
+  imageSyncBaseUrl: '模型服务地址（回滚用）',
+  llmBaseUrl: '提示词服务地址',
+}
+
+/**
+ * A value as an error message shows it: `true` without quotes, a string with
+ * them, `空` when the key is missing — so "收到 true" and "收到 \"1\"" say the
+ * thing the file actually holds instead of what `Number()` made of it.
+ */
+function configValueText(value) {
+  if (value === undefined) return '空'
+  if (value === null) return 'null'
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+/**
+ * What the user counts as a character.
+ *
+ * A rare hanzi is two UTF-16 units, and a family emoji is four emoji joined by
+ * three zero-width joiners — seven code points that everyone reads as *one*
+ * character. Counting code points therefore told a user with 30 emoji in a
+ * title that they had typed 210, and refused the title. `Intl.Segmenter` is
+ * what knows better; without it the count falls back to code points, which is
+ * the closest a plain JS runtime gets.
+ */
+const graphemeSegmenter = (() => {
+  try {
+    return typeof Intl === 'object' && typeof Intl.Segmenter === 'function'
+      ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+      : null
+  } catch {
+    return null
+  }
+})()
+
+function textLength(text) {
+  const value = String(text === undefined || text === null ? '' : text)
+  if (!graphemeSegmenter) return [...value].length
+  let count = 0
+  for (const entry of graphemeSegmenter.segment(value)) count += 1
+  return count
+}
+
+/**
+ * The first `max` characters of a string, counted the same way `textLength`
+ * counts them — used to derive a name from a prompt without splitting an emoji
+ * in half.
+ */
+function graphemePrefix(text, max) {
+  const value = String(text === undefined || text === null ? '' : text)
+  if (!graphemeSegmenter) return [...value].slice(0, max).join('')
+  let kept = ''
+  let count = 0
+  for (const entry of graphemeSegmenter.segment(value)) {
+    if (count >= max) break
+    kept += entry.segment
+    count += 1
+  }
+  return kept
+}
+
+/**
+ * One saved prompt, checked. 存为常用 and the import file both come through
+ * here, so a file this app wrote is never refused by this app: the rules (a
+ * name that fits one line, text that is not empty, a mode from the same two
+ * values) are written down once, in one place.
+ *
+ * `label` is how an error names the entry it is about — "第 3 条常用提示词" for a
+ * file, nothing for the panel's own button. `fromFile` changes one sentence:
+ * "先给这条起个名字" is an instruction to someone holding a keyboard, which is
+ * useless when the missing name came in a file.
+ */
+function readFavoriteDraft(raw, options = {}) {
+  const where = options.label ? `${options.label}：` : ''
+  const fromFile = options.fromFile === true
+  const title = String(raw?.title ?? '').trim()
+  const text = String(raw?.text ?? '').trim()
+  if (!text) throw new HttpError(400, `${where}提示词是空的`)
+  if (!title) {
+    throw new HttpError(
+      400,
+      fromFile ? `${where}这条没有名字（title 必填，最多 ${MAX_FAVORITE_TITLE} 个字）` : `${where}先给这条起个名字`,
+    )
+  }
+  if (textLength(title) > MAX_FAVORITE_TITLE) {
+    throw new HttpError(400, `${where}标题最多 ${MAX_FAVORITE_TITLE} 个字（收到 ${textLength(title)} 个字）`)
+  }
+  if (textLength(text) > MAX_FAVORITE_TEXT) {
+    throw new HttpError(400, `${where}提示词最多 ${MAX_FAVORITE_TEXT} 个字（收到 ${textLength(text)} 个字）`)
+  }
+  // The panel's own save only ever sends one of the two modes, so an unknown
+  // value is read as 文生图 there. A file was written by something else: guessing
+  // would quietly downgrade an image prompt to text only, so it is refused.
+  if (options.strictMode === true && raw?.mode !== undefined && raw?.mode !== null && raw?.mode !== '') {
+    if (raw.mode !== 'text2image' && raw.mode !== 'image2image') {
+      throw new HttpError(400, `${where}mode 只能是 text2image 或 image2image（收到 "${raw.mode}"）`)
+    }
+  }
+  return { title, text, mode: raw?.mode === 'image2image' ? 'image2image' : 'text2image' }
+}
+
+/**
+ * One config file as data: what it claims about itself, the nine settings, and
+ * the prompts without their local ids. Pure, so the route has nothing left to
+ * decide and a check can compare two files instead of two screens.
+ *
+ * `at` is the moment written into the file, injectable so an assertion can pin
+ * the exact text instead of matching a pattern.
+ */
+function buildConfigExport(input = {}) {
+  const data = input && typeof input === 'object' ? input : {}
+  const settings = data.settings && typeof data.settings === 'object' ? data.settings : {}
+  const favorites = Array.isArray(data.favorites) ? data.favorites : []
+  const at = data.at instanceof Date ? data.at : new Date(Number(data.at) || Date.now())
+  const exported = {}
+  for (const field of CONFIG_SETTINGS_FIELDS) {
+    // A field with no value would vanish from the JSON, and a file that is one
+    // key short is not the file the Android side was told to expect.
+    exported[field] = settings[field] === undefined ? DEFAULTS[field] : settings[field]
+  }
+  return {
+    format: CONFIG_FORMAT,
+    version: CONFIG_VERSION,
+    exportedAt: at.toISOString(),
+    source: CONFIG_SOURCE,
+    settings: exported,
+    favorites: favorites
+      .map((item) => ({
+        // An entry saved before names existed still has to travel. The file's
+        // rule is "every prompt has a name", so its own first words become the
+        // name; the wording itself is not touched.
+        title: String(item?.title ?? '').trim() || graphemePrefix(String(item?.text ?? '').trim(), MAX_FAVORITE_TITLE),
+        text: String(item?.text ?? '').trim(),
+        mode: item?.mode === 'image2image' ? 'image2image' : 'text2image',
+      }))
+      .filter((item) => item.text),
+  }
+}
+
+/**
+ * A config file read into "what this machine would then have". Pure: it writes
+ * nothing, so the very same bytes can be previewed, refused, or applied.
+ *
+ * Replacement, not merging: a setting the file leaves out goes back to the
+ * documented default, so what one machine ends up with is decided by the file
+ * alone — not by whatever it happened to hold before. `outputDir` is the one
+ * exception, because it is the exporting machine's own folder.
+ */
+function applyConfigImport(payload, options = {}) {
+  const data = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}
+  const local = options.local && typeof options.local === 'object' ? options.local : DEFAULTS
+  const at = Number(options.at) || Date.now()
+  if (data.format !== CONFIG_FORMAT) {
+    const got = data.format === undefined ? '空' : `"${data.format}"`
+    throw new HttpError(400, `这份文件不是阁楼的配置（format 应为 "${CONFIG_FORMAT}"，收到 ${got}）`)
+  }
+  // `version` 必须是 JSON 数字整数。`Number(data.version)` 会把 `true` 和 `"1"` 都
+  // 变成 1，读起来像「能对上」，其实是猜的——契约写的是整数，就只认整数。
+  const version = data.version
+  if (version === undefined || version === null) {
+    throw new HttpError(400, '这份文件没有写版本号（version 应为整数 1），没法确认它和这一版对不对得上')
+  }
+  if (typeof version !== 'number' || !Number.isInteger(version)) {
+    throw new HttpError(
+      400,
+      `这份文件的 version 必须是整数（收到 ${configValueText(version)}）：` +
+        `version 是文件格式的版本号，当前是 ${CONFIG_VERSION}`,
+    )
+  }
+  if (version < 1) {
+    throw new HttpError(400, `这份文件的 version 必须是整数，且从 1 开始（收到 ${version}）`)
+  }
+  if (version > CONFIG_VERSION) {
+    throw new HttpError(
+      400,
+      `这份文件来自更新的版本（version 为 ${version}，这里最高认到 ${CONFIG_VERSION}），请先升级阁楼再导入`,
+    )
+  }
+  if (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings)) {
+    throw new HttpError(400, '这份文件里没有设置项（settings 应为对象）')
+  }
+  // Addresses break first and are the hardest to spot by eye, so each one gets
+  // an error that names the key the user would go and edit.
+  for (const [field, label] of Object.entries(CONFIG_URL_LABELS)) {
+    try {
+      normalizeServiceUrl(data.settings[field], '')
+    } catch (error) {
+      throw new HttpError(400, `设置项 ${field}（${label}）：${error.message}`)
+    }
+  }
+  const incoming = { ...data.settings }
+  delete incoming.outputDir
+  const resolved = resolveSettings(incoming, DEFAULTS)
+  const settings = {}
+  for (const field of CONFIG_SETTINGS_FIELDS) settings[field] = resolved[field]
+  // Where this machine saves its pictures stays this machine's own choice: the
+  // file's path is not this machine's, and resetting it to the built-in default
+  // would move a gallery the user deliberately pointed somewhere.
+  settings.outputDir = String(local.outputDir === undefined || local.outputDir === null ? '' : local.outputDir)
+
+  const list = data.favorites === undefined ? [] : data.favorites
+  if (!Array.isArray(list)) throw new HttpError(400, '这份文件里的常用提示词（favorites）应为列表')
+  // 先截断、后校验（契约 §5）：只校验真的会进来的前 10 条。一份攒了 30 条的文件，
+  // 第 11 条写得不对不该把整份文件退回去——那 20 条本来就要丢掉。
+  const head = list.slice(0, MAX_FAVORITES)
+  const dropped = list.length - head.length
+  const drafts = head.map((raw, index) =>
+    readFavoriteDraft(raw, { label: `第 ${index + 1} 条常用提示词`, fromFile: true, strictMode: true }),
+  )
+  const items = []
+  const seen = new Set()
+  for (const draft of drafts) {
+    // The panel never stores the same wording twice; a file must land on a
+    // state the panel could have produced itself. 去掉首尾空白后 text 相同即同一条。
+    if (seen.has(draft.text)) continue
+    seen.add(draft.text)
+    items.push({
+      // Ids are local and never travel: this machine mints its own, and the
+      // index keeps them distinct even when one import fills the whole list.
+      id: `p-${at.toString(36)}-${(items.length + 1).toString(36)}`,
+      title: draft.title,
+      text: draft.text,
+      mode: draft.mode,
+      createdAt: at,
+    })
+  }
+  return { settings, items, favorites: { count: items.length, truncated: dropped } }
+}
 
 /**
  * How one reference image is meant to be used. `label` is what the user reads;
@@ -1045,12 +1301,29 @@ function normalizeSize(input, allow4k = false) {
   return { size: `${width}x${height}`, width, height, adjusted }
 }
 
+function pad2(value) {
+  return String(value).padStart(2, '0')
+}
+
 function stamp() {
   const d = new Date()
-  const pad = (v, n = 2) => String(v).padStart(n, '0')
   return (
-    `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}` +
-    `-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+    `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}` +
+    `-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`
+  )
+}
+
+/**
+ * `20261203-1905` for the exported file's name: down to the minute, because the
+ * same person may export twice in a row and two files should not overwrite each
+ * other. Plain ASCII and no colon, so every device and every file manager
+ * accepts it.
+ */
+function fileStamp(date) {
+  const at = date instanceof Date ? date : new Date()
+  return (
+    `${at.getFullYear()}${pad2(at.getMonth() + 1)}${pad2(at.getDate())}` +
+    `-${pad2(at.getHours())}${pad2(at.getMinutes())}`
   )
 }
 
@@ -1270,26 +1543,74 @@ export function apply(ctx, config) {
     }
   }
 
-  /** Persist a partial settings patch, validate it, then apply it live. */
-  function saveSettings(patch) {
+  /**
+   * The settings a patch would leave behind, validated. Split out of
+   * `saveSettings` so the import can prepare the very same object and write it
+   * itself — it needs to run both writes before anything changes live.
+   */
+  function mergedSettings(patch) {
     const next = { ...stored }
     for (const field of EDITABLE_FIELDS) {
       if (patch && Object.prototype.hasOwnProperty.call(patch, field)) next[field] = patch[field]
     }
     // Validate against the patch config before touching the file.
     resolveSettings({ ...inlineConfig, ...next }, DEFAULTS)
+    return next
+  }
+
+  /** Write the settings file. A failure is a 500 the panel can show as it is. */
+  function writeSettingsFile(next) {
     try {
       mkdirSync(SETTINGS_DIR, { recursive: true })
       writeFileSync(SETTINGS_FILE, JSON.stringify(next, null, 2), 'utf8')
     } catch (error) {
       throw new HttpError(500, `设置写不进去：${error.message}`)
     }
+  }
+
+  /** Make a written set of settings the live one. */
+  function adoptSettings(next) {
     stored = next
     cfg = buildConfig()
     outputDir = resolveOutputDir()
     // The addresses just changed, so the cached size caps are stale.
     syncCapsCache = { at: 0, value: null }
+  }
+
+  /** Persist a partial settings patch, validate it, then apply it live. */
+  function saveSettings(patch) {
+    const next = mergedSettings(patch)
+    writeSettingsFile(next)
+    adoptSettings(next)
     return publicSettings()
+  }
+
+  /** A file's bytes, or null when it is not there: "was absent" must survive a rollback. */
+  function readRawOrNull(file) {
+    try {
+      return readFileSync(file, 'utf8')
+    } catch {
+      return null
+    }
+  }
+
+  /** Put one written file back exactly as it was, or remove it if it was absent. */
+  function restoreRaw(file, before) {
+    try {
+      if (before === null) {
+        try {
+          unlinkSync(file)
+        } catch {
+          /* it was never written, which is the state we want */
+        }
+        return true
+      }
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, before, 'utf8')
+      return true
+    } catch {
+      return false
+    }
   }
 
   // ---------------------------------------------------------------- storage
@@ -1438,9 +1759,31 @@ export function apply(ctx, config) {
     }
   }
 
+  /**
+   * Write the favourites list in one step the filesystem can actually promise:
+   * the bytes go to a scratch file first and the scratch file is then renamed
+   * onto the real one. An import that fails half way therefore leaves the old
+   * list whole, not a truncated one.
+   */
+  async function writeFavoritesFile(items) {
+    const target = favoritesPath()
+    const scratch = `${target}.scratch`
+    try {
+      await writeFile(scratch, JSON.stringify({ version: 1, items }, null, 2), 'utf8')
+      await rename(scratch, target)
+    } catch (error) {
+      try {
+        await unlink(scratch)
+      } catch {
+        /* the scratch file never got written */
+      }
+      throw error
+    }
+  }
+
   async function writeFavorites(items) {
     await ensureDir()
-    await writeFile(favoritesPath(), JSON.stringify({ version: 1, items }, null, 2), 'utf8')
+    await writeFavoritesFile(items)
     return items
   }
 
@@ -3388,6 +3731,24 @@ export function apply(ctx, config) {
         sendJson(res, 200, { items: await loadFavorites(), limit: MAX_FAVORITES })
         return
       }
+      if (sub === 'config/export') {
+        // A file the user keeps and carries: indented so a person can read it,
+        // and handed over as a download so the browser saves it instead of
+        // rendering JSON as the page.
+        const at = new Date()
+        const body = Buffer.from(
+          JSON.stringify(buildConfigExport({ settings: cfg, favorites: await loadFavorites(), at }), null, 2),
+          'utf8',
+        )
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': body.length,
+          'content-disposition': `attachment; filename="glow-config-${fileStamp(at)}.json"`,
+          'cache-control': 'no-store',
+        })
+        res.end(req.method === 'HEAD' ? undefined : body)
+        return
+      }
       if (sub === 'jobs') {
         const all = [...jobs.values()].sort((a, b) => b.createdAt - a.createdAt)
         const active = all.filter((job) => job.status === 'queued' || job.status === 'running')
@@ -3580,16 +3941,41 @@ export function apply(ctx, config) {
         sendJson(res, 200, { job: retryJob(String(body?.id || '')) })
         return
       }
-      if (sub === 'favorites') {
-        const body = await readJsonBody(req)
-        const title = String(body?.title || '').trim()
-        const text = String(body?.text || '').trim()
-        if (!text) throw new HttpError(400, '提示词是空的')
-        if (!title) throw new HttpError(400, '先给这条起个名字')
-        if ([...title].length > MAX_FAVORITE_TITLE) {
-          throw new HttpError(400, `标题最多 ${MAX_FAVORITE_TITLE} 个字`)
+      if (sub === 'config/import') {
+        // Everything is checked before the first byte is written, so a file that
+        // is refused cannot leave this machine half-replaced.
+        const applied = applyConfigImport(await readJsonBody(req), { local: cfg })
+        const next = mergedSettings(applied.settings)
+        // Two files, one result. Both are read into memory first; settings go
+        // first (it is what the panel calls "current"), and if either write
+        // fails the one that already landed is put back. Live state is adopted
+        // only after both are on disk, so a failure changes nothing the user
+        // sees — not the files, not the panel.
+        const settingsBefore = readRawOrNull(SETTINGS_FILE)
+        const favoritesBefore = readRawOrNull(favoritesPath())
+        let settingsWritten = false
+        try {
+          writeSettingsFile(next)
+          settingsWritten = true
+          await writeFavorites(applied.items)
+        } catch (error) {
+          // The favourites write is atomic (scratch file + rename), so only the
+          // settings file can be sitting there half-imported. The favourites
+          // bytes are put back too — normally a no-op, and the reason a future
+          // change to that write cannot leave a half list behind.
+          const restored = !settingsWritten || restoreRaw(SETTINGS_FILE, settingsBefore)
+          if (restored) restoreRaw(favoritesPath(), favoritesBefore)
+          const tail = restored
+            ? '已恢复到导入前的状态，本机配置没有变。'
+            : '设置文件没能恢复回去，请打开设置面板核对一遍。'
+          throw new HttpError(500, `导入没能写完：${error.message}。${tail}`)
         }
-        const mode = body?.mode === 'image2image' ? 'image2image' : 'text2image'
+        adoptSettings(next)
+        sendJson(res, 200, { ok: true, settings: publicSettings().settings, favorites: applied.favorites })
+        return
+      }
+      if (sub === 'favorites') {
+        const { title, text, mode } = readFavoriteDraft(await readJsonBody(req))
         const items = await loadFavorites()
         const same = items.find((item) => item.text === text)
         if (same) {
@@ -3758,4 +4144,10 @@ export const __test = {
   presetById,
   resolvePreset,
   ratioLabel,
+  // 导出/导入文件的格式与校验：两边都不碰磁盘，所以能在断言里逐字节比较。
+  buildConfigExport,
+  applyConfigImport,
+  MAX_FAVORITES,
+  MAX_FAVORITE_TITLE,
+  MAX_FAVORITE_TEXT,
 }

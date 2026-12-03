@@ -406,7 +406,14 @@ globalThis.Image = class {
  */
 globalThis.Blob = class {
   constructor(parts, options) {
-    const list = (parts || []).map((part) => (part instanceof Uint8Array ? part : new Uint8Array(part)))
+    // A Blob takes bytes or text; the export hands over text, the PDF bytes.
+    const list = (parts || []).map((part) =>
+      part instanceof Uint8Array
+        ? part
+        : typeof part === 'string'
+          ? new Uint8Array(Buffer.from(part, 'utf8'))
+          : new Uint8Array(part),
+    )
     const total = list.reduce((sum, part) => sum + part.length, 0)
     const bytes = new Uint8Array(total)
     let at = 0
@@ -486,6 +493,37 @@ const SETTINGS = {
 }
 const PRESETS = { status: 200, body: { presets: [], roles: [] } }
 const JOBS = { status: 200, body: { active: [], recent: [] } }
+
+/**
+ * 一份导出文件，和 Host 组装的那份同形：9 项设置 + 两条常用提示词（不带 id）。
+ * 导出按钮拿到它之后必须原样写成文件，一个字段都不能自己补或删。
+ */
+const CONFIG_EXPORT = {
+  status: 200,
+  body: {
+    format: 'glow-config',
+    version: 1,
+    exportedAt: '2026-12-03T19:05:00.000Z',
+    source: 'dsh',
+    settings: {
+      imageApiMode: 'queue',
+      imageBaseUrl: 'http://100.99.63.62:9742',
+      imageSyncBaseUrl: 'http://100.99.63.62:9741',
+      llmBaseUrl: 'http://100.99.63.62:9730',
+      llmModel: 'minimax-h3-image',
+      outputDir: '',
+      imageTimeoutMs: 600000,
+      llmTimeoutMs: 120000,
+      keepReferenceCopies: true,
+    },
+    favorites: [
+      { title: '换背景', text: '背景换成海边日落', mode: 'image2image' },
+      { title: '夜色', text: '夜里霓虹的街道', mode: 'text2image' },
+    ],
+  },
+}
+/** 导入成功的回话：条数与「超上限被截掉几条」。 */
+let CONFIG_IMPORT = { status: 200, body: { ok: true, settings: CONFIG_EXPORT.body.settings, favorites: { count: 2, truncated: 0 } } }
 /** What POST /jobs/retry answers: a fresh queued task, or a refusal. */
 let RETRY_REPLY = { status: 200, body: { job: { id: 'retried-1', status: 'queued' } } }
 
@@ -539,6 +577,10 @@ globalThis.fetch = async (url, init) => {
     reply = CAPABILITIES
   } else if (target.startsWith('/api/glow/settings')) {
     reply = SETTINGS
+  } else if (target.startsWith('/api/glow/config/export')) {
+    reply = CONFIG_EXPORT
+  } else if (target.startsWith('/api/glow/config/import')) {
+    reply = CONFIG_IMPORT
   } else if (target.startsWith('/api/glow/presets')) {
     reply = PRESETS
   } else if (target.startsWith('/api/glow/jobs/retry')) {
@@ -3734,6 +3776,269 @@ press(tree, '归档箱（3）')
 await settle()
 tree = paint()
 check('只有 3 张时不浮按钮', rowsOf(tree, 'mw-floatbar').length === 0)
+// ------------------------------- 配置搬家：导出、预览、二次确认、真的导入
+
+/**
+ * 这一节从设置对话框里驱动：配置搬家的入口就在现有设置项下面。
+ * 文件选择框在这里是一个真实节点（`type=file`），所以「选一个文件」就是把
+ * 一份文本交给它的 onchange —— 和浏览器里选文件之后的路径完全一样。
+ */
+const importPosts = () => posts.filter((entry) => entry.url === '/api/glow/config/import')
+const exportRequests = () => requests.filter((url) => url === '/api/glow/config/export')
+
+function configInputOf(tree) {
+  return findAll(
+    tree,
+    (node) => node.type === 'input' && node.props.type === 'file' && node.props.accept === 'application/json,.json',
+  )[0]
+}
+
+/** 选好的文件：名字 + 读出文本的异步方法，和 File 一样。 */
+function pickedFile(name, text) {
+  return { name, text: async () => text }
+}
+
+/** 把一份文件交给选择框；返回是否交出去了。 */
+function pickConfigFile(tree, file) {
+  const input = configInputOf(tree)
+  if (!input || typeof input.props.onChange !== 'function') return false
+  input.props.onChange({ target: { files: [file], value: '' } })
+  return true
+}
+
+/** 导出之后浏览器拿到的那份文件，按 UTF-8 读回来。 */
+function lastDownloadText() {
+  const entry = blobUrls[blobUrls.length - 1]
+  return entry ? Buffer.from(entry.blob.bytes).toString('utf8') : ''
+}
+
+replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
+replies.favorites = { status: 200, body: { items: [] } }
+JOBS.body = { active: [], recent: [] }
+
+let cfgTree = await mount()
+check('顶栏有设置入口（齿轮）', press(cfgTree, '⚙'))
+cfgTree = paint()
+const settingsDialogNode = dialogOf(cfgTree, 'glow-settings-title')
+check('设置对话框打开了', Boolean(settingsDialogNode))
+const settingsText = settingsDialogNode ? textOf(settingsDialogNode) : ''
+check('设置里还是那几项现有设置', settingsText.includes('保留参考图副本'), settingsText.slice(0, 80))
+check(
+  '「配置」区块在现有设置项之后、重新检查服务之前',
+  settingsText.includes('导出配置文件') &&
+    settingsText.indexOf('保留参考图副本') < settingsText.indexOf('导出配置文件') &&
+    settingsText.indexOf('导出配置文件') < settingsText.indexOf('重新检查服务'),
+  settingsText.slice(0, 200),
+)
+const exportButton = buttonByText(settingsDialogNode, '导出配置文件')
+const importButton = buttonByText(settingsDialogNode, '从文件导入')
+check('有「导出配置文件」按钮', Boolean(exportButton))
+check('有「从文件导入」按钮', Boolean(importButton))
+check('两个按钮都带 aria-label', Boolean(exportButton && exportButton.props['aria-label']) && Boolean(importButton && importButton.props['aria-label']))
+const configInput = configInputOf(settingsDialogNode)
+check('文件选择是 accept=application/json,.json 的 input', Boolean(configInput))
+check(
+  '文件选择带 aria-label',
+  Boolean(configInput) && configInput.props['aria-label'] === '选择配置文件',
+  String(configInput && configInput.props['aria-label']),
+)
+
+// ---- 导出：拉 /config/export，用 <a download> 存成 glow-config-时间戳.json
+const exportBefore = exportRequests().length
+const downloadsBefore = downloads.length
+if (exportButton) exportButton.props.onClick()
+await settle()
+cfgTree = paint()
+check('导出请求打到了 /api/glow/config/export', exportRequests().length === exportBefore + 1, String(exportRequests().length - exportBefore))
+check('导出多了一次下载', downloads.length === downloadsBefore + 1, String(downloads.length - downloadsBefore))
+const exportDownload = downloads[downloads.length - 1] || {}
+check(
+  '导出的文件名是 glow-config-YYYYMMDD-HHmm.json',
+  /^glow-config-\d{8}-\d{4}\.json$/.test(String(exportDownload.download)),
+  String(exportDownload.download),
+)
+const exportedText = lastDownloadText()
+check('导出的文件是两空格缩进', exportedText.startsWith('{\n  "format": "glow-config"'), exportedText.slice(0, 40))
+check('导出的文件带着 9 项设置', exportedText.includes('"settings": {') && exportedText.includes('"llmModel": "minimax-h3-image"'), exportedText.slice(0, 120))
+check('导出的文件带着常用提示词', exportedText.includes('"favorites": ['), exportedText.slice(-120))
+check('导出后提示「已导出配置文件」', toastText(cfgTree).includes('已导出配置文件'), toastText(cfgTree))
+
+// ---- 选文件：先读进来看，不动任何东西
+const importPostsBefore = importPosts().length
+check('文件选择框接了 onchange', pickConfigFile(cfgTree, pickedFile('glow-config-20261203-1905.json', JSON.stringify(CONFIG_EXPORT.body))))
+await settle()
+cfgTree = paint()
+check('选好文件后出现预览', textOf(cfgTree).includes('要导入的文件：glow-config-20261203-1905.json'), textOf(cfgTree).slice(0, 200))
+check('预览写了导出时间', textOf(cfgTree).includes('导出时间：2026-12-'), textOf(cfgTree).slice(0, 240))
+check('预览写了队列服务地址', textOf(cfgTree).includes('队列服务地址：http://100.99.63.62:9742'))
+check('预览写了模型服务地址（回滚用）', textOf(cfgTree).includes('模型服务地址（回滚用）：http://100.99.63.62:9741'))
+check('预览写了提示词服务地址', textOf(cfgTree).includes('提示词服务地址：http://100.99.63.62:9730'))
+check('预览写了模型名', textOf(cfgTree).includes('模型名：minimax-h3-image'))
+check('预览写了常用提示词几条', textOf(cfgTree).includes('常用提示词：2 条'))
+check('只是预览，还没有发导入请求', importPosts().length === importPostsBefore, String(importPosts().length - importPostsBefore))
+
+// ---- 确认覆盖：先弹二次确认，点下去才写
+const confirmCover = buttonByText(cfgTree, '确认覆盖')
+check('预览上有「确认覆盖」', Boolean(confirmCover))
+if (confirmCover) confirmCover.props.onClick()
+cfgTree = paint()
+check('点「确认覆盖」还没有发导入请求', importPosts().length === importPostsBefore, String(importPosts().length - importPostsBefore))
+check(
+  '二次确认写明会覆盖本机 9 项配置与 2 条常用提示词',
+  textOf(cfgTree).includes('会覆盖本机 9 项配置与 2 条常用提示词'),
+  textOf(cfgTree).slice(0, 320),
+)
+const importDialog = dialogOf(cfgTree, 'glow-config-import-title')
+const importButtons = importDialog ? findAll(importDialog, (node) => node.type === 'button') : []
+const importTitle = importDialog ? findAll(importDialog, (node) => node.type === 'h1')[0] : undefined
+check('二次确认的标题挂在对话框上', textOf(importTitle).includes('要用这份文件覆盖本机配置吗'), textOf(importTitle))
+check(
+  '两个按钮是「不导入」和「覆盖本机配置」，安全那个在前',
+  importButtons.length === 2 &&
+    textOf(importButtons[0]) === '不导入' &&
+    textOf(importButtons[1]) === '覆盖本机配置',
+  importButtons.map(textOf).join('/'),
+)
+if (importButtons[0]) importButtons[0].props.onClick()
+cfgTree = paint()
+check('点「不导入」仍然没有发请求', importPosts().length === importPostsBefore)
+check('点「不导入」确认对话框关掉', !textOf(cfgTree).includes('会覆盖本机 9 项配置'), textOf(cfgTree).slice(0, 260))
+check('点「不导入」预览还在，可以再想一次', textOf(cfgTree).includes('要导入的文件：'))
+
+const settingsReadsBefore = requests.filter((url) => url === '/api/glow/settings').length
+const favoritesReadsBefore = requests.filter((url) => url === '/api/glow/favorites').length
+const confirmCoverAgain = buttonByText(cfgTree, '确认覆盖')
+if (confirmCoverAgain) confirmCoverAgain.props.onClick()
+cfgTree = paint()
+const importDialogAgain = dialogOf(cfgTree, 'glow-config-import-title')
+const realConfirm = importDialogAgain
+  ? findAll(importDialogAgain, (node) => node.type === 'button' && textOf(node) === '覆盖本机配置')[0]
+  : null
+check('二次确认可以再打开一次', Boolean(realConfirm))
+if (realConfirm) realConfirm.props.onClick()
+await settle()
+cfgTree = paint()
+const importPost = importPosts()[importPosts().length - 1]
+check('点「覆盖本机配置」才真的发导入请求', importPosts().length === importPostsBefore + 1, String(importPosts().length - importPostsBefore))
+check(
+  '发出去的就是文件里那份内容',
+  Boolean(importPost) &&
+    importPost.body.format === 'glow-config' &&
+    importPost.body.settings.llmModel === 'minimax-h3-image' &&
+    importPost.body.favorites.length === 2,
+  JSON.stringify(importPost && importPost.body && { format: importPost.body.format, favorites: importPost.body.favorites.length }),
+)
+check(
+  '导入成功后重新读了设置',
+  requests.filter((url) => url === '/api/glow/settings').length === settingsReadsBefore + 1,
+  String(requests.filter((url) => url === '/api/glow/settings').length - settingsReadsBefore),
+)
+check(
+  '导入成功后重新读了常用提示词',
+  requests.filter((url) => url === '/api/glow/favorites').length === favoritesReadsBefore + 1,
+  String(requests.filter((url) => url === '/api/glow/favorites').length - favoritesReadsBefore),
+)
+check('导入成功后提示「配置已导入」', toastText(cfgTree).includes('配置已导入'), toastText(cfgTree))
+check('导入成功后预览收起来', !textOf(cfgTree).includes('要导入的文件：'), textOf(cfgTree).slice(0, 200))
+
+// ---- 超上限：确认框只说「会进来多少」，丢掉的那几条写在下面
+// 文件里 13 条、上限 10 条，所以二次确认要先说 10 条（而不是 13 条），再补一行说明
+// 有 3 条不会进来——让人自己减一遍正是这一条要修掉的毛病。
+const MANY_CONFIG = {
+  ...CONFIG_EXPORT.body,
+  favorites: Array.from({ length: 13 }, (_, index) => ({
+    title: '第' + (index + 1) + '条',
+    text: '第' + (index + 1) + '条原话',
+    mode: 'text2image',
+  })),
+}
+CONFIG_IMPORT = {
+  status: 200,
+  body: { ok: true, settings: CONFIG_EXPORT.body.settings, favorites: { count: 10, truncated: 3 } },
+}
+pickConfigFile(cfgTree, pickedFile('glow-config-很多条.json', JSON.stringify(MANY_CONFIG)))
+await settle()
+cfgTree = paint()
+check('预览照实说文件里有 13 条', textOf(cfgTree).includes('常用提示词：13 条'), textOf(cfgTree).slice(0, 260))
+const coverMany = buttonByText(cfgTree, '确认覆盖')
+if (coverMany) coverMany.props.onClick()
+cfgTree = paint()
+check(
+  '二次确认说的是会进来的 10 条，不是文件里的 13 条',
+  textOf(cfgTree).includes('会覆盖本机 9 项配置与 10 条常用提示词'),
+  textOf(cfgTree).slice(0, 340),
+)
+check(
+  '二次确认没有先报 13 条',
+  !textOf(cfgTree).includes('与 13 条常用提示词'),
+  textOf(cfgTree).slice(0, 340),
+)
+const dialogMany = dialogOf(cfgTree, 'glow-config-import-title')
+check(
+  '下面一行写明丢掉了几条',
+  Boolean(dialogMany) && textOf(dialogMany).includes('还有 3 条超过 10 条上限，不会进来'),
+  textOf(dialogMany),
+)
+const confirmMany = dialogMany
+  ? findAll(dialogMany, (node) => node.type === 'button' && textOf(node) === '覆盖本机配置')[0]
+  : null
+if (confirmMany) confirmMany.props.onClick()
+await settle()
+cfgTree = paint()
+check('被截断时面板说明有几条没进来', textOf(cfgTree).includes('3 条没有进来'), textOf(cfgTree).slice(0, 320))
+
+// ---- 坏文件：中文错误写在面板里，一个请求都不发
+const badImportsBefore = importPosts().length
+pickConfigFile(cfgTree, pickedFile('不是配置.json', '这不是 json'))
+await settle()
+cfgTree = paint()
+check('不是 JSON 的文件在面板里说明白', textOf(cfgTree).includes('内容不是合法的 JSON'), textOf(cfgTree).slice(0, 260))
+check('坏文件没有发导入请求', importPosts().length === badImportsBefore)
+
+pickConfigFile(cfgTree, pickedFile('别人的.json', JSON.stringify({ format: 'glow-theme', version: 1, settings: {} })))
+await settle()
+cfgTree = paint()
+check('format 不对的文件在面板里说明白', textOf(cfgTree).includes('不是阁楼的配置文件'), textOf(cfgTree).slice(0, 260))
+check('format 不对时同样没有发请求', importPosts().length === badImportsBefore)
+
+pickConfigFile(cfgTree, pickedFile('新版本.json', JSON.stringify({ format: 'glow-config', version: 2, settings: {} })))
+await settle()
+cfgTree = paint()
+check(
+  '更新版本的文件在面板里说明白',
+  textOf(cfgTree).includes('这份文件来自更新的版本'),
+  textOf(cfgTree).slice(0, 260),
+)
+check('版本不对时也没有发请求', importPosts().length === badImportsBefore)
+
+// 服务端拒绝时，那句话也要落在面板里，而不是消失。
+CONFIG_IMPORT = {
+  status: 400,
+  body: { error: '设置项 imageBaseUrl（队列服务地址）：服务地址不合法：nope' },
+}
+pickConfigFile(cfgTree, pickedFile('地址坏了.json', JSON.stringify(CONFIG_EXPORT.body)))
+await settle()
+cfgTree = paint()
+const coverBad = buttonByText(cfgTree, '确认覆盖')
+if (coverBad) coverBad.props.onClick()
+cfgTree = paint()
+const dialogBad = dialogOf(cfgTree, 'glow-config-import-title')
+const confirmBad = dialogBad
+  ? findAll(dialogBad, (node) => node.type === 'button' && textOf(node) === '覆盖本机配置')[0]
+  : null
+if (confirmBad) confirmBad.props.onClick()
+await settle()
+cfgTree = paint()
+check(
+  '服务端拒绝时把原话写在面板里',
+  textOf(cfgTree).includes('设置项 imageBaseUrl（队列服务地址）：服务地址不合法：nope'),
+  textOf(cfgTree).slice(0, 320),
+)
+CONFIG_IMPORT = {
+  status: 200,
+  body: { ok: true, settings: CONFIG_EXPORT.body.settings, favorites: { count: 2, truncated: 0 } },
+}
+
 // ---------------------------------------------------------------------- 收尾
 
 if (failed > 0) {

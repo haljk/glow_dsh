@@ -2,7 +2,8 @@
  * Regression checks for the Glow host half.
  *
  * Everything asserted here is pure: presets, the kept list, the role
- * sentences, the two prompt composers, size snapping and settings migration.
+ * sentences, the two prompt composers, size snapping, settings migration and
+ * the config file's shape (export → import, and every way a file is refused).
  * None of it needs a running plugin context or a live image service, so the
  * whole file is safe to run anywhere Node is installed:
  *
@@ -33,6 +34,8 @@ const {
   presetById,
   resolvePreset,
   ratioLabel,
+  buildConfigExport,
+  applyConfigImport,
 } = __test
 
 let failed = 0
@@ -776,7 +779,315 @@ const noted = composeEditPrompt({
 }).prompt
 ok('模板模式下补充里的「图1」统一成 <Picture 1>', noted.includes('照着<Picture 1>的样子'), noted.slice(0, 60))
 
-// ---------------------------------------------------------------------- 汇总
+// --------------------------------------------------------------- 配置搬家文件
+
+/**
+ * 一份和契约示例同形的设置。9 个键就是面板能改的那 9 个，顺序固定——
+ * Android 端按名字读也按这份顺序读，两边都不许悄悄多一项。
+ */
+const CONFIG_SETTINGS = {
+  imageApiMode: 'queue',
+  imageBaseUrl: 'http://100.99.63.62:9742',
+  imageSyncBaseUrl: 'http://100.99.63.62:9741',
+  llmBaseUrl: 'http://100.99.63.62:9730',
+  llmModel: 'minimax-h3-image',
+  outputDir: '',
+  imageTimeoutMs: 600000,
+  llmTimeoutMs: 120000,
+  keepReferenceCopies: true,
+}
+const CONFIG_SETTINGS_KEYS = [
+  'imageApiMode',
+  'imageBaseUrl',
+  'imageSyncBaseUrl',
+  'llmBaseUrl',
+  'llmModel',
+  'outputDir',
+  'imageTimeoutMs',
+  'llmTimeoutMs',
+  'keepReferenceCopies',
+]
+
+/** 两条本地存着的常用提示词：带本机 id，导出后不该再出现。 */
+const CONFIG_FAVORITES = [
+  { id: 'p-local-1', title: '换背景', text: '背景换成海边日落', mode: 'image2image' },
+  { id: 'p-local-2', title: '夜色', text: '夜里霓虹的街道', mode: 'text2image' },
+]
+
+const EXPORT_AT = new Date('2026-12-03T19:05:00.000Z')
+const EXPORTED = buildConfigExport({ settings: CONFIG_SETTINGS, favorites: CONFIG_FAVORITES, at: EXPORT_AT })
+
+equal('导出文件写明格式是 glow-config', EXPORTED.format, 'glow-config')
+equal('导出文件写的版本号是 1', EXPORTED.version, 1)
+equal('导出时间按 ISO 写', EXPORTED.exportedAt, '2026-12-03T19:05:00.000Z')
+equal('导出文件写明来自 dsh', EXPORTED.source, 'dsh')
+equal('设置正好 9 项', Object.keys(EXPORTED.settings).length, 9)
+equal('设置的键就是面板能改的那 9 个，顺序也固定', Object.keys(EXPORTED.settings), CONFIG_SETTINGS_KEYS)
+equal('设置的值原样写出', EXPORTED.settings.imageBaseUrl, 'http://100.99.63.62:9742')
+equal('模型名原样写出', EXPORTED.settings.llmModel, 'minimax-h3-image')
+equal('常用提示词每条只有名字、原话、模式三项', Object.keys(EXPORTED.favorites[0]), ['title', 'text', 'mode'])
+ok('导出的常用提示词不带本机 id', EXPORTED.favorites.every((item) => !('id' in item)), JSON.stringify(EXPORTED.favorites))
+equal('导出的常用提示词条数不变', EXPORTED.favorites.length, 2)
+equal('导出的第一条原话没被改写', EXPORTED.favorites[0].text, '背景换成海边日落')
+
+// 没有名字的旧条目也要能出门：文件里那条规矩是「每条都有名字」，
+// 导出时用原话开头当名字，原话本身一个字不动。
+const legacyExport = buildConfigExport({
+  settings: CONFIG_SETTINGS,
+  favorites: [{ id: 'p-old', text: '很早以前存的一句', mode: 'text2image' }],
+  at: EXPORT_AT,
+})
+equal('没有名字的旧条目用原话开头当名字', legacyExport.favorites[0].title, '很早以前存的一句')
+equal('旧条目没带模式时补成文生图', legacyExport.favorites[0].mode, 'text2image')
+
+// ------------------------------------------------------ 导出 → 导入 原样回来
+
+const ROUND_TRIP = applyConfigImport(EXPORTED, { local: CONFIG_SETTINGS, at: 1764771900000 })
+equal('导入回来的 9 项设置和导出前一致', ROUND_TRIP.settings, CONFIG_SETTINGS)
+equal('导入回来的设置仍是 9 项', Object.keys(ROUND_TRIP.settings).length, 9)
+equal(
+  '导入回来的常用提示词与导出前一致',
+  ROUND_TRIP.items.map((item) => ({ title: item.title, text: item.text, mode: item.mode })),
+  CONFIG_FAVORITES.map((item) => ({ title: item.title, text: item.text, mode: item.mode })),
+)
+equal('导入回来的条数写进响应', ROUND_TRIP.favorites.count, 2)
+equal('没有超上限时截断数是 0', ROUND_TRIP.favorites.truncated, 0)
+ok(
+  '导入端自己生成 id，不再用文件里的',
+  ROUND_TRIP.items.every((item) => item.id && !CONFIG_FAVORITES.some((fav) => fav.id === item.id)),
+  JSON.stringify(ROUND_TRIP.items.map((item) => item.id)),
+)
+equal('导入端生成的 id 互不相同', new Set(ROUND_TRIP.items.map((item) => item.id)).size, ROUND_TRIP.items.length)
+ok(
+  '导入写入的每条都带时间',
+  ROUND_TRIP.items.every((item) => item.createdAt === 1764771900000),
+  JSON.stringify(ROUND_TRIP.items.map((item) => item.createdAt)),
+)
+
+// 保存目录是导出端本机的路径，导入端留着它自己的。
+const OTHER_MACHINE = buildConfigExport({
+  settings: { ...CONFIG_SETTINGS, outputDir: 'D:\\另一台机器\\glow' },
+  favorites: [],
+  at: EXPORT_AT,
+})
+const LOCAL_BASE = { ...CONFIG_SETTINGS, outputDir: 'C:\\本机\\glow' }
+const LOCAL_IMPORT = applyConfigImport(OTHER_MACHINE, { local: LOCAL_BASE })
+equal('导入不带走导出端的保存目录', LOCAL_IMPORT.settings.outputDir, 'C:\\本机\\glow')
+equal(
+  '其余 8 项照旧被替换',
+  Object.fromEntries(Object.entries(LOCAL_IMPORT.settings).filter(([key]) => key !== 'outputDir')),
+  Object.fromEntries(Object.entries(CONFIG_SETTINGS).filter(([key]) => key !== 'outputDir')),
+)
+
+// ---------------------------------------------------------------- 拒绝的理由
+
+/** 导入一份坏文件会得到什么：状态码和那句话；没被拒就是 no-throw。 */
+function importRefusal(payload) {
+  try {
+    applyConfigImport(payload, { local: CONFIG_SETTINGS })
+    return { status: 0, message: 'no-throw' }
+  } catch (error) {
+    return { status: error.status || 0, message: String(error.message || '') }
+  }
+}
+
+const wrongFormat = importRefusal({ ...EXPORTED, format: 'glow-theme' })
+equal('format 不对时拒绝', wrongFormat.status, 400)
+ok('拒绝时说明 format 应该是什么', wrongFormat.message.includes('format') && wrongFormat.message.includes('glow-config'), wrongFormat.message)
+
+const newerFile = importRefusal({ ...EXPORTED, version: 2 })
+equal('版本号大于 1 时拒绝', newerFile.status, 400)
+ok('拒绝时说明文件来自更新的版本', newerFile.message.includes('这份文件来自更新的版本'), newerFile.message)
+
+const noVersion = importRefusal({ ...EXPORTED, version: undefined })
+equal('没有版本号时拒绝', noVersion.status, 400)
+ok('拒绝时说明缺的是版本号', noVersion.message.includes('版本号'), noVersion.message)
+
+// 版本号必须是 JSON 整数。`true` 和 `"1"` 会被 Number() 读成 1，等于放过一份写错的
+// 文件；1.5 不是任何一种真实格式；0 不是有效的版本号。
+for (const [label, raw] of [
+  ['布尔 true', true],
+  ['字符串 "1"', '1'],
+  ['小数 1.5', 1.5],
+  ['整数 0', 0],
+]) {
+  const refusal = importRefusal({ ...EXPORTED, version: raw })
+  equal(`version 是${label}时拒绝`, refusal.status, 400)
+  ok(`拒绝时说明 version 必须是整数（${label}）`, refusal.message.includes('version 必须是整数'), refusal.message)
+  ok(`拒绝时写出收到的是什么（${label}）`, refusal.message.includes(JSON.stringify(raw)), refusal.message)
+}
+
+const badUrl = importRefusal({ ...EXPORTED, settings: { ...CONFIG_SETTINGS, llmBaseUrl: 'ftp://example.com' } })
+equal('地址不是 http(s) 时拒绝', badUrl.status, 400)
+ok('拒绝时点名是哪个设置项', badUrl.message.includes('llmBaseUrl') && badUrl.message.includes('提示词服务地址'), badUrl.message)
+
+const noSettings = importRefusal({ ...EXPORTED, settings: undefined })
+equal('没有设置项时拒绝', noSettings.status, 400)
+ok('拒绝时说明缺的是 settings', noSettings.message.includes('settings'), noSettings.message)
+
+const tooLongTitle = importRefusal({
+  ...EXPORTED,
+  favorites: [{ title: '换'.repeat(41), text: '背景换成海边日落', mode: 'image2image' }],
+})
+equal('标题超过 40 个字时拒绝', tooLongTitle.status, 400)
+ok('拒绝时说明标题最多 40 个字', tooLongTitle.message.includes('标题最多 40 个字'), tooLongTitle.message)
+ok('拒绝时点名是第几条', tooLongTitle.message.includes('第 1 条常用提示词'), tooLongTitle.message)
+
+// ---------------------------------------------------- 字数按「人看到的字符」算
+// 一个家族 emoji 是 4 个 emoji + 3 个零宽连接符 = 7 个码点，但人人都读作 1 个字。
+// 按码点数，30 个 emoji 的标题会被算成 210 个字、当场拒收。
+const FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}'
+const familyTitle = FAMILY.repeat(30)
+const familyImport = applyConfigImport(
+  { ...EXPORTED, favorites: [{ title: familyTitle, text: '一家四口的合影', mode: 'text2image' }] },
+  { local: CONFIG_SETTINGS, at: 1764771900000 },
+)
+equal('30 个家族 emoji 的标题能导入（算 30 个字，不是 210 个）', familyImport.items[0].title, familyTitle)
+const familyTooLong = importRefusal({
+  ...EXPORTED,
+  favorites: [{ title: FAMILY.repeat(41), text: '一句' }],
+})
+equal('41 个家族 emoji 的标题被拒', familyTooLong.status, 400)
+ok(
+  '被拒时报的是「收到 41 个字」，不是一个几百字的大数',
+  familyTooLong.message.includes('收到 41 个字'),
+  familyTooLong.message,
+)
+const familyText = FAMILY.repeat(2000)
+const familyTextImport = applyConfigImport(
+  { ...EXPORTED, favorites: [{ title: '两千个 emoji', text: familyText, mode: 'text2image' }] },
+  { local: CONFIG_SETTINGS, at: 1764771900000 },
+)
+equal('2000 个家族 emoji 的原话能导入（算 2000 个字）', familyTextImport.items[0].text, familyText)
+const familyTextTooLong = importRefusal({
+  ...EXPORTED,
+  favorites: [{ title: '超了', text: FAMILY.repeat(2001) }],
+})
+equal('2001 个家族 emoji 的原话被拒', familyTextTooLong.status, 400)
+ok(
+  '被拒时原话报的是「收到 2001 个字」',
+  familyTextTooLong.message.includes('收到 2001 个字'),
+  familyTextTooLong.message,
+)
+// 导出时给旧条目现编的名字也按同一个尺子截，不能把 emoji 切成半截。
+const familyLegacy = buildConfigExport({
+  settings: CONFIG_SETTINGS,
+  favorites: [{ text: FAMILY.repeat(50), mode: 'text2image' }],
+  at: EXPORT_AT,
+})
+equal('旧条目现编的名字按 40 个字截，emoji 不会被切断', familyLegacy.favorites[0].title, FAMILY.repeat(40))
+
+const tooLongText = importRefusal({
+  ...EXPORTED,
+  favorites: [{ title: '长的一条', text: '字'.repeat(2001), mode: 'text2image' }],
+})
+equal('原话超过 2000 个字时拒绝', tooLongText.status, 400)
+ok('拒绝时说明原话最多 2000 个字', tooLongText.message.includes('提示词最多 2000 个字'), tooLongText.message)
+
+const noText = importRefusal({ ...EXPORTED, favorites: [{ title: '只有名字', text: '   ' }] })
+equal('原话是空的时拒绝', noText.status, 400)
+ok('拒绝时说明提示词是空的', noText.message.includes('提示词是空的'), noText.message)
+
+const noTitle = importRefusal({ ...EXPORTED, favorites: [{ text: '没有名字的一句' }] })
+equal('没有名字时拒绝', noTitle.status, 400)
+ok('拒绝时说明这条没有名字', noTitle.message.includes('没有名字'), noTitle.message)
+
+const badMode = importRefusal({ ...EXPORTED, favorites: [{ title: '模式错了', text: '一句', mode: 'video' }] })
+equal('mode 不是那两个值时拒绝', badMode.status, 400)
+ok('拒绝时写明两个合法值', badMode.message.includes('text2image') && badMode.message.includes('image2image'), badMode.message)
+
+const badFavorites = importRefusal({ ...EXPORTED, favorites: { title: '不是列表' } })
+equal('常用提示词不是列表时拒绝', badFavorites.status, 400)
+ok('拒绝时说明 favorites 应为列表', badFavorites.message.includes('favorites'), badFavorites.message)
+
+// 缺省值也是契约的一部分：文件里没写的项按文档里的默认值补齐，不是留着旧值。
+const missingFields = applyConfigImport(
+  {
+    format: 'glow-config',
+    version: 1,
+    settings: { imageBaseUrl: 'http://100.99.63.62:9742' },
+  },
+  { local: { ...CONFIG_SETTINGS, llmModel: '别的模型', imageTimeoutMs: 900000 }, at: 1764771900000 },
+)
+equal('文件里没写的模型名回到默认', missingFields.settings.llmModel, 'default_model')
+equal('文件里没写的等待上限回到默认', missingFields.settings.imageTimeoutMs, 1800000)
+equal('文件里没有常用提示词就是一条都不留', missingFields.favorites.count, 0)
+equal('设置项里超范围的等待时间按夹取写回', applyConfigImport(
+  { format: 'glow-config', version: 1, settings: { ...CONFIG_SETTINGS, imageTimeoutMs: 1 } },
+  { local: CONFIG_SETTINGS },
+).settings.imageTimeoutMs, 60000)
+
+// ------------------------------------------------------------ 超条数与去重
+
+const MANY = {
+  ...EXPORTED,
+  favorites: Array.from({ length: 13 }, (_, index) => ({
+    title: '第' + (index + 1) + '条',
+    text: '第' + (index + 1) + '条常用提示词',
+    mode: 'text2image',
+  })),
+}
+const CAPPED = applyConfigImport(MANY, { local: CONFIG_SETTINGS })
+equal('超过上限时只留 10 条', CAPPED.favorites.count, 10)
+equal('截断数量写在响应里', CAPPED.favorites.truncated, 3)
+equal('按顺序保留前面的条目', CAPPED.items.map((item) => item.title), MANY.favorites.slice(0, 10).map((item) => item.title))
+ok('被截断的条目真的没写进去', !CAPPED.items.some((item) => item.title === '第11条'), JSON.stringify(CAPPED.items.map((item) => item.title)))
+
+const DEDUPED = applyConfigImport(
+  {
+    ...EXPORTED,
+    favorites: [
+      { title: '第一次', text: '同一句话', mode: 'text2image' },
+      { title: '第二次', text: '同一句话', mode: 'image2image' },
+      { title: '另一句', text: '另一句话', mode: 'text2image' },
+    ],
+  },
+  { local: CONFIG_SETTINGS },
+)
+equal('同一句原话只留一条（和面板的去重规则一致）', DEDUPED.items.length, 2)
+equal('去重保留的是先出现的那条', DEDUPED.items[0].title, '第一次')
+equal('去重吃掉的不算进截断数', DEDUPED.favorites.truncated, 0)
+
+// 先截断、后校验（契约 §5）：只校验真的会进来的前 10 条。一份攒了 13 条的文件，
+// 第 11 条写得不对不该把整份文件退回去——那 3 条本来就要丢掉。
+/** 导入一份文件会得到什么；被拒时给出状态码与那句话。 */
+function importOutcome(payload) {
+  try {
+    return { status: 200, result: applyConfigImport(payload, { local: CONFIG_SETTINGS }) }
+  } catch (error) {
+    return { status: error.status || 0, message: String(error.message || '') }
+  }
+}
+
+const THIRTEEN = (badIndex) =>
+  Array.from({ length: 13 }, (_, index) => ({
+    title: `第${index + 1}条`,
+    text: `第${index + 1}条原话`,
+    // 第 11 条（下标 10）故意写错：它本来就进不来。
+    ...(index === badIndex ? { mode: 'video' } : { mode: 'text2image' }),
+  }))
+
+const eleventhBad = importOutcome({ ...EXPORTED, favorites: THIRTEEN(10) })
+equal('第 11 条非法时整份文件仍然导入成功', eleventhBad.status, 200)
+equal('只校验会进来的前 10 条：进来 10 条', eleventhBad.result?.favorites.count, 10)
+equal('其余 3 条计入截断', eleventhBad.result?.favorites.truncated, 3)
+equal(
+  '进来的就是文件里靠前的 10 条',
+  eleventhBad.result?.items.map((item) => item.title),
+  THIRTEEN(10).slice(0, 10).map((item) => item.title),
+)
+ok(
+  '第 11 条那条没有混进来',
+  !(eleventhBad.result?.items || []).some((item) => item.title === '第11条'),
+  JSON.stringify((eleventhBad.result?.items || []).map((item) => item.title)),
+)
+
+const sixthBad = importOutcome({ ...EXPORTED, favorites: THIRTEEN(5) })
+equal('前 10 条里有非法条目时仍然拒绝', sixthBad.status, 400)
+ok('并点名是第 6 条常用提示词', sixthBad.message.includes('第 6 条常用提示词'), sixthBad.message)
+ok('说明 mode 只能是那两个值', sixthBad.message.includes('text2image'), sixthBad.message)
+
+
 
 if (failed > 0) {
   console.error(`\n${failed} 项不通过，${passed} 项通过`)
