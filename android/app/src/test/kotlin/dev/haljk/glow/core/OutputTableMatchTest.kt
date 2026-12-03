@@ -16,6 +16,8 @@ class OutputTableMatchTest {
     fun `a table size comes back as its ratio and quality`() {
         assertEquals(AspectRatio.SQUARE to Density.NORMAL, OutputTable.match(1024, 1024))
         assertEquals(AspectRatio.PORTRAIT to Density.NORMAL, OutputTable.match(896, 1216))
+        // 3:4 高清 is a fixed delivery size, larger than the sharp budget would give.
+        assertEquals(AspectRatio.PORTRAIT to Density.SHARP, OutputTable.match(1440, 1920))
         assertEquals(AspectRatio.WIDE to Density.SHARP, OutputTable.match(2048, 1152))
     }
 

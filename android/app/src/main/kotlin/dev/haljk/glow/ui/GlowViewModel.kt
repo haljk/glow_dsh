@@ -137,7 +137,7 @@ class GlowViewModel(
     // wins for reference modes, in which case the ratio is ignored and the photo's own
     // aspect is kept through SizeFit.
     var ratio by savedValue(saved, KEY_RATIO, AspectRatio.SQUARE)
-    var quality by savedValue(saved, KEY_QUALITY, Density.NORMAL)
+    var quality by savedValue(saved, KEY_QUALITY, Density.SHARP)
     var autoSize by savedValue(saved, KEY_AUTO_SIZE, true)
     var seedText by savedValue(saved, KEY_SEED, "")
     var batchCount by savedValue(saved, KEY_BATCH, 1)
@@ -557,9 +557,11 @@ class GlowViewModel(
     /**
      * 按这张的参数重做：put that round's conditions back on the workbench.
      *
-     * Reproducing a picture needs all of it at once — the wording, the size, the seed and
-     * the photos with the jobs they were given. A seed on its own reproduces nothing, which
-     * is exactly why the result record carries the mode, the roles and the verbatim flag.
+     * The wording, the size and the photos with the jobs they were given come back. The
+     * seed deliberately does not: the service contract says same prompt + same seed + same
+     * size = byte-identical picture, and someone tapping 重做 is usually unhappy with the
+     * last one. Carrying the seed over would faithfully draw the rejected picture again.
+     * The result record still carries the mode, the roles and the verbatim flag.
      */
     fun redoWith(item: GalleryItem) {
         val target = when (item.scenario) {
@@ -568,7 +570,8 @@ class GlowViewModel(
             else -> Scenario.TEXT
         }
         scenario = target
-        seedText = if (item.seed != 0L) item.seed.toString() else ""
+        // Back to 「每次不同」: a redo is a new attempt, not a replay of the rejected one.
+        seedText = ""
         if (item.presetId.isNotBlank() && target != Scenario.COMBINE) presetId = item.presetId
         // The switch has to come back as it was: a result written without the template must
         // not be re-wrapped, and one that used it must not silently drop it.
@@ -578,10 +581,10 @@ class GlowViewModel(
         val matched = OutputTable.match(item.width, item.height)
         if (target == Scenario.TEXT) {
             ratio = matched?.first ?: AspectRatio.SQUARE
-            quality = matched?.second ?: Density.NORMAL
+            quality = matched?.second ?: Density.SHARP
             autoSize = false
             prompt = item.prompt
-            post("已把当时的描述、尺寸和编号填回来")
+            post("已把当时的描述、尺寸填回来（编号不沿用）")
             return
         }
         // An edit result keeps its photo's own shape; the table row only says how sharp.
@@ -633,7 +636,7 @@ class GlowViewModel(
         }
         if (restored.isEmpty()) {
             // Nothing in hand: leave whatever the user already attached exactly as it is.
-            post("已把当时的要求、尺寸和编号填回来；照片需要你重新选一次")
+            post("已把当时的要求、尺寸填回来（编号不沿用）；照片需要你重新选一次")
             return
         }
         refs = restored
@@ -642,7 +645,7 @@ class GlowViewModel(
         val dropped = declared.size - wanted.size
         val notes = mutableListOf<String>()
         notes += if (missing > 0) "已取回 ${restored.size} 张参考图，还差 $missing 张需要你重新选"
-        else "已把当时的要求、参考图、尺寸和编号填回来"
+        else "已把当时的要求、参考图、尺寸填回来（编号不沿用）"
         if (dropped > 0) notes += "另外 $dropped 张没填回来（最多 $limit 张）"
         post(notes.joinToString("；"))
     }

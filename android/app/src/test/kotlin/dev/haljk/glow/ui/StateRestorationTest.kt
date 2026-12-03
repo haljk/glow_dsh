@@ -66,7 +66,8 @@ class StateRestorationTest {
         assertEquals(Scenario.TEXT, vm.scenario)
         assertEquals("", vm.prompt)
         assertEquals(null, vm.presetId)
-        assertEquals(Density.NORMAL, vm.quality)
+        // 高清 is the documented default tier: the panel does not remember the last choice.
+        assertEquals(Density.SHARP, vm.quality)
         assertTrue(vm.autoSize)
         assertEquals(1, vm.batchCount)
         assertTrue(vm.refs.isEmpty())

@@ -17,7 +17,8 @@ enum class Density(val id: String, val label: String, val budget: Int) {
     ;
 
     companion object {
-        fun fromId(id: String?): Density = entries.firstOrNull { it.id == id } ?: NORMAL
+        /** Unknown or missing ids land on 高清, which is the panel's default tier. */
+        fun fromId(id: String?): Density = entries.firstOrNull { it.id == id } ?: SHARP
     }
 }
 

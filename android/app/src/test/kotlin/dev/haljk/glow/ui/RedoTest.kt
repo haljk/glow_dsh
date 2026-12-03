@@ -23,10 +23,10 @@ import org.robolectric.annotation.Config
 /**
  * Bringing a finished result back into the next round.
  *
- * 按这张重做 has to restore every one of them at once — wording, size, seed, and the photos
- * with the jobs they were given — because a seed on its own reproduces nothing. 继续改这张
- * only has to put the picture in as material. Both are checked here against real files, so
- * the "copies are gone" branch is exercised too.
+ * 按这张重做 restores the wording, the size and the photos with the jobs they were given.
+ * The seed deliberately stays empty (DSH §9.2): carrying it would faithfully draw the
+ * rejected picture again. 继续改这张 only has to put the picture in as material. Both are
+ * checked here against real files, so the "copies are gone" branch is exercised too.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -78,7 +78,7 @@ class RedoTest {
     )
 
     @Test
-    fun `redo puts back the wording, the size, the seed and the photos with their roles`() {
+    fun `redo puts back the wording, the size and the photos, but not the seed`() {
         val app = app()
         seedEdit(store(app), "a-1")
         val vm = GlowViewModel(app)
@@ -89,7 +89,7 @@ class RedoTest {
 
         assertEquals(Scenario.RETOUCH, vm.scenario)
         assertEquals("the user's own words, not the composed instruction", "换成咖啡馆背景", vm.prompt)
-        assertEquals("12345", vm.seedText)
+        assertEquals("a redo must not replay the rejected picture", "", vm.seedText)
         assertEquals("bg-replace", vm.presetId)
         assertTrue("an edit result keeps following the photo", vm.autoSize)
         assertEquals(Density.NORMAL, vm.quality)
@@ -113,7 +113,7 @@ class RedoTest {
 
         assertEquals(Scenario.TEXT, vm.scenario)
         assertEquals("海边的日落，宽幅", vm.prompt)
-        assertEquals("777", vm.seedText)
+        assertEquals("", vm.seedText)
         assertEquals(AspectRatio.SQUARE, vm.ratio)
         assertEquals(Density.NORMAL, vm.quality)
         assertFalse("a text result does not follow a photo", vm.autoSize)

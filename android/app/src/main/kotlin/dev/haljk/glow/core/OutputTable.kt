@@ -33,7 +33,9 @@ object OutputTable {
         // 3:4
         (AspectRatio.PORTRAIT to Density.FAST) to OutputSize(672, 896, "3:4"),
         (AspectRatio.PORTRAIT to Density.NORMAL) to OutputSize(896, 1216, "3:4"),
-        (AspectRatio.PORTRAIT to Density.SHARP) to OutputSize(1152, 1536, "3:4"),
+        // 1440×1920 is larger than the sharp budget on purpose: it is the delivery size for
+        // portrait work, and DSH fixed it as a table value rather than a budget result.
+        (AspectRatio.PORTRAIT to Density.SHARP) to OutputSize(1440, 1920, "3:4"),
         // 4:3
         (AspectRatio.LANDSCAPE to Density.FAST) to OutputSize(896, 672, "4:3"),
         (AspectRatio.LANDSCAPE to Density.NORMAL) to OutputSize(1216, 896, "4:3"),
