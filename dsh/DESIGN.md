@@ -606,12 +606,14 @@ npm test             # 418 项纯函数回归
 npm run test:host    # 177 项 Host 防护：删除只认图片、结果不重复入库、常用提示词标题、旁车记参考图用途
 npm run test:client  # 441 项界面规则：重做取回参考图、读取失败不装成空、折叠、大图里归档与删除、批量导出 PDF
 npm run test:e2e     # 44 项直发 + 32 项取消/取回（假服务 + 临时 HOME）+ 18 项结构 + 26 项行为（假 React/DOM）
-npm run verify       # 以上全部
+npm run docs:check   # 文档与代码一致性：上限、每组张数、3:4 高清档、默认清晰度、预设数量、断言数、版本号
+npm run docs:sync    # 跑一遍回归后刷新 tools/doc-counts.json（改了断言数才需要）
+npm run verify       # 以上全部（含 docs:check）
 npm run version:check # 版本号与变更记录是否跟上了这次改动
 ```
 
 版本口径写在 [README.md](README.md) 的「维护与发布」：插件的版本号独立于安卓版，
-每次迭代升一位，并在仓库根 `CHANGELOG.md` 记一条；提交前钩子替人检查这两件事。
+每次迭代升一位，并在仓库根 `CHANGELOG.md` 记一条；提交前钩子替人检查这三件事：版本号升了没有、变更记录写了没有、文档与代码还对不对得上。
 
 回归脚本 `tools/check-glow.mjs` 断言的是纯函数：5 个预设、6 种角色、12 项冻结总表、
 冻结清单与预设不互相矛盾、主体句随预设收缩、尺寸表 15 个值全部合法且不被改写、

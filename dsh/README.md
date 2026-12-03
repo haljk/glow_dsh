@@ -59,6 +59,8 @@
 | `tools/check-recovery.mjs` | 端到端：取消太晚不丢图、连不上转「结果待取回」、按任务号取回、重启自动接上 |
 | `tools/check-notice.mjs` | 窗口级通知的结构契约：样式归属、点击穿透、常驻播报区、文案键齐全 |
 | `tools/check-notice-run.mjs` | 窗口级通知的行为检查：假 React/DOM/ctx 把客户端真的跑起来，驱动轮询、交班、文案、卸载 |
+| `tools/check-docs.mjs` | 文档与代码的一致性检查：常用提示词上限、导出每组张数、3:4 高清档、默认清晰度、预设数量、各脚本断言数、版本号——对不上就拦下（提交前钩子也跑它） |
+| `tools/doc-counts.json` | 上面那个脚本用的断言数基线，由 `npm run docs:sync` 跑一遍回归后刷新 |
 | `tools/check-host-guards.mjs` | 回归脚本 177 项：删除只收图片、同一次出图不会存两遍、常用提示词的标题规则（缺标题、空白标题、41 字被拒、正好 40 字通过、旧条目原样读出）、旁车记录的参考图用途 |
 | `tools/check-client-rules.mjs` | 回归脚本 441 项：重做沿用原尺寸并把参考图取回来、读取失败不装成空，另有折叠、3 条上限、直发默认勾选、标题、两步删除、大图里归档与删除、7 条样式契约与按钮等高、批量导出 PDF 的 102 条 |
 | `../tools/check-version.mjs` | 仓库级版本检查：改了插件却没升版就拦下（提交前钩子调它） |
@@ -70,7 +72,9 @@
 跑一遍：在仓库根先 `cd dsh`；已经在本目录就直接跑下面几条。
 
 ```powershell
-npm run verify          # 语法检查 + 全部回归脚本
+npm run verify          # 语法检查 + 文档一致性 + 全部回归脚本
+npm run docs:check      # 只查文档与代码是否还一致（提交前钩子会跑这个）
+npm run docs:sync       # 跑一遍回归，把各脚本的断言数写回 tools/doc-counts.json
 npm test                # 只跑纯函数回归
 npm run test:e2e        # 只跑端到端脚本
 npm run version:check   # 版本号与变更记录有没有跟上（对照 HEAD，暂存与未暂存的改动都算）

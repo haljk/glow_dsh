@@ -3,7 +3,8 @@
  * Installs the two hooks this repository needs, and proves both of them run:
  *
  *   pre-commit — a change under `dsh/` must come with a bumped plugin version
- *                and a CHANGELOG entry (rule lives in tools/check-version.mjs)
+ *                and a CHANGELOG entry (rule lives in tools/check-version.mjs),
+ *                and the docs must still match the code (dsh/tools/check-docs.mjs)
  *   commit-msg — the subject must read `范围: 结果` (rule lives in
  *                tools/check-subject.mjs)
  *
@@ -34,6 +35,7 @@ const hooks = [
       '#!/bin/sh',
       '# Installed by tools/install-hooks.mjs — keeps the plugin version moving with every commit.',
       'node "$(git rev-parse --show-toplevel)/tools/check-version.mjs" --staged || exit 1',
+      'node "$(git rev-parse --show-toplevel)/dsh/tools/check-docs.mjs" || exit 1',
       '',
     ].join('\n'),
     probe: ['check-version.mjs', '--staged'],
