@@ -321,7 +321,7 @@ files/
 │  ├─ <id>.json            任务记录（上限 200 条，超出按创建时间删最旧）
 │  └─ <id>/ref-N.png       原图副本（提交时复制，随记录一起淘汰）
 ├─ settings.json
-├─ favorites.json          常用提示词：{title, text}，上限 5；旧的无名字条目是纯字符串
+├─ favorites.json          常用提示词：{title, text}，上限 10；旧的无名字条目是纯字符串
 └─ pending-job.json        进行中的任务，用于进程被杀后恢复
 ```
 
