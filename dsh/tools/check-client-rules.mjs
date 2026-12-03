@@ -3618,6 +3618,22 @@ check(
 )
 PRESETS.body = { presets: NEW_PRESETS, roles: [] }
 
+// ---- 直发的说明文字不能自己打自己脸：不能再说「系统会把它换成模型认的写法」
+tree = await mount()
+pressScenario(tree, '拿一张照片精修')
+tree = paint()
+await addRefFromCard(tree, 0)
+tree = paint()
+check(
+  '直发时的说明写明原样发出去',
+  textOf(tree).includes('原样发出去'),
+  textOf(tree).slice(0, 200),
+)
+check(
+  '直发时不再声称会替换编号',
+  !textOf(tree).includes('换成模型认的写法'),
+  textOf(tree).slice(0, 200),
+)
 // ---- 尺寸表：3:4 的高清档是 1440×1920（产品指定），其余比例不变
 tree = await mount()
 pressScenario(tree, '写一句话出图')

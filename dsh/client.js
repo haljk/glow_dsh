@@ -3224,7 +3224,7 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                     'div',
                     { className: 'mw-hint', style: { marginBottom: 6 } },
                     '预设、处理选项、「其余保持不变」清单都不会加进去，发出去的就是这一整段。'
-                      + '用「图1」「图2」指代参考图，系统只会把它换成模型认的写法，不会替你补别的话。',
+                      + '用「图1」「图2」或 <Picture 1> 指代参考图都认，这句原样发出去，系统不会替你补别的话。',
                   )
                 : null,
               h('textarea', {
