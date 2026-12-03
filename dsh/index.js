@@ -262,7 +262,7 @@ function safeTaskId(value) {
 
 /** Reusable prompts the user keeps around; a small cap keeps the list scannable. */
 const FAVORITES_FILE = 'favorites.json'
-const MAX_FAVORITES = 5
+const MAX_FAVORITES = 10
 /** A saved prompt is picked by its name, so the name has to fit one line. */
 const MAX_FAVORITE_TITLE = 40
 

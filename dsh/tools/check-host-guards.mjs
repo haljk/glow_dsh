@@ -579,14 +579,18 @@ check(
   `${response.status} ${response.text}`,
 )
 
-response = await call('/favorites', { title: '第五条', text: '第五条常用', mode: 'text2image' })
-check('第五条也能存下', response.status === 200 && favoriteItems().length === 5, `${response.status} ${favoriteItems().length}`)
+// 上限现在 10 条：一路存到第 10 条，第 11 条才该被拒。
+for (let index = 5; index <= 10; index += 1) {
+  response = await call('/favorites', { title: `第${index}条`, text: `第${index}条常用`, mode: 'text2image' })
+  check(`第 ${index} 条也能存下`, response.status === 200, `${response.status} ${response.text}`)
+}
+check('十条都在', favoriteItems().length === 10, String(favoriteItems().length))
 
 const rawWhenFull = favoritesRaw()
-response = await call('/favorites', { title: '第六条', text: '第六条常用', mode: 'text2image' })
-check('存满 5 条后再存被拒绝', response.status === 409, `${response.status} ${response.text}`)
+response = await call('/favorites', { title: '第十一条', text: '第十一条常用', mode: 'text2image' })
+check('存满 10 条后再存被拒绝', response.status === 409, `${response.status} ${response.text}`)
 check('存满时说明先删一条', String(response.json?.error || '').includes('先删掉一条'), response.text)
-check('被拒绝的第六条没有写进文件', favoritesRaw() === rawWhenFull, 'favorites.json 被改写了')
+check('被拒绝的第十一条没有写进文件', favoritesRaw() === rawWhenFull, 'favorites.json 被改写了')
 
 // ====================================== 6) 参考图的用途跟着结果一起记下
 

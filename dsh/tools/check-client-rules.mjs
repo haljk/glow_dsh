@@ -844,7 +844,7 @@ const favoritesFailText = textOf(tree)
 check('读不到常用提示词时说明读不到', favoritesFailText.includes('读不到常用提示词：HTTP 500'), favoritesFailText.slice(0, 160))
 check(
   '读不到常用提示词时不显示成「还没存过」',
-  !favoritesFailText.includes('存下几句常写的，下次点一下填回来。'),
+  !favoritesFailText.includes('存下几句常写的'),
 )
 check('读不到常用提示词时给了一个「重试」', findAll(tree, (node) => node.type === 'button' && textOf(node) === '重试').length === 1)
 
@@ -856,7 +856,7 @@ tree = paint()
 check('重试后常用提示词读回来了（显示的是名字）', textOf(tree).includes('换成海边日落'), textOf(tree).slice(0, 160))
 check('常用列表只露名字，不露原话', !textOf(tree).includes('背景换成海边日落'), textOf(tree).slice(0, 160))
 check('重试后错误文案消失', !textOf(tree).includes('读不到常用提示词'))
-check('常用提示词的计数也跟着更新', textOf(tree).includes('（1/5）'))
+check('常用提示词的计数也跟着更新', textOf(tree).includes('（1/10）'))
 
 // ------------------------------- 左栏默认值：折叠、限量、默认勾选、名字、二次确认
 
@@ -1007,7 +1007,7 @@ check('常用列表显示的是名字', textOf(tree).includes('海边日落'), t
 check('常用列表不再显示提示词原话', !textOf(tree).includes('背景换成海边日落'))
 check('没有名字的旧条目显示「未命名」', textOf(tree).includes('未命名'))
 check('旧条目也不显示它的原话', !textOf(tree).includes('早先存的一句旧话'))
-check('5 条上限的计数照旧', textOf(tree).includes('（2/5）'))
+check('10 条上限的计数照旧', textOf(tree).includes('（2/10）'))
 
 const titleField = fieldByLabel(tree, '给这条常用提示词起个名字')
 check('保存区有一个起名字的输入框', Boolean(titleField))
@@ -1078,7 +1078,7 @@ check(
 const clearedField = fieldByLabel(tree, '给这条常用提示词起个名字')
 check('存成功后名字输入框清空', Boolean(clearedField) && clearedField.props.value === '', String(clearedField && clearedField.props.value))
 check('存成功后列表里出现新名字', textOf(tree).includes('窗台猫'))
-check('存成功后计数跟着涨', textOf(tree).includes('（3/5）'))
+check('存成功后计数跟着涨', textOf(tree).includes('（3/10）'))
 check('存成功后「先起名字」的提示收起', !textOf(tree).includes('先给这条起个名字'))
 
 // ---- ⑤ 常用提示词的删除要二次确认
@@ -1094,20 +1094,29 @@ replies.favorites = {
 tree = await mount()
 const removeCalls = () => requests.filter((url) => url.includes('/favorites/remove')).length
 const beforeRemove = removeCalls()
-const rowOf = (label) =>
-  findAll(tree, (node) => node.props.className === 'mw-favrow' && textOf(node).includes(label))[0]
-const crossOf = (row) => (row ? findAll(row, (node) => node.type === 'button' && textOf(node) === '×')[0] : null)
-check('常用列表有两条', rowsOf(tree, 'mw-favrow').length === 2, String(rowsOf(tree, 'mw-favrow').length))
-const firstCross = crossOf(rowOf('海边日落'))
-check('每条常用右侧有删除按钮', Boolean(firstCross))
-if (firstCross) firstCross.props.onClick()
+const favSelect = () => findAll(tree, (node) => node.type === 'select' && node.props['aria-label'] === '常用提示词')[0]
+const favDelete = () => findAll(tree, (node) => node.type === 'button' && textOf(node) === '删掉')[0]
+check('常用提示词是一个下拉框，不是一排按钮', Boolean(favSelect()) && rowsOf(tree, 'mw-favrow').length === 1)
+check(
+  '下拉框里先是一条「选一条常用提示词…」，再是各条名字',
+  Boolean(favSelect()) &&
+    findAll(favSelect(), (node) => node.type === 'option').map(textOf).join('/') ===
+      '选一条常用提示词…/海边日落/窗台猫',
+  favSelect() ? findAll(favSelect(), (node) => node.type === 'option').map(textOf).join('/') : 'no select',
+)
+check('没选之前「删掉」是灰的', Boolean(favDelete()) && favDelete().props.disabled === true)
+if (favSelect()) favSelect().props.onChange({ target: { value: 'f1' } })
+tree = paint()
+const pickedNote = fieldByLabel(tree, '你想画什么') || fieldByLabel(tree, '再补充具体要求')
+check('选中一条就把它填进输入框', Boolean(pickedNote) && pickedNote.props.value === '背景换成海边日落', String(pickedNote && pickedNote.props.value))
+check('选中之后「删掉」可以点了', Boolean(favDelete()) && favDelete().props.disabled === false)
+if (favDelete()) favDelete().props.onClick()
 await settle()
 tree = paint()
-check('点 × 没有直接删掉（没有发删除请求）', removeCalls() === beforeRemove, String(removeCalls() - beforeRemove))
-check('点 × 先弹确认对话框，写明删的是哪一条', textOf(tree).includes('删掉「海边日落」以后'), textOf(tree).slice(0, 240))
+check('点「删掉」没有直接删（没有发删除请求）', removeCalls() === beforeRemove, String(removeCalls() - beforeRemove))
+check('点「删掉」先弹确认对话框，写明删的是哪一条', textOf(tree).includes('删掉「海边日落」以后'), textOf(tree).slice(0, 240))
 const favoriteDialog = dialogOf(tree, 'glow-fav-delete-title')
 const favoriteDialogButtons = favoriteDialog ? findAll(favoriteDialog, (node) => node.type === 'button') : []
-// The accessible name has to point at the heading, not at nothing.
 const favoriteDialogTitle = favoriteDialog
   ? findAll(favoriteDialog, (node) => node.type === 'h1')[0]
   : undefined
@@ -1128,10 +1137,15 @@ await settle()
 tree = paint()
 check('点「不删了」仍然没有删', removeCalls() === beforeRemove, String(removeCalls() - beforeRemove))
 check('点「不删了」对话框关掉', !textOf(tree).includes('删掉「海边日落」以后'))
-check('点「不删了」列表还是两条', rowsOf(tree, 'mw-favrow').length === 2, String(rowsOf(tree, 'mw-favrow').length))
+check(
+  '点「不删了」下拉里还是两条',
+  findAll(favSelect(), (node) => node.type === 'option').length === 3,
+  String(findAll(favSelect(), (node) => node.type === 'option').length),
+)
 
-const secondCross = crossOf(rowOf('海边日落'))
-if (secondCross) secondCross.props.onClick()
+if (favSelect()) favSelect().props.onChange({ target: { value: 'f1' } })
+tree = paint()
+if (favDelete()) favDelete().props.onClick()
 tree = paint()
 replies.favorites = { status: 200, body: { items: [{ id: 'f2', title: '窗台猫', text: '一只猫在窗台' }] } }
 const reopenedDialog = dialogOf(tree, 'glow-fav-delete-title')
@@ -1145,10 +1159,10 @@ tree = paint()
 check('点「删掉」才真的发删除请求', removeCalls() === beforeRemove + 1, String(removeCalls() - beforeRemove))
 const removePost = posts.filter((entry) => entry.url === '/api/glow/favorites/remove').pop()
 check('删除请求带的是那一条的 id', Boolean(removePost) && removePost.body.id === 'f1', JSON.stringify(removePost && removePost.body))
-check('删掉之后列表少一条', rowsOf(tree, 'mw-favrow').length === 1, String(rowsOf(tree, 'mw-favrow').length))
-check('删掉的那条不在列表里了', !textOf(tree).includes('海边日落'))
-check('留下的那条还在', textOf(tree).includes('窗台猫'))
-
+check('删掉之后下拉里只剩一条', findAll(favSelect(), (node) => node.type === 'option').length === 2, String(findAll(favSelect(), (node) => node.type === 'option').length))
+check('删掉的那条不在下拉里了', !textOf(favSelect()).includes('海边日落'))
+check('留下的那条还在', textOf(favSelect()).includes('窗台猫'))
+check('删完之后选中项清空，下拉回到占位那条', favSelect().props.value === '', String(favSelect().props.value))
 // ------------------------------- 缺陷 E：重做要把参考图一起填回来
 
 /** The one live toast, so a notice is judged on its own words. */

@@ -1348,6 +1348,9 @@ window.__ModuleLoader__.load({
 
         // ---- saved prompts
         const [favorites, setFavorites] = React.useState([])
+        // 上限由服务端下发（现在 10 条）；没下发时按同一个数字兜底。
+        const [favoriteLimit, setFavoriteLimit] = React.useState(10)
+        const [favoritePicked, setFavoritePicked] = React.useState('')
         const [favoritesBusy, setFavoritesBusy] = React.useState(false)
         const [favoritesError, setFavoritesError] = React.useState('')
         // A saved prompt is filed under a name: the list shows the name, so a
@@ -1399,6 +1402,7 @@ window.__ModuleLoader__.load({
           return call('/favorites')
             .then((data) => {
               setFavorites(Array.isArray(data.items) ? data.items : [])
+              if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
               setFavoritesError('')
             })
             .catch((err) => setFavoritesError('读不到常用提示词：' + err.message))
@@ -1425,6 +1429,7 @@ window.__ModuleLoader__.load({
               body: { title, text, mode: target === 'text' ? 'text2image' : 'image2image' },
             })
             setFavorites(Array.isArray(data.items) ? data.items : [])
+            if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
             setFavoriteTitle('')
             notify(data.renamed ? '已给这条补上名字' : data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
           } catch (err) {
@@ -1438,7 +1443,9 @@ window.__ModuleLoader__.load({
           setFavoritesBusy(true)
           try {
             const data = await call('/favorites/remove', { method: 'POST', body: { id } })
-            setFavorites(Array.isArray(data.items) ? data.items : [])
+            const left = Array.isArray(data.items) ? data.items : []
+            setFavorites(left)
+            if (!left.some((item) => item.id === favoritePicked)) setFavoritePicked('')
           } catch (err) {
             setFavoritesError(err.message)
           } finally {
@@ -3269,7 +3276,7 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'mw-label' },
               '常用提示词',
-              h('span', { style: { fontWeight: 400 } }, '（' + favorites.length + '/5）'),
+              h('span', { style: { fontWeight: 400 } }, '（' + favorites.length + '/' + favoriteLimit + '）'),
             ),
             // The name comes first: the list shows this, not the sentence.
             // 40 is the backend's ceiling; stopping it here keeps a long name
@@ -3291,11 +3298,13 @@ window.__ModuleLoader__.load({
                 className: 'mw-btn',
                 style: { width: '100%', marginBottom: favorites.length ? 8 : 0 },
                 disabled: favoritesBusy || submitting || !current.trim() ||
-                  !favoriteTitle.trim() || favorites.length >= 5,
+                  !favoriteTitle.trim() || favorites.length >= favoriteLimit,
                 title: current.trim() ? '把上面这句存起来，下次点一下就能填回来' : '先写一句再存',
                 onClick: () => saveFavorite(target),
               },
-              favorites.length >= 5 ? '已存满 5 条，先删一条' : '把上面这句存为常用',
+              favorites.length >= favoriteLimit
+                ? '已存满 ' + favoriteLimit + ' 条，先删一条'
+                : '把上面这句存为常用',
             ),
             // Only above a list: with nothing listed, the error takes the empty
             // state's place below and offers a retry there.
@@ -3317,45 +3326,53 @@ window.__ModuleLoader__.load({
                       '重试',
                     ),
                   )
-                : h('div', { className: 'mw-hint' }, '存下几句常写的，下次点一下填回来。')
+                : h('div', { className: 'mw-hint' }, '存下几句常写的，下次从下拉里选一条填回来。')
               : h(
                   'div',
                   { className: 'mw-fav' },
-                  favorites.map((item) =>
+                  h(
+                    'div',
+                    { className: 'mw-favrow' },
                     h(
-                      'div',
-                      { key: item.id, className: 'mw-favrow' },
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'mw-favtext',
-                          title: '点一下填进上面的输入框',
-                          onClick: () => {
-                            writeDraft(target === 'text' ? 'text' : draftTarget, item.text)
-                            notify('已填入常用提示词')
-                          },
+                      'select',
+                      {
+                        className: 'mw-sel', value: favoritePicked,
+                        'aria-label': '常用提示词',
+                        title: '选一条，就填进上面的输入框',
+                        disabled: favoritesBusy || submitting,
+                        onChange: (e) => {
+                          const picked = String(e.target.value)
+                          setFavoritePicked(picked)
+                          const item = favorites.find((entry) => entry.id === picked)
+                          if (!item) return
+                          writeDraft(target === 'text' ? 'text' : draftTarget, item.text)
+                          notify('已填入常用提示词')
                         },
-                        item.title || '未命名',
+                      },
+                      h('option', { value: '' }, '选一条常用提示词…'),
+                      favorites.map((item) =>
+                        h('option', { key: item.id, value: item.id }, item.title || '未命名'),
                       ),
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'mw-btn tiny',
-                          disabled: favoritesBusy,
-                          title: '删掉这条',
-                          'aria-label': '删掉「' + (item.title || '未命名') + '」',
-                          onClick: () => setConfirmFavorite(item),
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'mw-btn tiny',
+                        disabled: favoritesBusy || !favoritePicked,
+                        title: favoritePicked ? '删掉选中的这条' : '先在上面选一条',
+                        'aria-label': '删掉选中的常用提示词',
+                        onClick: () => {
+                          const item = favorites.find((entry) => entry.id === favoritePicked)
+                          if (item) setConfirmFavorite(item)
                         },
-                        '×',
-                      ),
+                      },
+                      '删掉',
                     ),
                   ),
                 ),
           )
         }
-
         // 模板模式下没有可以「存下来」的那一句（五格各有各的格），常用提示词
         // 就不显示，免得点了没反应。
         if (!(scenario === 'text' && templateOn)) {
