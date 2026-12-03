@@ -3653,6 +3653,52 @@ check(
   Boolean(posted3to4) && posted3to4.body.size === '1440x1920',
   JSON.stringify(posted3to4 && posted3to4.body && posted3to4.body.size),
 )
+// ---- 归档箱很长时：右下角浮出「回到顶部」和「收起归档」
+const archiveMany = Array.from({ length: 10 }, (_, index) => ({
+  name: 'arch-' + index + '.png',
+  mode: 'text2image',
+  prompt: '归档的第 ' + (index + 1) + ' 张',
+  size: '1024x1024',
+  fileUrl: '/api/glow/file/arch-' + index + '.png',
+  archived: true,
+}))
+replies.history = { status: 200, body: { items: [], counts: { archived: 10 } } }
+replies.archived = { status: 200, body: { items: archiveMany } }
+tree = await mount()
+check('归档箱标题写着条数', textOf(tree).includes('归档箱（10）'), textOf(tree).slice(0, 120))
+check('没展开时没有浮按钮', rowsOf(tree, 'mw-floatbar').length === 0)
+press(tree, '归档箱（10）')
+await settle()
+tree = paint()
+check('展开后 10 张卡片都在', rowsOf(tree, 'mw-card').length === 10, String(rowsOf(tree, 'mw-card').length))
+check('展开后浮出工具条', rowsOf(tree, 'mw-floatbar').length === 1, String(rowsOf(tree, 'mw-floatbar').length))
+check('工具条上有「回到顶部」', Boolean(buttonByText(rowsOf(tree, 'mw-floatbar')[0], '↑ 回到顶部')))
+check('工具条上有「收起归档」', Boolean(buttonByText(rowsOf(tree, 'mw-floatbar')[0], '收起归档')))
+
+// 回到顶部：这一栏的滚动位置被重置
+const realQuery = document.querySelector
+let scrollSpy = { scrollTop: 900 }
+document.querySelector = (selector) => (selector === '.mw-results' ? scrollSpy : null)
+const topButton = buttonByText(rowsOf(tree, 'mw-floatbar')[0], '↑ 回到顶部')
+if (topButton) topButton.props.onClick()
+tree = paint()
+check('点「回到顶部」把这一栏滚回 0', scrollSpy.scrollTop === 0, String(scrollSpy.scrollTop))
+document.querySelector = realQuery
+
+const collapseButton = buttonByText(rowsOf(tree, 'mw-floatbar')[0], '收起归档')
+if (collapseButton) collapseButton.props.onClick()
+tree = paint()
+check('点「收起归档」把归档箱收起来', rowsOf(tree, 'mw-card').length === 0, String(rowsOf(tree, 'mw-card').length))
+check('收起后浮按钮也消失', rowsOf(tree, 'mw-floatbar').length === 0)
+check('收起后标题回到「归档箱（10）」', textOf(tree).includes('归档箱（10）'))
+
+// 条目不多时不出现浮按钮，免得多余的按钮挡着预览
+replies.archived = { status: 200, body: { items: archiveMany.slice(0, 3) } }
+tree = await mount()
+press(tree, '归档箱（3）')
+await settle()
+tree = paint()
+check('只有 3 张时不浮按钮', rowsOf(tree, 'mw-floatbar').length === 0)
 // ---------------------------------------------------------------------- 收尾
 
 if (failed > 0) {

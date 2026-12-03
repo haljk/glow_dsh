@@ -600,7 +600,16 @@ window.__ModuleLoader__.load({
 .mw-footer { flex: none; padding: 10px 20px 16px; border-top: 1px solid var(--mw-hair);
   background: var(--dsw-alias-bg-base); }
 .mw-right { position: relative; flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
-.mw-results { flex: 1 1 auto; overflow-y: auto; padding: 16px 20px 72px; min-width: 0; }
+.mw-results { flex: 1 1 auto; overflow-y: auto; padding: 16px 20px 72px; min-width: 0; position: relative; }
+
+/* 归档箱很长时右下角浮出来的两个按钮 */
+.mw-floatbar {
+position: absolute; right: 20px; bottom: 20px; z-index: 6;
+display: flex; gap: 8px; align-items: center;
+padding: 6px; border-radius: 999px;
+background: var(--mw-edge-quiet, rgba(24, 24, 27, 0.86));
+border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+}
 
 /* ---- 场景卡：选中＝填充＋右上 ✓，不加描边（描边会和输入框聚焦态撞车） */
 .mw-scenarios { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 18px; }
@@ -1842,6 +1851,18 @@ window.__ModuleLoader__.load({
         const keepRefs = !(settingsData && settingsData.settings &&
           settingsData.settings.keepReferenceCopies === false)
         const jobsAnchor = React.useRef(null)
+        const resultsRef = React.useRef(null)
+
+        /** 归档箱很长时用得上：把这一栏滚回顶部。 */
+        function scrollResultsTop() {
+          const node = resultsRef.current ||
+            (typeof document !== 'undefined' && document.querySelector
+              ? document.querySelector('.mw-results')
+              : null)
+          if (!node) return
+          if (typeof node.scrollTo === 'function') node.scrollTo({ top: 0, behavior: 'smooth' })
+          else node.scrollTop = 0
+        }
 
         function jumpToJobs() {
           const node = jobsAnchor.current
@@ -4353,9 +4374,43 @@ window.__ModuleLoader__.load({
               ),
             )
 
+        // 归档箱展开且条目很多时，右下角浮出两个按钮：一键回顶、一键收起。
+        // 只在「长到需要滚」的时候出现，短列表不打扰。
+        const ARCHIVE_FLOAT_FROM = 8
+        const archiveFloat = archivedOpen && archivedItems.length >= ARCHIVE_FLOAT_FROM
+          ? h(
+              'div',
+              { className: 'mw-floatbar' },
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn',
+                  title: '回到这一栏的顶部',
+                  onClick: () => {
+                    scrollResultsTop()
+                    notify('回到顶部')
+                  },
+                },
+                '↑ 回到顶部',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn',
+                  title: '把归档箱收起来',
+                  onClick: () => {
+                    setArchivedOpen(false)
+                    scrollResultsTop()
+                    notify('已收起归档箱')
+                  },
+                },
+                '收起归档',
+              ),
+            )
+          : null
         const resultsPane = h(
           'section',
-          { className: 'mw-results' },
+          { className: 'mw-results', ref: resultsRef },
           pollError ? h('div', { className: 'mw-err' }, pollError + '（可以点右上角齿轮里的「重新检查服务」，或刷新页面）') : null,
           h('div', { ref: jobsAnchor }, jobsBox),
           h(
@@ -5218,7 +5273,7 @@ window.__ModuleLoader__.load({
               footer,
             ),
             // 提示条贴在结果区底部，不压住左下角的「生成图片」大按钮
-            h('div', { className: 'mw-right' }, resultsPane, toastNode),
+            h('div', { className: 'mw-right' }, resultsPane, archiveFloat, toastNode),
           ),
           sizeSheet,
           deleteDialog,
