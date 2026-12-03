@@ -110,7 +110,8 @@ window.__ModuleLoader__.load({
      */
     const RATIOS = [
       { id: '1:1', label: '1:1', pixels: { fast: '768x768', normal: '1024x1024', sharp: '1536x1536' } },
-      { id: '3:4', label: '3:4', pixels: { fast: '672x896', normal: '896x1216', sharp: '1152x1536' } },
+      // 3:4 的高清档按产品要求给到 1440x1920（2.76MP）：两边都是 32 的倍数、都没超 2048。
+      { id: '3:4', label: '3:4', pixels: { fast: '672x896', normal: '896x1216', sharp: '1440x1920' } },
       { id: '4:3', label: '4:3', pixels: { fast: '896x672', normal: '1216x896', sharp: '1536x1152' } },
       { id: '9:16', label: '9:16', pixels: { fast: '576x1024', normal: '864x1536', sharp: '1152x2048' } },
       { id: '16:9', label: '16:9', pixels: { fast: '1024x576', normal: '1536x864', sharp: '2048x1152' } },

@@ -3604,6 +3604,41 @@ check(
 )
 PRESETS.body = { presets: NEW_PRESETS, roles: [] }
 
+// ---- 尺寸表：3:4 的高清档是 1440×1920（产品指定），其余比例不变
+tree = await mount()
+pressScenario(tree, '写一句话出图')
+tree = paint()
+const sizeLineBtn = findAll(tree, (node) => String(node.props.className || '') === 'mw-sizeline')[0]
+check('尺寸摘要那行能点开', Boolean(sizeLineBtn))
+if (sizeLineBtn) sizeLineBtn.props.onClick()
+tree = paint()
+const clickChip = (label) => {
+  const chip = findAll(
+    tree,
+    (node) => node.type === 'button' && String(node.props.className || '').includes('mw-chip') &&
+      textOf(node).replace('✓ ', '') === label,
+  )[0]
+  if (chip) chip.props.onClick()
+  return Boolean(chip)
+}
+check('点 3:4', clickChip('3:4'))
+tree = paint()
+check('点 高清', clickChip('高清'))
+tree = paint()
+check('3:4 高清档是 1440×1920', sizeLineOf(tree).includes('1440×1920'), sizeLineOf(tree))
+press(tree, '完成')
+tree = paint()
+const textBox3to4 = fieldByLabel(tree, '你想画什么')
+if (textBox3to4) textBox3to4.props.onChange({ target: { value: '一张竖版人像' } })
+tree = paint()
+press(tree, '生成图片')
+await settle()
+const posted3to4 = lastPost('/api/glow/generate')
+check(
+  '提交体里的 size 也是 1440x1920',
+  Boolean(posted3to4) && posted3to4.body.size === '1440x1920',
+  JSON.stringify(posted3to4 && posted3to4.body && posted3to4.body.size),
+)
 // ---------------------------------------------------------------------- 收尾
 
 if (failed > 0) {
