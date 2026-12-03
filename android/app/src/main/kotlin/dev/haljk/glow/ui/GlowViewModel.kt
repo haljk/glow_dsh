@@ -673,6 +673,59 @@ class GlowViewModel(
         restoreReferences(item)
     }
 
+    /**
+     * 填回面板: put an old task's conditions back on the workbench.
+     *
+     * A failed task used to be a dead end — the only way on was to type everything again.
+     * The record keeps the wording, the treatment, the size and the reference copies, so the
+     * form can be rebuilt from it.
+     *
+     * 重试 (resubmit with the same idempotency key) is deliberately not offered: the request
+     * body only lives in the service while a submit is in flight, and after a restart there
+     * is nothing left to resubmit — the same conclusion the plugin reached.
+     */
+    fun fillFromRecord(record: TaskRecord) {
+        val target = when (record.scenario) {
+            ResultScenario.RETOUCH -> Scenario.RETOUCH
+            ResultScenario.COMBINE -> Scenario.COMBINE
+            ResultScenario.TEXT -> Scenario.TEXT
+            else -> if (record.isEdit) Scenario.RETOUCH else Scenario.TEXT
+        }
+        scenario = target
+        prompt = record.note.ifBlank { record.prompt }
+        presetId = record.presetId.takeIf { target == Scenario.RETOUCH && it.isNotBlank() }
+        if (settings.rawInstruction != record.verbatim) {
+            settings = settingsStore.save(settings.copy(rawInstruction = record.verbatim))
+        }
+
+        val parsed = record.size.split("x").mapNotNull { it.trim().toIntOrNull() }
+        val matched = if (parsed.size == 2) OutputTable.match(parsed[0], parsed[1]) else null
+        if (target == Scenario.TEXT) {
+            autoSize = false
+            ratio = matched?.first ?: AspectRatio.SQUARE
+        } else {
+            // An edit follows its photo's own shape; the table row only says how sharp.
+            autoSize = true
+        }
+        matched?.let { quality = it.second }
+
+        val files = if (target == Scenario.TEXT) emptyList() else taskStore.referenceFiles(record.id).take(maxRefs)
+        if (files.isNotEmpty()) {
+            refs = files.mapIndexed { index, file ->
+                RefSlot(
+                    uri = android.net.Uri.fromFile(file).toString(),
+                    role = record.refRoles.getOrNull(index)?.let { Role.fromId(it) }
+                        ?: if (index == 0) Role.SUBJECT else Role.BACKGROUND,
+                )
+            }
+        }
+        val missing = if (target == Scenario.TEXT) 0 else record.referenceFiles.size - files.size
+        post(
+            if (missing > 0) "已把当时的要求填回工作台，还差 $missing 张参考图需要重新选"
+            else "已把当时的要求填回工作台",
+        )
+    }
+
     /** 继续改这张：use a finished picture as the next round's material. */
     fun continueEditing(item: GalleryItem) {
         val file = galleryStore.fileOf(item.name).takeIf { it.isFile }

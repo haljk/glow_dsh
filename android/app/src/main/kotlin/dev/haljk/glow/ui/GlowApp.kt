@@ -112,6 +112,7 @@ import androidx.compose.ui.focus.focusRequester
 import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.FavoriteStore
 import dev.haljk.glow.data.JobRegistry
+import dev.haljk.glow.data.TaskRecord
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import dev.haljk.glow.ui.theme.ContentMaxWidth
@@ -1684,6 +1685,13 @@ private fun JobQueueScreen(
                                 TextButton(onClick = { onOpenItem(result) }) { Text("查看") }
                             } else if (unretrieved) {
                                 TextButton(onClick = { vm.recoverTask(record) }) { Text("继续取回") }
+                            }
+                            // A failed task is not a dead end: the record still holds the
+                            // wording, the treatment, the size and the reference copies.
+                            if (record.status == TaskRecord.STATUS_FAILED ||
+                                record.status == TaskRecord.STATUS_CANCELLED
+                            ) {
+                                TextButton(onClick = { vm.fillFromRecord(record) }) { Text("填回面板") }
                             }
                         }
                     }
