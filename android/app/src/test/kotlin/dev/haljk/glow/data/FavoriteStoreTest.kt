@@ -73,10 +73,12 @@ class FavoriteStoreTest {
     }
 
     @Test
-    fun `the sixth prompt is refused instead of quietly replacing one`() {
+    fun `one past the cap is refused instead of quietly replacing one`() {
         val store = store()
         repeat(FavoriteStore.MAX) { index -> store.save("第 $index 句", "名字 $index") }
 
+        // MAX is inlined into this file, so this test is also the canary that the cap the
+        // panel promises and the cap the store enforces are the same number.
         val result = store.save("多出来的一句", "多余")
 
         assertEquals(FavoriteSave.FULL, result.outcome)

@@ -169,7 +169,7 @@ enum class FavoriteSave { ADDED, RENAMED, ALREADY, FULL, NO_TITLE, TITLE_TOO_LON
 
 data class FavoriteResult(val outcome: FavoriteSave, val items: List<Favorite>)
 
-/** At most [MAX] saved prompts, matching the desktop version. */
+/** At most [MAX] saved prompts, matching the desktop version (ten since the panel moved them into a dropdown). */
 class FavoriteStore(private val directory: File) {
     private val file = File(directory, "favorites.json")
 
@@ -238,7 +238,7 @@ class FavoriteStore(private val directory: File) {
     }
 
     companion object {
-        const val MAX = 5
+        const val MAX = 10
 
         /** 名字最多 40 字，按字符数算，不按 UTF-16 单元数。 */
         const val MAX_TITLE = 40

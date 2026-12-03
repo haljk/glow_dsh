@@ -418,9 +418,19 @@ class GenerationService : Service() {
      */
     private fun readReferences(request: JobRequest): List<RefImage> {
         if (!request.isEdit) return emptyList()
-        return request.referenceUris.mapNotNull { raw ->
-            runCatching { ImageIntake.read(applicationContext, Uri.parse(raw)) }.getOrNull()
+        val read = request.referenceUris.mapIndexed { index, raw ->
+            index to runCatching { ImageIntake.read(applicationContext, Uri.parse(raw)) }.getOrNull()
         }
+        // A silently dropped photo is worse than a refusal: the instruction still says
+        // 「图 2 是背景」 while only one picture went out, and the user blames the model.
+        // Name the photo that failed instead. A resumed job is exempt — its grant may have
+        // expired while it waited, and losing the copy is better than losing the result.
+        if (request.requiresReferences) {
+            read.firstOrNull { it.second == null }?.let { (index, _) ->
+                throw ModelException("第 ${index + 1} 张参考图读不出来，请重新选一次")
+            }
+        }
+        return read.mapNotNull { it.second }
     }
 
     private suspend fun saveImages(

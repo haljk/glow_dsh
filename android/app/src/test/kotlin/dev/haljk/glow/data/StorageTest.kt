@@ -72,21 +72,21 @@ class StorageTest {
     @Test
     fun `favourites cap at five and reject duplicates`() {
         val store = FavoriteStore(temp.newFolder("fav"))
-        for (i in 1..5) assertEquals(FavoriteSave.ADDED, store.save("提示词 $i", "名字 $i").outcome)
+        for (i in 1..FavoriteStore.MAX) assertEquals(FavoriteSave.ADDED, store.save("提示词 $i", "名字 $i").outcome)
         val sixth = store.save("第六条", "名字 6")
         assertEquals(
             "the sixth must be refused, not silently dropped",
             FavoriteSave.FULL,
             sixth.outcome,
         )
-        assertEquals(5, store.load().size)
+        assertEquals(FavoriteStore.MAX, store.load().size)
 
         // The same text again does not add a second entry, and an entry that already has a
         // name is left alone.
         assertEquals(FavoriteSave.ALREADY, store.save("提示词 3", "另一个名字").outcome)
-        assertEquals(5, store.load().size)
+        assertEquals(FavoriteStore.MAX, store.load().size)
 
-        assertEquals(4, store.remove("提示词 3").size)
+        assertEquals(FavoriteStore.MAX - 1, store.remove("提示词 3").size)
     }
 
     // ---- job request

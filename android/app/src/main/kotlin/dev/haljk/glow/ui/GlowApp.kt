@@ -47,6 +47,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +55,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -71,6 +74,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,6 +87,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +111,7 @@ import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.FavoriteStore
 import dev.haljk.glow.data.JobRegistry
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import dev.haljk.glow.ui.theme.ContentMaxWidth
 import dev.haljk.glow.ui.theme.glow
 
@@ -1254,6 +1260,8 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
     // 归档箱 is not a separate place: it is the same list with a filter, so a result has
     // one home instead of two screens that both claim to show "what you made".
     var archivedOnly by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<Set<String>>(emptySet()) }
     val list = if (archivedOnly) vm.archivedItems else vm.activeItems
@@ -1373,6 +1381,7 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     modifier = Modifier.widthIn(max = ContentMaxWidth).fillMaxHeight(),
+                    state = gridState,
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1396,6 +1405,31 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
                             },
                             selected = item.name in selected,
                         )
+                    }
+                }
+                // A long archive is a scroll away from its own header, and the header is
+                // where the way out lives. Two floating buttons cover exactly that, and only
+                // when the list is long enough for them to be worth the space.
+                if (archivedOnly && list.size >= 8 && !selecting) {
+                    Column(
+                        Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FloatingActionButton(
+                            onClick = { scope.launch { gridState.animateScrollToItem(0) } },
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "回到顶部")
+                        }
+                        FloatingActionButton(
+                            onClick = { archivedOnly = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "收起归档")
+                        }
                     }
                 }
             }
