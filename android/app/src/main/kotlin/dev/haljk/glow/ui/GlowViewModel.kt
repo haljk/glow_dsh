@@ -16,6 +16,7 @@ import dev.haljk.glow.core.EditInstructionRequest
 import dev.haljk.glow.core.InstructionComposer
 import dev.haljk.glow.core.InstructionRejected
 import dev.haljk.glow.core.Missing
+import dev.haljk.glow.core.TextTemplate
 import dev.haljk.glow.core.Presets
 import dev.haljk.glow.core.ReferenceSpec
 import dev.haljk.glow.core.Role
@@ -148,6 +149,15 @@ class GlowViewModel(
     var missingPerson by savedValue(saved, KEY_MISSING_PERSON, "")
     var missingPlace by savedValue(saved, KEY_MISSING_PLACE, "")
     var missingAction by savedValue(saved, KEY_MISSING_ACTION, "")
+
+    // 文生图's five boxes. Off by default: saying it in one sentence is the shorter path,
+    // and the boxes are for people who want to be told what to fill.
+    var useTemplate by savedValue(saved, KEY_USE_TEMPLATE, false)
+    var textHero by savedValue(saved, KEY_TEXT_HERO, "")
+    var textLook by savedValue(saved, KEY_TEXT_LOOK, "")
+    var textScene by savedValue(saved, KEY_TEXT_SCENE, "")
+    var textText by savedValue(saved, KEY_TEXT_TEXT, "")
+    var textStyle by savedValue(saved, KEY_TEXT_STYLE, "")
     var seedText by savedValue(saved, KEY_SEED, "")
     var batchCount by savedValue(saved, KEY_BATCH, 1)
 
@@ -422,6 +432,21 @@ class GlowViewModel(
         val note = prompt.trim()
         return when (scenario) {
             Scenario.TEXT -> {
+                // Two ways to write a picture: say it yourself, or fill five boxes. The
+                // panel opens on the first and only shows the boxes after the switch.
+                if (useTemplate) {
+                    val (width, height) = resolveSize()
+                    return InstructionComposer.composeText(
+                        ratioLabel = InstructionComposer.ratioLabel(width, height),
+                        template = TextTemplate(
+                            mood = textStyle,
+                            hero = textHero,
+                            look = textLook,
+                            scene = textScene,
+                            text = textText,
+                        ),
+                    )
+                }
                 if (note.isEmpty()) throw InstructionRejected("先写一句描述，或点旁边的按钮让我帮你写")
                 note
             }
@@ -473,6 +498,9 @@ class GlowViewModel(
      * With no answer it follows the panel: a second photo means "use that photo's scenery",
      * otherwise the user is expected to have described the place in words.
      */
+    /** What the 换背景 row should show as selected. */
+    fun editVariantChoice(): String = editVariant()
+
     private fun editVariant(): String {
         if (scenario == Scenario.COMBINE || presetId != "bg-replace") return ""
         return bgVariant.ifBlank { if (refs.size >= 2) "photo" else "describe" }
@@ -512,7 +540,7 @@ class GlowViewModel(
 
     /** Whether pressing the primary action can produce anything. */
     fun canSubmit(): Boolean = when (scenario) {
-        Scenario.TEXT -> prompt.isNotBlank()
+        Scenario.TEXT -> useTemplate || prompt.isNotBlank()
         // 直发模式下预设不再提供任何文字，所以「有预设就能提交」不再成立。
         Scenario.RETOUCH -> refs.isNotEmpty() && (
             if (settings.rawInstruction) prompt.isNotBlank() else (presetId != null || prompt.isNotBlank())
@@ -521,7 +549,7 @@ class GlowViewModel(
     }
 
     fun submitBlockedReason(): String? = when {
-        scenario == Scenario.TEXT && prompt.isBlank() -> "先写一句描述，或点「帮我写」"
+        scenario == Scenario.TEXT && !useTemplate && prompt.isBlank() -> "先写一句描述，或点「帮我写」"
         scenario != Scenario.TEXT && refs.isEmpty() -> "先选一张照片"
         settings.rawInstruction && scenario != Scenario.TEXT && prompt.isBlank() ->
             "直发模式下预设不参与，要把要求自己写全"
@@ -945,6 +973,12 @@ class GlowViewModel(
     private const val KEY_MISSING_PERSON = "missingPerson"
     private const val KEY_MISSING_PLACE = "missingPlace"
     private const val KEY_MISSING_ACTION = "missingAction"
+    private const val KEY_USE_TEMPLATE = "useTemplate"
+    private const val KEY_TEXT_HERO = "textHero"
+    private const val KEY_TEXT_LOOK = "textLook"
+    private const val KEY_TEXT_SCENE = "textScene"
+    private const val KEY_TEXT_TEXT = "textText"
+    private const val KEY_TEXT_STYLE = "textStyle"
         private const val KEY_BATCH = "batchCount"
     }
 }

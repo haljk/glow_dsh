@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.SpanStyle
@@ -69,6 +70,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -95,6 +97,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import dev.haljk.glow.core.AspectRatio
 import dev.haljk.glow.core.Density
 import dev.haljk.glow.core.Preset
+import dev.haljk.glow.core.Presets
 import dev.haljk.glow.core.Preserve
 import dev.haljk.glow.core.Role
 import androidx.compose.ui.focus.FocusRequester
@@ -459,6 +462,25 @@ private fun WorkbenchScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
+                                // 换背景 is four jobs in one card. Without this row the two flat
+                                // colour ones were unreachable from the panel at all.
+                                if (selectedPreset.id == "bg-replace") {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(top = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Presets.BG_CHOICES.forEach { choice ->
+                                            FilterChip(
+                                                selected = vm.editVariantChoice() == choice.id,
+                                                onClick = { vm.bgVariant = choice.id },
+                                                label = { Text(choice.label) },
+                                            )
+                                        }
+                                    }
+                                }
                                 TextButton(
                                     onClick = { vm.presetId = null },
                                     modifier = Modifier.heightIn(min = 44.dp),
@@ -471,6 +493,32 @@ private fun WorkbenchScreen(
 
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     GlowCard {
+                        // 文生图 has two ways to say the same thing: one sentence of your own, or
+                        // five boxes that get composed. The switch sits above so the choice is
+                        // made before the boxes appear.
+                        if (vm.scenario == Scenario.TEXT) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("按模板填", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "五个格子各填一句，空着也能出图；关掉就按一整句话发。",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = vm.useTemplate,
+                                    onCheckedChange = { vm.useTemplate = it },
+                                    modifier = Modifier.padding(start = 12.dp),
+                                )
+                            }
+                        }
+                        if (vm.scenario == Scenario.TEXT && vm.useTemplate) {
+                            TextTemplateFields(vm)
+                        } else {
                         val title = when (vm.scenario) {
                             Scenario.TEXT -> "写一句描述"
                             // 直发模式 hides the preset card, so the wording section becomes
@@ -516,9 +564,9 @@ private fun WorkbenchScreen(
                                     Text("直发模式", style = MaterialTheme.typography.titleSmall)
                                     Text(
                                         if (vm.settings.rawInstruction) {
-                                            "只发我写的这段，不套模板；「图 1」会换成出图服务认的写法"
+                                            "只发我写的这段，不套模板，连「图 1」也不改。"
                                         } else {
-                                            "打开后只发我写的这段，不加预设句式和保真约束"
+                                            "打开后只发我写的这段，不加处理方式句式和保真约束"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -530,6 +578,35 @@ private fun WorkbenchScreen(
                                     modifier = Modifier.padding(start = 12.dp),
                                 )
                             }
+                        }
+                        // 合成 can be asked for in words: three boxes that fill a role nobody
+                        // photographed. Empty boxes are ignored.
+                        if (vm.scenario == Scenario.COMBINE && !vm.settings.rawInstruction) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "缺哪一块就用一句话补上（都可以留空）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TemplateBox(
+                                label = "缺人物参考",
+                                placeholder = "例如：三十岁左右、短发的女性",
+                                value = vm.missingPerson,
+                                onChange = { vm.missingPerson = it },
+                            )
+                            TemplateBox(
+                                label = "缺场景参考",
+                                placeholder = "例如：老城区的街道，傍晚",
+                                value = vm.missingPlace,
+                                onChange = { vm.missingPlace = it },
+                            )
+                            TemplateBox(
+                                label = "缺姿态参考",
+                                placeholder = "例如：坐在窗边，侧身",
+                                value = vm.missingAction,
+                                onChange = { vm.missingAction = it },
+                            )
+                        }
                         }
                         if (vm.favorites.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
@@ -984,6 +1061,97 @@ private fun RefStrip(
 private val PRESET_GROUPS = listOf(
     "" to listOf("bg-replace", "outfit-replace", "clean-up", "restore", "to-real"),
 )
+
+/** The five styles 文生图 offers. Empty means "no style promised". */
+private val TEXT_STYLES = listOf(
+    "" to "默认",
+    "温暖" to "温暖",
+    "干净" to "干净",
+    "高级" to "高级",
+    "复古" to "复古",
+    "明亮" to "明亮",
+)
+
+/**
+ * 文生图's five boxes.
+ *
+ * The point is not to collect parameters but to let someone who does not know how to write
+ * a picture prompt still get one: four plain-language lines and a style choice, composed by
+ * the same code the template mode uses. An empty box is filled with a generic line, never
+ * left out — a half-filled card must not produce a broken picture.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TextTemplateFields(vm: GlowViewModel) {
+    TemplateBox(
+        label = "主角",
+        placeholder = "例如：一位穿白衬衫的女性，正面朝向镜头",
+        value = vm.textHero,
+        onChange = { vm.textHero = it },
+    )
+    TemplateBox(
+        label = "外观",
+        placeholder = "例如：短发，浅色毛衣，皮肤与衣料纹理自然",
+        value = vm.textLook,
+        onChange = { vm.textLook = it },
+    )
+    TemplateBox(
+        label = "场景",
+        placeholder = "例如：老城区咖啡馆靠窗位，午后侧光",
+        value = vm.textScene,
+        onChange = { vm.textScene = it },
+    )
+    Column(Modifier.padding(top = 8.dp)) {
+        Text(
+            "风格",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TEXT_STYLES.forEach { (id, label) ->
+                FilterChip(
+                    selected = vm.textStyle == id,
+                    onClick = { vm.textStyle = id },
+                    label = { Text(label) },
+                )
+            }
+        }
+    }
+    TemplateBox(
+        label = "文字",
+        placeholder = "要出现在画面里的字，逐字照写；留空则不带任何文字",
+        value = vm.textText,
+        onChange = { vm.textText = it },
+    )
+}
+
+@Composable
+private fun TemplateBox(
+    label: String,
+    placeholder: String,
+    value: String,
+    onChange: (String) -> Unit,
+) {
+    Column(Modifier.padding(top = 8.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(placeholder, style = MaterialTheme.typography.bodyMedium) },
+            textStyle = MaterialTheme.typography.bodyMedium,
+            shape = RoundedCornerShape(12.dp),
+            singleLine = true,
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
