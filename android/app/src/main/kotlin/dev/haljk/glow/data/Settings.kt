@@ -40,7 +40,7 @@ data class Settings(
      * and no protection clause. Off by default, since the assembled instruction is what
      * a user who does not write model instructions needs.
      */
-    val rawInstruction: Boolean = false,
+    val rawInstruction: Boolean = true,
 ) {
     val isQueueMode: Boolean get() = imageApiMode == MODE_QUEUE
 
@@ -108,7 +108,7 @@ data class Settings(
                 imageTimeoutSeconds = migrated.optInt("imageTimeoutSeconds", 900),
                 llmTimeoutSeconds = migrated.optInt("llmTimeoutSeconds", 180),
                 keepReferenceCopies = migrated.optBoolean("keepReferenceCopies", true),
-                rawInstruction = migrated.optBoolean("rawInstruction", false),
+                rawInstruction = migrated.optBoolean("rawInstruction", true),
             ).normalised()
         }
 

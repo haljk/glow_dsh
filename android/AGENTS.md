@@ -28,8 +28,8 @@
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 49 个 Kotlin 文件、11331 行（main 27 / 8590，test 22 / 2741） |
-| 单元测试 | 135 例，21 个测试类 |
+| 代码规模 | 51 个 Kotlin 文件、12630 行（main 27 / 9056，test 24 / 3574） |
+| 单元测试 | 153 例，23 个测试类 |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），一次一个任务，带常驻通知 |
 
@@ -44,7 +44,7 @@ app/src/main/kotlin/dev/haljk/glow/
 ```
 
 - 产品规则（哪几项被冻结、角色句式、比例取整、拒绝条件）全在 `core/`，只靠 JVM 单测验证，不需要真机。
-- 两边一致性靠金标准：`app/src/test/resources/conformance/vectors.json` 是从插件版录下的 44 条，
+- 两边一致性靠金标准：`app/src/test/resources/conformance/vectors.json`（现 36 条合成 + 24 条尺寸 + 3 条拒绝，由 `tools/record-conformance.mjs` 离线录制），
   `core/` 的用例逐条比对，字符串必须完全一致。
 - 改 `core/` 的规则前先想清楚：动了它，插件版那边就不是同一套产品口径了。
 
@@ -220,6 +220,10 @@ APK 内实测一致）；它随每条提交递增，以脚本打印的号为准�
 | --- | --- |
 | 滑动对比两张图落在同一矩形、按结果比例、原图裁边 | 已对齐（`ui/CompareLayout.kt`） |
 | 任务记录按上限淘汰（插件 200 条）；删记录要二次确认 | 已对齐（`TaskStore.MAX_RECORDS`） |
+| 五个处理方式（含转真实世界）+ 九段式指令 + 缺参考三句 + 正向保留句 | 已对齐（`core/Preset.kt`、`core/Instruction.kt`、`core/Preserve.kt`；金标准 36 条逐字符一致） |
+| 直发：发出去就是原文，连「图1」也不替换；精修/合成默认打开 | 已对齐（`core/Instruction.kt` 直发分支、`Settings.rawInstruction` 默认 true） |
+| 角色四项业务词（人物/背景/衣服/样子）；精修第 2 张无用途下拉；合并缺人物/场景/姿态可留空 | **部分对齐**：`Role.uiChoices` 已限四项、精修不再给下拉、缺参考数据通路已通；**界面输入框还没画出来** |
+| 文生图五格模板（主角/外观/场景/风格/文字） | **未接**：`InstructionComposer.composeText` 就绪，界面仍是原文直发 |
 | 常用提示词按名字存（名字必填 ≤40 字、列表只显名字、旧条目补名字、删除两步确认） | 已对齐（`data/Settings.kt` 的 `FavoriteStore`、`ui/GlowApp.kt` 的名称对话框）；**条数 5 vs 插件 10，未对齐** |
 | 按这张的参数重做（连同参考图与各自用途、部分缺失会报数）/ 继续改这张 | 已对齐（`GlowViewModel.redoWith` / `continueEditing`，`DESIGN.md` §9.3；记录与 pending 都带 `scenario` / `refRoles` / `verbatim`） |
 | 编辑结果点开直接进对比 | **有意不同**：安卓放在缩略图的「对比」角标上，竖屏并排看不清（`DESIGN.md` §9） |

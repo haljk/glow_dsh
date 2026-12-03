@@ -410,7 +410,7 @@ private fun WorkbenchScreen(
                                 onRemove = { vm.removeRef(it) },
                                 onPickRole = { showRoleSheetFor = it },
                                 showRoles = vm.scenario == Scenario.COMBINE,
-                                rolesEditable = !vm.settings.rawInstruction,
+                                rolesEditable = !vm.settings.rawInstruction && vm.scenario != Scenario.RETOUCH,
                             )
                         }
                     }
@@ -974,11 +974,15 @@ private fun RefStrip(
     }
 }
 
-/** Presets grouped by what the user is trying to do, not by row order. */
+/**
+ * The five treatments, listed flat in the order the panel uses.
+ *
+ * They used to be grouped (改外观 / 修瑕疵 / 出图用途), which made sense with nine presets and
+ * does not with five: two headings outnumber the items under them. An empty title means
+ * "no heading", so the sheet stays one list.
+ */
 private val PRESET_GROUPS = listOf(
-    "改外观" to listOf("bg-replace", "outfit-replace", "hair-change", "light-change"),
-    "修瑕疵" to listOf("expression", "clean-up", "restore"),
-    "出图用途" to listOf("cutout-white", "id-photo"),
+    "" to listOf("bg-replace", "outfit-replace", "clean-up", "restore", "to-real"),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1000,13 +1004,15 @@ private fun PresetSheet(
                 Spacer(Modifier.height(4.dp))
             }
             PRESET_GROUPS.forEach { (groupTitle, ids) ->
-                item {
-                    Text(
-                        groupTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
-                    )
+                if (groupTitle.isNotBlank()) {
+                    item {
+                        Text(
+                            groupTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                        )
+                    }
                 }
                 items(ids.size) { index ->
                     val preset = presets.firstOrNull { it.id == ids[index] } ?: return@items
@@ -1055,7 +1061,7 @@ private fun RoleSheet(current: Role, onPick: (Role) -> Unit, onDismiss: () -> Un
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
-            Role.entries.forEach { role ->
+            Role.uiChoices.forEach { role ->
                 Row(
                     Modifier
                         .fillMaxWidth()

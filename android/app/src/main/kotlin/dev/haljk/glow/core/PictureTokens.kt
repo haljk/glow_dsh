@@ -3,8 +3,12 @@ package dev.haljk.glow.core
 /**
  * 「图 1」 → `<Picture 1>`, and only that.
  *
- * The image service names its references by that token, so a user in 直发模式 who writes
- * 「把图1的人放进图2」 would otherwise hand the model a Chinese word it cannot resolve.
+ * Used by the template branch, which numbers its references by that token: a user
+ * who writes 「把图1的人放进图2」 would otherwise hand the model a Chinese word next
+ * to a template that says `<Picture 2>`, and one prompt should use one notation.
+ * 直发原文 never comes through here: there the user's own numbering is sent as
+ * written, because the service understands both spellings.
+ *
  * This is notation, not wording: when the text names no photo, not a character is added.
  *
  * The character class is deliberately a blacklist, the same one the desktop build uses

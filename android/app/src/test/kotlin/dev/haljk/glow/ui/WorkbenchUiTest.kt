@@ -118,20 +118,23 @@ class WorkbenchUiTest {
     }
 
     @Test
-    fun `retouch offers the presets and states what each one changes`() {
+    fun `retouch offers the treatments and states what each one changes`() {
         val vm = launch()
         compose.onNodeWithText("照片精修").performClick()
         compose.waitForIdle()
 
-        vm.presetId = "light-change"
+        // 精修 opens in direct mode (the panel's default), where the treatment cards are
+        // hidden on purpose. Turn it off to look at the cards.
+        vm.setRawInstruction(false)
+        vm.presetId = "bg-replace"
         compose.waitForIdle()
 
-        // The preset card sits below the photo picker, so scroll it into view.
+        // The treatment card sits below the photo picker, so scroll it into view.
         compose.onNodeWithTag("workbench-list")
-            .performScrollToNode(hasText("已选：换光线或时段"))
+            .performScrollToNode(hasText("已选：换背景"))
 
-        compose.onNodeWithText("已选：换光线或时段").assertIsDisplayed()
-        compose.onNodeWithText("会改动：光照方向与强度、整体色调").assertIsDisplayed()
+        compose.onNodeWithText("已选：换背景").assertIsDisplayed()
+        compose.onNodeWithText("会改动：光照方向与强度、整体色调、背景内容").assertIsDisplayed()
     }
 
     @Test

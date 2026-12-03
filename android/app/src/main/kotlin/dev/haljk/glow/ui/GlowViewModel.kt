@@ -15,6 +15,7 @@ import dev.haljk.glow.core.Density
 import dev.haljk.glow.core.EditInstructionRequest
 import dev.haljk.glow.core.InstructionComposer
 import dev.haljk.glow.core.InstructionRejected
+import dev.haljk.glow.core.Missing
 import dev.haljk.glow.core.Presets
 import dev.haljk.glow.core.ReferenceSpec
 import dev.haljk.glow.core.Role
@@ -139,6 +140,14 @@ class GlowViewModel(
     var ratio by savedValue(saved, KEY_RATIO, AspectRatio.SQUARE)
     var quality by savedValue(saved, KEY_QUALITY, Density.SHARP)
     var autoSize by savedValue(saved, KEY_AUTO_SIZE, true)
+
+    /** 换背景's four jobs: describe / photo / solid / id-photo. Empty means "let the panel decide". */
+    var bgVariant by savedValue(saved, KEY_BG_VARIANT, "")
+
+    /** 合成 can be asked for in words instead of photos: these three carry that. */
+    var missingPerson by savedValue(saved, KEY_MISSING_PERSON, "")
+    var missingPlace by savedValue(saved, KEY_MISSING_PLACE, "")
+    var missingAction by savedValue(saved, KEY_MISSING_ACTION, "")
     var seedText by savedValue(saved, KEY_SEED, "")
     var batchCount by savedValue(saved, KEY_BATCH, 1)
 
@@ -346,7 +355,7 @@ class GlowViewModel(
 
     // ------------------------------------------------------------- references
 
-    fun addRefs(uris: List<String>, defaultRole: Role = Role.SCENE) {
+    fun addRefs(uris: List<String>, defaultRole: Role = Role.BACKGROUND) {
         val room = maxRefs - refs.size
         if (room <= 0) {
             post("最多 ${maxRefs} 张参考图")
@@ -419,17 +428,54 @@ class GlowViewModel(
             Scenario.RETOUCH, Scenario.COMBINE -> {
                 if (refs.isEmpty()) throw InstructionRejected("先选一张照片")
                 val request = EditInstructionRequest(
-                    refs = refs.map { ReferenceSpec(it.role) },
+                    refs = editRoles().map { ReferenceSpec(it) },
                     presetId = if (scenario == Scenario.COMBINE) null else presetId,
+                    variant = editVariant(),
                     note = note,
                     // 直发原文 drops the preset sentence, the per-photo role sentence and the
                     // protection clause: what the user wrote is the whole instruction. The
                     // photos still go along — they are input, not wording.
                     raw = settings.rawInstruction,
+                    prompt = if (settings.rawInstruction) note else "",
+                    missing = if (scenario == Scenario.COMBINE) {
+                        Missing(missingPerson.trim(), missingPlace.trim(), missingAction.trim())
+                    } else {
+                        Missing()
+                    },
                 )
                 InstructionComposer.compose(request).prompt
             }
         }
+    }
+
+    /**
+     * The jobs the photos are sent under.
+     *
+     * 精修 has no role picker any more: the second photo is whatever the treatment borrows
+     * from — a new background for 换背景, the new clothes for 换衣服 — and nothing else. 合成
+     * keeps the per-photo picker, so its stored roles go through untouched.
+     */
+    private fun editRoles(): List<Role> {
+        if (scenario != Scenario.RETOUCH) return refs.map { it.role }
+        return refs.mapIndexed { index, slot ->
+            when {
+                index == 0 -> Role.SUBJECT
+                presetId == "bg-replace" -> Role.BACKGROUND
+                presetId == "outfit-replace" -> Role.OUTFIT
+                else -> Role.SCENE
+            }
+        }
+    }
+
+    /**
+     * 换背景 is four different jobs in one card, and the picker's answer decides which.
+     *
+     * With no answer it follows the panel: a second photo means "use that photo's scenery",
+     * otherwise the user is expected to have described the place in words.
+     */
+    private fun editVariant(): String {
+        if (scenario == Scenario.COMBINE || presetId != "bg-replace") return ""
+        return bgVariant.ifBlank { if (refs.size >= 2) "photo" else "describe" }
     }
 
     /** Output size: text mode uses a named size, edit modes inherit the photo. */
@@ -895,6 +941,10 @@ class GlowViewModel(
     private const val KEY_QUALITY = "outputQuality"
         private const val KEY_AUTO_SIZE = "autoSize"
         private const val KEY_SEED = "seedText"
+    private const val KEY_BG_VARIANT = "bgVariant"
+    private const val KEY_MISSING_PERSON = "missingPerson"
+    private const val KEY_MISSING_PLACE = "missingPlace"
+    private const val KEY_MISSING_ACTION = "missingAction"
         private const val KEY_BATCH = "batchCount"
     }
 }

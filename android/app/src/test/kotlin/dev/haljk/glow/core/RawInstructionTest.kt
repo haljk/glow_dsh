@@ -8,8 +8,9 @@ import org.junit.Test
 /**
  * 直发原文 must reach the service exactly as typed.
  *
- * The switch promises "send what I wrote", so an added `；`, a closing `。` or one
- * extra clause silently breaks that promise and is invisible in the interface.
+ * The switch promises "send what I wrote", so an added `；`, a closing `。`, one
+ * extra clause — or even a rewritten 「图1」 — silently breaks that promise and is
+ * invisible in the interface.
  */
 class RawInstructionTest {
 
@@ -30,8 +31,42 @@ class RawInstructionTest {
         assertTrue("raw prompt gained a 分号", !result.prompt.contains("；"))
         assertTrue("raw prompt gained a 句号", !result.prompt.endsWith("。"))
         assertEquals("the preset sentence must not travel with a raw prompt", "", result.presetId)
+        assertEquals("the variant must not travel with a raw prompt", "", result.variant)
         assertEquals(2, result.references)
         assertEquals(listOf(Role.SUBJECT, Role.BACKGROUND), result.roles)
+        assertTrue("a raw send must be flagged as verbatim", result.verbatim)
+    }
+
+    @Test
+    fun `raw mode leaves the picture numbering alone`() {
+        // The service reads 「图1」 as well as `<Picture 1>` (measured on the plugin).
+        // Rewriting the user's wording would be a change to 直发原文 all the same.
+        val own = "把图1的人放到图2的街道上，人物占画面三分之一"
+        val result = InstructionComposer.compose(
+            EditInstructionRequest(
+                refs = listOf(ReferenceSpec(Role.SUBJECT), ReferenceSpec(Role.BACKGROUND)),
+                note = own,
+                raw = true,
+            ),
+        )
+
+        assertEquals(own, result.prompt)
+        assertTrue("直发 must not rewrite 图1 into a token", !result.prompt.contains("<Picture"))
+    }
+
+    @Test
+    fun `raw mode sends the typed instruction when both boxes carry text`() {
+        // 直发 uses the instruction box; the note is the fallback for callers that
+        // only fill one of them.
+        val result = InstructionComposer.compose(
+            EditInstructionRequest(
+                refs = listOf(ReferenceSpec(Role.SUBJECT)),
+                note = "备用的话",
+                raw = true,
+                prompt = "这段话原样发送",
+            ),
+        )
+        assertEquals("这段话原样发送", result.prompt)
     }
 
     @Test
@@ -45,7 +80,7 @@ class RawInstructionTest {
                 ),
             )
         }
-        assertEquals("直发模式需要自己写下要改什么", error.message)
+        assertEquals("直接发送时要先写下完整指令", error.message)
     }
 
     @Test
@@ -65,8 +100,8 @@ class RawInstructionTest {
 
     @Test
     fun `raw mode does not look up the preset`() {
-        // The panel keeps the last chosen preset after the switch is flipped; a raw send
-        // must not fail because that leftover id is unknown.
+        // The panel keeps the last chosen treatment after the switch is flipped; a raw
+        // send must not fail because that leftover id is unknown.
         val result = InstructionComposer.compose(
             EditInstructionRequest(
                 refs = listOf(ReferenceSpec(Role.SUBJECT)),
@@ -83,15 +118,18 @@ class RawInstructionTest {
         val prompt = InstructionComposer.compose(
             EditInstructionRequest(
                 refs = listOf(ReferenceSpec(Role.SUBJECT)),
-                presetId = "hair-change",
+                presetId = "outfit-replace",
                 note = typed,
             ),
         ).prompt
 
-        assertTrue("the preset sentence is missing", prompt.contains(Presets.HAIR_CHANGE.instruction))
-        assertTrue("the parts are no longer joined with 分号", prompt.contains("；"))
-        assertTrue("the instruction must not end with 分号", !prompt.endsWith("；"))
-        assertTrue("the closing 句号 is missing", prompt.endsWith("。"))
-        assertTrue("the protection clause is missing", prompt.contains("其他一切保持不变"))
+        assertTrue(
+            "the treatment's action is missing",
+            prompt.contains(Presets.OUTFIT_REPLACE.action),
+        )
+        assertTrue("the note is missing", prompt.contains("另外，把背景换成落地窗，光线偏暖，人物不要动。"))
+        assertTrue("the keep clause is missing", prompt.contains("除上述改动外，画面其余部分保持不变："))
+        assertTrue("the head-count sentence is missing", prompt.contains(InstructionComposer.COUNT_SENTENCE))
+        assertTrue("the no-lettering sentence is missing", prompt.endsWith(InstructionComposer.CLOSING_SENTENCE))
     }
 }
