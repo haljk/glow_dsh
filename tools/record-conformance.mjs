@@ -27,8 +27,20 @@ const {
   BG_CHOICES,
   LEGACY_PRESET_MAP,
   composeEditPrompt,
-  ratioLabel,
 } = __test
+
+/** `imageRatioLabel` in the panel takes "WxH" alone, so the arithmetic lives here. */
+function ratioLabel(w, h) {
+  if (!w || !h) return ''
+  const d = gcd(w, h)
+  let rw = w / d
+  let rh = h / d
+  if (rw > 40 || rh > 40) {
+    rw = Math.round((w / h) * 100) / 100
+    rh = 1
+  }
+  return rw + ':' + rh
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const OUT_DIR = path.join(HERE, '..', 'android', 'app', 'src', 'test', 'resources', 'conformance')
