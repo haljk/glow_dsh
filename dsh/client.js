@@ -2989,6 +2989,9 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                 assistError ? h('div', { className: 'mw-err', style: { marginTop: 8 } }, assistError) : null,
               ),
             )
+            // 常用提示词紧挨着输入框：选一条就填进来，这是最顺手的动作。
+            // 模板模式下没有可以「存下来」的那一句（五格各有各的格），不显示。
+            if (!templateOn) fields.push(favoritesBlock('text'))
             fields.push(
               h(
                 'div',
@@ -3249,6 +3252,9 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
             ),
           )
 
+          // 调整完这句就该能换一条存过的、或者把这条存起来，所以紧跟输入框。
+          fields.push(favoritesBlock('edit'))
+
           // 合并模式：缺的参考可以用一句话补上，三个都能留空。直发时一个都不显示。
           if (scenario === 'combine' && !verbatim) {
             fields.push(
@@ -3291,6 +3297,49 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 
         function favoritesBlock(target) {
           const current = target === 'text' ? textPrompt : editNote
+          // 选一条就填进来——这是最常用的动作，所以排在名字输入之前。
+          const picker = favorites.length > 0
+            ? h(
+                'div',
+                { className: 'mw-favrow' },
+                h(
+                  'select',
+                  {
+                    className: 'mw-sel', value: favoritePicked,
+                    'aria-label': '常用提示词',
+                    title: '选一条，就填进上面的输入框',
+                    disabled: favoritesBusy || submitting,
+                    onChange: (e) => {
+                      const picked = String(e.target.value)
+                      setFavoritePicked(picked)
+                      const item = favorites.find((entry) => entry.id === picked)
+                      if (!item) return
+                      writeDraft(target === 'text' ? 'text' : draftTarget, item.text)
+                      notify('已填入常用提示词')
+                    },
+                  },
+                  h('option', { value: '' }, '选一条常用提示词…'),
+                  favorites.map((item) =>
+                    h('option', { key: item.id, value: item.id }, item.title || '未命名'),
+                  ),
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'mw-btn tiny',
+                    disabled: favoritesBusy || !favoritePicked,
+                    title: favoritePicked ? '删掉选中的这条' : '先在上面选一条',
+                    'aria-label': '删掉选中的常用提示词',
+                    onClick: () => {
+                      const item = favorites.find((entry) => entry.id === favoritePicked)
+                      if (item) setConfirmFavorite(item)
+                    },
+                  },
+                  '删掉',
+                ),
+              )
+            : null
           return h(
             'div',
             { key: 'fav', className: 'mw-field' },
@@ -3300,11 +3349,12 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
               '常用提示词',
               h('span', { style: { fontWeight: 400 } }, '（' + favorites.length + '/' + favoriteLimit + '）'),
             ),
-            // The name comes first: the list shows this, not the sentence.
-            // 40 is the backend's ceiling; stopping it here keeps a long name
-            // from turning into a 400 after the click.
+            picker,
+            // 名字是存下来的依据：列表只显示名字，不显示原话。
+            // 40 是后端的上限，在这里先截住，免得点下去才收到 400。
             h('input', {
               className: 'mw-in',
+              style: { marginTop: favorites.length > 0 ? 6 : 0 },
               value: favoriteTitle,
               maxLength: 40,
               disabled: favoritesBusy || submitting,
@@ -3349,57 +3399,10 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                     ),
                   )
                 : h('div', { className: 'mw-hint' }, '存下几句常写的，下次从下拉里选一条填回来。')
-              : h(
-                  'div',
-                  { className: 'mw-fav' },
-                  h(
-                    'div',
-                    { className: 'mw-favrow' },
-                    h(
-                      'select',
-                      {
-                        className: 'mw-sel', value: favoritePicked,
-                        'aria-label': '常用提示词',
-                        title: '选一条，就填进上面的输入框',
-                        disabled: favoritesBusy || submitting,
-                        onChange: (e) => {
-                          const picked = String(e.target.value)
-                          setFavoritePicked(picked)
-                          const item = favorites.find((entry) => entry.id === picked)
-                          if (!item) return
-                          writeDraft(target === 'text' ? 'text' : draftTarget, item.text)
-                          notify('已填入常用提示词')
-                        },
-                      },
-                      h('option', { value: '' }, '选一条常用提示词…'),
-                      favorites.map((item) =>
-                        h('option', { key: item.id, value: item.id }, item.title || '未命名'),
-                      ),
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'mw-btn tiny',
-                        disabled: favoritesBusy || !favoritePicked,
-                        title: favoritePicked ? '删掉选中的这条' : '先在上面选一条',
-                        'aria-label': '删掉选中的常用提示词',
-                        onClick: () => {
-                          const item = favorites.find((entry) => entry.id === favoritePicked)
-                          if (item) setConfirmFavorite(item)
-                        },
-                      },
-                      '删掉',
-                    ),
-                  ),
-                ),
+              : null,
           )
         }
-        // 模板模式下没有可以「存下来」的那一句（五格各有各的格），常用提示词
-        // 就不显示，免得点了没反应。
-        if (!(scenario === 'text' && templateOn)) {
-          fields.push(favoritesBlock(scenario === 'text' ? 'text' : 'edit'))
-        }
+
 
         // ---- 输出尺寸：默认只是一行摘要，点开才是弹层
         fields.push(

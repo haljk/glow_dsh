@@ -3634,6 +3634,25 @@ check(
   !textOf(tree).includes('换成模型认的写法'),
   textOf(tree).slice(0, 200),
 )
+// ---- 常用提示词的位置：紧挨着输入框，且「选一条」排在「起名保存」前面
+replies.favorites = {
+  status: 200,
+  body: { items: [{ id: 'f1', title: '海边日落', text: '背景换成海边日落' }] },
+}
+tree = await mount()
+const text = textOf(tree)
+check(
+  '常用提示词紧跟在输入框后面（排在风格chips之前）',
+  text.indexOf('常用提示词') >= 0 && text.indexOf('常用提示词') < text.indexOf('加点风格'),
+  String(text.indexOf('常用提示词')) + ' / ' + String(text.indexOf('加点风格')),
+)
+check(
+  '下拉框排在「存为常用」之前（先选、后存）',
+  text.indexOf('选一条常用提示词…') >= 0 &&
+    text.indexOf('选一条常用提示词…') < text.indexOf('把上面这句存为常用'),
+  String(text.indexOf('选一条常用提示词…')) + ' / ' + String(text.indexOf('把上面这句存为常用')),
+)
+check('输出尺寸排在常用提示词之后', text.indexOf('输出尺寸') > text.indexOf('常用提示词'))
 // ---- 尺寸表：3:4 的高清档是 1440×1920（产品指定），其余比例不变
 tree = await mount()
 pressScenario(tree, '写一句话出图')
