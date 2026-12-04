@@ -6,6 +6,10 @@
  * happens here — `DESIGN.md` and `AGENTS.md` quote counts, caps and sizes — so this checks the
  * few facts those docs actually promise, and fails loudly when they stop being true.
  *
+ * Since 2.1 the product is two scenarios and 精修 is always 直发, so the checks that used to
+ * guard five treatments and a PDF export are gone with them; what replaced them guards the
+ * things that are true now.
+ *
  * Deliberately narrow: only claims a reader could act on wrongly.
  *
  *   node tools/check-android-docs.mjs
@@ -59,20 +63,25 @@ const testCount = testFiles.reduce(
   0,
 )
 
-const presetSource = read(path.join(MAIN, 'core', 'Preset.kt'))
-const treatments = [...presetSource.matchAll(/^\s{4}(?:val )?[A-Z_]+ = Preset\(/gm)].length
-
 const outputTable = read(path.join(MAIN, 'core', 'OutputTable.kt'))
 const tableRows = [...outputTable.matchAll(/to OutputSize\(/g)].length
 
 const settings = read(path.join(MAIN, 'data', 'Settings.kt'))
 const favouriteCap = Number((settings.match(/const val MAX = (\d+)/) ?? [])[1] ?? -1)
 
-const exportPlan = read(path.join(MAIN, 'data', 'PdfExport.kt'))
-const exportGroup = Number((exportPlan.match(/const val GROUP_SIZE = (\d+)/) ?? [])[1] ?? -1)
+const configExchange = read(path.join(MAIN, 'data', 'ConfigExchange.kt'))
+
+const chips = read(path.join(MAIN, 'core', 'Chips.kt'))
+const chipCounts = ['style', 'light', 'shot'].map((row) => {
+  const match = new RegExp(`val ${row}: List<String> = listOf\\(([^)]*)\\)`).exec(chips)
+  return match ? match[1].split(',').length : -1
+})
 
 const sizeFit = read(path.join(MAIN, 'core', 'SizeFit.kt'))
 const defaultDensity = (sizeFit.match(/\?: (SHARP|NORMAL|FAST)/) ?? [])[1] ?? ''
+
+const scenarios = read(path.join(MAIN, 'ui', 'GlowViewModel.kt'))
+const scenarioCount = (scenarios.match(/^    (TEXT|RETOUCH|COMBINE)\("/gm) ?? []).length
 
 // ---- what the docs promise ----------------------------------------------
 
@@ -83,14 +92,38 @@ expect(
     agents.includes(`（main ${mainFiles.length} / ${mainLines}`),
   `code has ${mainFiles.length + testFiles.length} files, ${mainLines + testLines} lines`,
 )
-expect('DESIGN names the same number of treatments', design.includes(`${treatments} 个处理方式`) || agents.includes('五个处理方式'))
+expect('the code has exactly two scenarios', scenarioCount === 2, `found ${scenarioCount}`)
+expect(
+  'DESIGN documents the same two scenarios',
+  design.includes('两个场景') && design.includes('写一句话出图') && design.includes('拿一张图精修'),
+)
+expect(
+  'DESIGN says 精修 sends the wording as written',
+  /精修.{0,20}直发/.test(design) && design.includes('图1'),
+)
+expect('the five treatments are gone', !fs.existsSync(path.join(MAIN, 'core', 'Preset.kt')))
 expect('DESIGN shows the 3:4 sharp row as the table does', outputTable.includes('1440, 1920') && design.includes('1440×1920'))
 expect('DESIGN states the real table size', design.includes('| 3:4 | 672×896 | 896×1216 | **1440×1920** |'))
 expect('the table still has one row per ratio × quality', tableRows === 15, `found ${tableRows}`)
 expect('the panel default is the tier the code defaults to', defaultDensity === 'SHARP' && /默认档是高清/.test(design))
 expect('DESIGN states the real favourite cap', design.includes(`上限 ${favouriteCap} 条`) || design.includes(`上限 ${favouriteCap}`), `code has ${favouriteCap}`)
-expect('DESIGN states the real export group size', design.includes(`一份 ${exportGroup} 张`) || design.includes(`${exportGroup} 张一份`), `code has ${exportGroup}`)
-expect('the export section exists once PDF export exists', exportPlan.includes('class PdfExporter') === design.includes('### 9.4 批量导出 PDF'))
+expect(
+  'DESIGN states the three chip rows as the code has them',
+  chipCounts.every((count) => count > 0) && design.includes(`${chipCounts.join(' / ')}`),
+  `code has ${chipCounts.join(' / ')}`,
+)
+expect(
+  'the config file is six settings, and DESIGN says six',
+  !configExchange.includes('put("llmBaseUrl"') && /6 项|六项/.test(design),
+)
+expect(
+  'the batch PDF export is gone, and so is its section',
+  !fs.existsSync(path.join(MAIN, 'data', 'PdfExport.kt')) && !design.includes('批量导出 PDF'),
+)
+expect(
+  'DESIGN documents the viewer thumbnail strip',
+  design.includes('缩略图带') || design.includes('缩略图一排'),
+)
 
 // The device run is the delivery gate now, so the rule has to be findable and the script has
 // to exist. A rule that only lives in a conversation is not a gate.
@@ -121,4 +154,7 @@ if (failed > 0) {
   console.error(`\n${failed} of ${checked} checks failed`)
   process.exit(1)
 }
-console.log(`android docs match the code: ${checked} checks (tests ${testCount}, treatments ${treatments}, favourites ${favouriteCap}, export group ${exportGroup})`)
+console.log(
+  `android docs match the code: ${checked} checks (tests ${testCount}, scenarios ${scenarioCount}, ` +
+    `favourites ${favouriteCap}, chips ${chipCounts.join('/')})`,
+)

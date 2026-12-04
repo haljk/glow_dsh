@@ -144,10 +144,11 @@ Step '启动应用' {
     throw '应用没有进入前台'
 }
 
-Step '工作台三场景与主按钮' {
+Step '工作台两个场景与主按钮' {
     $ui = Get-Ui
-    Require-Texts $ui '工作台' @('一句话出图', '照片精修', '多图合成', '生成图片')
+    Require-Texts $ui '工作台' @('写一句话出图', '拿一张图精修', '生成图片')
     Require-Texts $ui '工作台' @('输出')
+    Require-Texts $ui '工作台' @('按模板填')
 }
 
 Step '设置页：服务地址与配置导出 / 导入' {
