@@ -740,7 +740,10 @@ class GlowViewModel(
     fun exportConfigFile(): File {
         val directory = File(getApplication<Application>().cacheDir, "config").apply { mkdirs() }
         val file = File(directory, ConfigExchange.fileName())
-        file.writeText(ConfigExchange.export(settings, favorites).toString(2), Charsets.UTF_8)
+        // org.json escapes "/" as "\/". It parses back the same, but the file is meant to be
+        // read by a person, and the plugin writes plain slashes.
+        val text = ConfigExchange.export(settings, favorites).toString(2).replace("\\/", "/")
+        file.writeText(text, Charsets.UTF_8)
         return file
     }
 

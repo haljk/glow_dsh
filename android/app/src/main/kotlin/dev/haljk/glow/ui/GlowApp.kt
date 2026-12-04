@@ -636,7 +636,7 @@ private fun WorkbenchScreen(
                             // field above them, and the left one lost its alignment
                             // with the field's left edge too.
                             Text(
-                                "存为常用（${vm.favorites.size}/5）",
+                                "存为常用（${vm.favorites.size}/${FavoriteStore.MAX}）",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
