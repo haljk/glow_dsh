@@ -204,6 +204,8 @@ private fun WorkbenchScreen(
     var showFavoriteName by remember { mutableStateOf(false) }
     var favoriteToDelete by remember { mutableStateOf<Favorite?>(null) }
     var showFavoritesManager by remember { mutableStateOf(false) }
+    // The chip rows start open, like the plugin; this only lets a phone get its height back.
+    var chipsOpen by remember { mutableStateOf(true) }
 
     // 精修 only ever has one picture: picking again replaces it, it never appends.
     val pickImages = rememberLauncherForActivityResult(
@@ -472,9 +474,32 @@ private fun WorkbenchScreen(
                         // 文生图 only — 精修 sends the user's own sentence untouched.
                         if (vm.scenario == Scenario.TEXT && !vm.useTemplate) {
                             Spacer(Modifier.height(6.dp))
-                            ChipRow("风格", Chips.style) { vm.appendWord(it) }
-                            ChipRow("光线", Chips.light) { vm.appendWord(it) }
-                            ChipRow("镜头", Chips.shot) { vm.appendWord(it) }
+                            // Three rows of chips are tall: open by default (that is how the
+                            // plugin shows them), but one tap puts the page back to short.
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "加点风格",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    if (chipsOpen) "收起" else "展开",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { chipsOpen = !chipsOpen }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                )
+                            }
+                            if (chipsOpen) {
+                                ChipRow("风格", Chips.style) { vm.appendWord(it) }
+                                ChipRow("光线", Chips.light) { vm.appendWord(it) }
+                                ChipRow("镜头", Chips.shot) { vm.appendWord(it) }
+                            }
                         }
                         if (vm.favorites.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))

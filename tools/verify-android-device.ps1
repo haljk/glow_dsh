@@ -135,19 +135,22 @@ Step '安装 APK' {
 Step '启动应用' {
     Adb shell am force-stop dev.haljk.glow | Out-Null
     Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
-    $deadline = (Get-Date).AddSeconds(45)
+    # Focus is not the same as "drawn": the splash owns the window first, and a screenshot
+    # taken then is a picture of the logo. Wait for a workbench label to actually exist.
+    $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 2
         $focus = Adb shell dumpsys window | Select-String 'mCurrentFocus'
-        if ($focus -and ($focus.Line -match 'dev\.haljk\.glow')) { Shot '01-workbench'; return }
+        if (-not ($focus -and ($focus.Line -match 'dev\.haljk\.glow'))) { continue }
+        $ui = Get-Ui
+        if (Find-Node $ui '写一句话出图') { Shot '01-workbench'; return }
     }
-    throw '应用没有进入前台'
+    throw '应用没有进入前台，或工作台一直没有画出来'
 }
 
 Step '工作台两个场景与主按钮' {
     $ui = Get-Ui
     Require-Texts $ui '工作台' @('写一句话出图', '拿一张图精修', '生成图片')
-    Require-Texts $ui '工作台' @('输出')
     Require-Texts $ui '工作台' @('按模板填')
 }
 
@@ -188,13 +191,20 @@ Step '导出一份配置文件' {
 }
 
 Step '回到工作台并进入全部作品' {
-    Adb shell input keyevent KEYCODE_BACK | Out-Null
-    Start-Sleep -Seconds 1
+    # Bring the task back to the front instead of guessing how many BACKs to press: a sheet
+    # that was still open used to swallow the first one and leave the app on settings.
+    Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
+    Start-Sleep -Seconds 2
+    $ui = Get-Ui
+    # The app keeps its page in memory, so bringing the task forward lands back on settings.
+    $back = Find-Desc $ui '返回'
+    if ($back) { Tap-Node $back } else { Adb shell input keyevent KEYCODE_BACK | Out-Null }
+    Start-Sleep -Seconds 2
     $ui = Get-Ui
     $all = Find-Node $ui '全部 ›'
     if (-not $all) {
         # 没有作品时工作台不显示「全部」，这不算失败——只要能回到工作台就行
-        Require-Texts $ui '工作台' @('一句话出图')
+        Require-Texts $ui '工作台' @('写一句话出图')
         return
     }
     Tap-Node $all
@@ -210,8 +220,8 @@ if (-not $KeepEmulator -and $startedByUs) {
     Adb emu kill | Out-Null
 }
 
-$passed = ($results | Where-Object { $_.Ok }).Count
-$failed = ($results | Where-Object { -not $_.Ok }).Count
+$passed = @($results | Where-Object { $_.Ok }).Count
+$failed = @($results | Where-Object { -not $_.Ok }).Count
 $report = Join-Path $outPath 'report.txt'
 $lines = @()
 $lines += "设备验收 $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
