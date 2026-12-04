@@ -102,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import dev.haljk.glow.core.AspectRatio
+import dev.haljk.glow.core.Chips
 import dev.haljk.glow.core.Density
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -460,6 +461,15 @@ private fun WorkbenchScreen(
                                 shape = RoundedCornerShape(12.dp),
                             )
                         }
+                        // Words that only decorate the sentence already written: picking one
+                        // appends it, so the box keeps holding exactly what will be sent.
+                        // 文生图 only — 精修 sends the user's own sentence untouched.
+                        if (vm.scenario == Scenario.TEXT && !vm.useTemplate) {
+                            Spacer(Modifier.height(6.dp))
+                            ChipRow("风格", Chips.style) { vm.appendWord(it) }
+                            ChipRow("光线", Chips.light) { vm.appendWord(it) }
+                            ChipRow("镜头", Chips.shot) { vm.appendWord(it) }
+                        }
                         if (vm.favorites.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
                             FavoritesRow(
@@ -714,6 +724,38 @@ private fun WorkbenchScreen(
     }
 }
 
+
+/**
+ * One row of "加点风格" words.
+ *
+ * A label on the left, then the words as chips that wrap. Tapping appends rather than
+ * toggling, so there is no selected state to keep in sync with the sentence — the sentence
+ * itself is the state, and the user can edit what was appended like any other text.
+ */
+@Composable
+private fun ChipRow(label: String, words: List<String>, onPick: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(40.dp).padding(top = 10.dp),
+        )
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            words.forEach { word ->
+                FilterChip(
+                    selected = false,
+                    onClick = { onPick(word) },
+                    label = { Text(word, style = MaterialTheme.typography.labelMedium) },
+                )
+            }
+        }
+    }
+}
 
 /**
  * Size options as fixed three-column rows.

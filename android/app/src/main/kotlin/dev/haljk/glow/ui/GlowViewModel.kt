@@ -13,6 +13,7 @@ import dev.haljk.glow.core.AspectRatio
 import dev.haljk.glow.core.OutputTable
 import dev.haljk.glow.core.Density
 import dev.haljk.glow.core.InstructionComposer
+import dev.haljk.glow.core.Chips
 import dev.haljk.glow.core.InstructionRejected
 import dev.haljk.glow.core.TextTemplate
 import dev.haljk.glow.core.Role
@@ -844,6 +845,16 @@ class GlowViewModel(
 
     fun useFavorite(favorite: Favorite) {
         prompt = favorite.text
+    }
+
+    /**
+     * Append one "加点风格" word to the sentence being written.
+     *
+     * Appending, not replacing: the word decorates what the user already wrote, and the box
+     * after the tap is still — word for word — what will be sent.
+     */
+    fun appendWord(word: String) {
+        prompt = Chips.append(prompt, word)
     }
 
     fun post(text: String) {

@@ -2,6 +2,7 @@ package dev.haljk.glow.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -198,6 +199,24 @@ class StorageTest {
         store.save("z-3", pngBytes(), "p", "", 3L, 64, 48, 1.0, "", emptyList(), keepReferenceCopies = false)
         FavoriteStore(dir).save("一条常用提示词", "名字")
         assertEquals(1, store.list(archived = false).size)
+    }
+
+    @Test
+    fun `two results finishing in the same second both survive`() {
+        // The name comes from the clock and the seed, so a second save can land on a name the
+        // first one already took. Overwriting was the old behaviour: the earlier image and its
+        // record disappeared without anything reporting an error.
+        val dir = temp.newFolder("same-name")
+        val store = GalleryStore(dir).also { it.ensureDir() }
+
+        val first = store.save("same-name", pngBytes(), "第一张", "", 7L, 64, 48, 1.0, "", listOf(pngBytes()), keepReferenceCopies = true)
+        val second = store.save("same-name", pngBytes(), "第二张", "", 7L, 64, 48, 1.0, "", listOf(pngBytes()), keepReferenceCopies = true)
+
+        assertNotEquals("the second must not reuse the first name", first.name, second.name)
+        assertEquals(2, store.list(archived = false).size)
+        assertEquals("第一张", requireNotNull(store.find(first.name)).prompt)
+        assertEquals("第二张", requireNotNull(store.find(second.name)).prompt)
+        assertTrue("the first picture's reference copy is still there", File(dir, first.refFiles.first()).isFile)
     }
 
     @Test

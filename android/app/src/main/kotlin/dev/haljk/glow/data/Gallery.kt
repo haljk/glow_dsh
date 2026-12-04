@@ -116,13 +116,17 @@ class GalleryStore(private val directory: File) {
         refRoles: List<String> = emptyList(),
     ): GalleryItem {
         directory.mkdirs()
-        val imageName = "$baseName.png"
+        // Two results finishing in the same second used to pick the same name, and the later
+        // one overwrote the earlier image *and* its record. Claiming the name exclusively
+        // means the second one steps to `-2` instead of destroying the first.
+        val stem = claimStem(baseName)
+        val imageName = "$stem.png"
         File(directory, imageName).writeBytes(pngBytes)
 
         val refNames = mutableListOf<String>()
         if (keepReferenceCopies) {
             referenceBytes.forEachIndexed { index, bytes ->
-                val refName = "$baseName.ref-${index + 1}.png"
+                val refName = "$stem.ref-${index + 1}.png"
                 File(directory, refName).writeBytes(bytes)
                 refNames.add(refName)
             }
@@ -147,6 +151,20 @@ class GalleryStore(private val directory: File) {
         )
         writeSidecar(item)
         return item
+    }
+
+    /**
+     * A stem no other result holds, claimed by exclusive create.
+     *
+     * `createNewFile` is the only lock this needs: it is atomic on the filesystem, so two
+     * results racing for the same name cannot both win.
+     */
+    private fun claimStem(baseName: String): String {
+        for (attempt in 1 until 500) {
+            val candidate = if (attempt == 1) baseName else "$baseName-$attempt"
+            if (File(directory, "$candidate.png").createNewFile()) return candidate
+        }
+        return "$baseName-${System.currentTimeMillis()}"
     }
 
     fun writeSidecar(item: GalleryItem) {
