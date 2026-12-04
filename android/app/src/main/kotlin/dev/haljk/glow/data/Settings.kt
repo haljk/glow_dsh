@@ -174,7 +174,7 @@ data class Favorite(
 }
 
 /** What a save did, so the screen can say it in words instead of guessing. */
-enum class FavoriteSave { ADDED, RENAMED, ALREADY, FULL, NO_TITLE, TITLE_TOO_LONG, EMPTY_TEXT }
+enum class FavoriteSave { ADDED, RENAMED, ALREADY, FULL, NO_TITLE, TITLE_TOO_LONG, TEXT_TOO_LONG, EMPTY_TEXT }
 
 data class FavoriteResult(val outcome: FavoriteSave, val items: List<Favorite>)
 
@@ -217,6 +217,10 @@ class FavoriteStore(private val directory: File) {
         if (body.isEmpty()) return FavoriteResult(FavoriteSave.EMPTY_TEXT, current)
         if (name.isEmpty()) return FavoriteResult(FavoriteSave.NO_TITLE, current)
         if (countChars(name) > MAX_TITLE) return FavoriteResult(FavoriteSave.TITLE_TOO_LONG, current)
+        // The config file this app writes is read by the desktop too, and the file's rule is
+        // 2000 characters. Capping here means no saved prompt can produce a file the other
+        // end has to refuse.
+        if (countChars(body) > MAX_TEXT) return FavoriteResult(FavoriteSave.TEXT_TOO_LONG, current)
 
         val existing = current.firstOrNull { it.text == body }
         if (existing != null) {
@@ -258,6 +262,9 @@ class FavoriteStore(private val directory: File) {
 
         /** 名字最多 40 字，按字符数算，不按 UTF-16 单元数。 */
         const val MAX_TITLE = 40
+
+        /** 原话最多 2000 字，与配置文件契约同一条线。 */
+        const val MAX_TEXT = 2000
 
         internal fun countChars(value: String): Int = value.codePointCount(0, value.length)
     }

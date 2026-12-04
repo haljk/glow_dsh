@@ -209,6 +209,60 @@ class ConfigExchangeTest {
         assertTrue(name, name.drop("glow-config-".length).dropLast(".json".length).matches(Regex("""\d{8}-\d{4}""")))
     }
 
+    @Test
+    fun `an unnamed favourite travels under its own first words`() {
+        val exported = ConfigExchange.export(
+            settings = Settings(),
+            favorites = listOf(Favorite(title = "", text = "换成咖啡馆背景", mode = Favorite.MODE_EDIT)),
+            now = 0L,
+        )
+
+        val saved = exported.getJSONArray("favorites").getJSONObject(0)
+        assertEquals("换成咖啡馆背景", saved.getString("title"))
+        assertEquals("image2image", saved.getString("mode"))
+    }
+
+    @Test
+    fun `a favourite with no text never enters the file`() {
+        val exported = ConfigExchange.export(
+            settings = Settings(),
+            favorites = listOf(Favorite(title = "空", text = "   ")),
+            now = 0L,
+        )
+
+        assertEquals(0, exported.getJSONArray("favorites").length())
+    }
+
+    @Test
+    fun `an explicit null favourites value is refused, not read as none`() {
+        val file = JSONObject("""{"format":"glow-config","version":1,"settings":{},"favorites":null}""")
+
+        val error = assertThrows(ConfigRejected::class.java) { ConfigExchange.parse(file) }
+        assertTrue(error.message!!.contains("应为列表"))
+    }
+    @Test
+    fun `a file the plugin actually wrote is accepted as it stands`() {
+        // Recorded from `dsh/index.js` buildConfigExport, not hand-written: the point is
+        // that the desktop's own output parses here without a translation step.
+        val text = javaClass.classLoader!!
+            .getResourceAsStream("config/dsh-export.json")!!
+            .bufferedReader()
+            .use { it.readText() }
+
+        val imported = ConfigExchange.parse(JSONObject(text))
+
+        assertEquals("queue", imported.settings.imageApiMode)
+        assertEquals("http://100.99.63.62:9742", imported.settings.imageBaseUrl)
+        assertEquals("minimax-h3-image", imported.settings.llmModel)
+        assertEquals(600, imported.settings.imageTimeoutSeconds)
+        assertEquals("dsh", imported.source)
+        assertEquals("2026-12-03T19:05:00.000Z", imported.exportedAt)
+        // The unnamed entry arrives under its own first words; the wording is untouched.
+        assertEquals(2, imported.favorites.size)
+        assertEquals("旧条目没有名字，靠自己的前几个字进去", imported.favorites[0].title)
+        assertEquals(Favorite.MODE_EDIT, imported.favorites[0].mode)
+        assertEquals(Favorite.MODE_TEXT, imported.favorites[1].mode)
+    }
     private companion object {
         const val DEFAULT_SETTINGS = """
             {

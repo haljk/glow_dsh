@@ -999,6 +999,7 @@ class GlowViewModel(
                 FavoriteSave.FULL -> "常用提示词最多 ${FavoriteStore.MAX} 条，先删一条"
                 FavoriteSave.NO_TITLE -> "给它起个名字再存，最多 ${FavoriteStore.MAX_TITLE} 字"
                 FavoriteSave.TITLE_TOO_LONG -> "名字最多 ${FavoriteStore.MAX_TITLE} 字"
+            FavoriteSave.TEXT_TOO_LONG -> "常用提示词最多 ${FavoriteStore.MAX_TEXT} 字"
                 FavoriteSave.EMPTY_TEXT -> "先写一句，再存成常用"
             },
         )

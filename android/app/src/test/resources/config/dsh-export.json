@@ -1,0 +1,29 @@
+{
+  "format": "glow-config",
+  "version": 1,
+  "exportedAt": "2026-12-03T19:05:00.000Z",
+  "source": "dsh",
+  "settings": {
+    "imageApiMode": "queue",
+    "imageBaseUrl": "http://100.99.63.62:9742",
+    "imageSyncBaseUrl": "http://100.99.63.62:9741",
+    "llmBaseUrl": "http://100.99.63.62:9730",
+    "llmModel": "minimax-h3-image",
+    "outputDir": "D:\\\\图片\\\\glow",
+    "imageTimeoutMs": 600000,
+    "llmTimeoutMs": 120000,
+    "keepReferenceCopies": true
+  },
+  "favorites": [
+    {
+      "title": "旧条目没有名字，靠自己的前几个字进去",
+      "text": "旧条目没有名字，靠自己的前几个字进去",
+      "mode": "image2image"
+    },
+    {
+      "title": "窗台猫",
+      "text": "一只橘猫坐在窗台上，午后阳光",
+      "mode": "text2image"
+    }
+  ]
+}

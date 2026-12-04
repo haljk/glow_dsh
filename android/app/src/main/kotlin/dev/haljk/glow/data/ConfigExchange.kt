@@ -76,16 +76,33 @@ object ConfigExchange {
         put(
             "favorites",
             JSONArray().apply {
-                favorites.take(FavoriteStore.MAX).forEach { favorite ->
-                    put(
-                        JSONObject()
-                            .put("title", favorite.title)
-                            .put("text", favorite.text)
-                            .put("mode", favorite.mode),
-                    )
-                }
+                favorites.take(FavoriteStore.MAX)
+                    .map { favorite ->
+                        val text = favorite.text.trim()
+                        // The file's rule is "every prompt has a name". An entry saved
+                        // before names existed still has to travel, so its own first words
+                        // become the name — the wording itself is not touched.
+                        val title = favorite.title.trim().ifEmpty { prefix(text, FavoriteStore.MAX_TITLE) }
+                        Favorite(title, text, favorite.mode)
+                    }
+                    .filter { it.text.isNotEmpty() }
+                    .forEach { favorite ->
+                        put(
+                            JSONObject()
+                                .put("title", favorite.title)
+                                .put("text", favorite.text)
+                                .put("mode", favorite.mode),
+                        )
+                    }
             },
         )
+    }
+
+    /** First [limit] characters, counted the way the file counts them (one emoji is one). */
+    private fun prefix(text: String, limit: Int): String {
+        if (text.codePointCount(0, text.length) <= limit) return text
+        val end = text.offsetByCodePoints(0, limit)
+        return text.substring(0, end)
     }
 
     /**
@@ -131,8 +148,9 @@ object ConfigExchange {
         )
 
         val favoritesNode = root.opt("favorites")
-        if (favoritesNode == null || favoritesNode == JSONObject.NULL) {
+        if (favoritesNode == null) {
             // "No key" means none, not "keep what is there": import replaces, it does not merge.
+            // An explicit null is a present-but-wrong value, so it is refused below instead.
             return ImportedConfig(settings, emptyList(), 0, readString(root, "exportedAt"), readString(root, "source"))
         }
         if (favoritesNode !is JSONArray) {
