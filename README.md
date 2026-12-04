@@ -68,7 +68,7 @@ repo: add a root README that says which half lives where
 
 - 升哪一位：修复 → 补丁位；新增能力 → 次版本位；改对外契约 / 破坏兼容 → 主版本位。
 - 手动检查（对照 HEAD，暂存与未暂存的改动都算）：`cd dsh; npm run version:check`。
-- 钩子还会跑一次**文档一致性检查**：`cd dsh; npm run docs:check`。改了上限、尺寸、默认档、预设数量或断言数却没同步文档，它会把 文件:行号 和正确值一起列出来；断言数变了先 `npm run docs:sync` 刷新 `dsh/tools/doc-counts.json`，再改文档。
+- 钩子还会跑一次**文档一致性检查**：`cd dsh; npm run docs:check`。改了上限、尺寸、默认档、断言数或版本号却没同步文档，它会把 文件:行号 和正确值一起列出来；断言数变了先 `npm run docs:sync` 刷新 `dsh/tools/doc-counts.json`，再改文档。
 - 唯一的例外是确认这次不该留在版本史上（例如纯错别字），可临时 `GLOW_SKIP_VERSION_CHECK=1` 提交，但要在提交信息里说明原因。
 - 打 tag：插件发版按 `dsh-v<版本号>` 命名（如 `dsh-v1.2.2`；插件已有 `dsh-v1.6.0` 标签，安卓侧是 `v1.1.53`），安卓发版用 `v1.1.x`。**先构建出真实版本号，再按它打 tag** —— 现有 `v1.1.53` 指向的提交按脚本重算是 `1.1.54`，就是先打 tag 后构建造成的错位。
 
