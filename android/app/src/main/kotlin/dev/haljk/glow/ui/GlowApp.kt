@@ -206,6 +206,9 @@ private fun WorkbenchScreen(
     var showFavoritesManager by remember { mutableStateOf(false) }
     // The chip rows start open, like the plugin; this only lets a phone get its height back.
     var chipsOpen by remember { mutableStateOf(true) }
+    // Saved prompts: six by default, the rest behind 「还有 N 条」. Ten names in two or three
+    // lines are still quicker to scan than a sideways strip you have to swipe.
+    var favoritesOpen by remember { mutableStateOf(false) }
 
     // 精修 only ever has one picture: picking again replaces it, it never appends.
     val pickImages = rememberLauncherForActivityResult(
@@ -506,9 +509,8 @@ private fun WorkbenchScreen(
                             FavoritesRow(
                                 favorites = vm.favorites,
                                 onUse = { vm.useFavorite(it) },
-                                // Delete asks first: the × is a small target next to a chip
-                                // the user may well have meant to tap.
-                                onRemove = { favoriteToDelete = it },
+                                expanded = favoritesOpen,
+                                onToggleExpanded = { favoritesOpen = !favoritesOpen },
                             )
                         }
                         Row(

@@ -28,8 +28,8 @@
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 51 个 Kotlin 文件、12198 行（main 24 / 8498，test 27 / 3700） |
-| 单元测试 | 154 例，27 个测试类 |
+| 代码规模 | 52 个 Kotlin 文件、12310 行（main 24 / 8490，test 28 / 3820） |
+| 单元测试 | 157 例，28 个测试类 |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），一次一个任务，带常驻通知 |
 
@@ -233,7 +233,7 @@ JVM 单测看不见界面能不能点、文件能不能落地、分享面板会�
 | 精修只收一张图，再选即覆盖 | 已对齐（`RefPicker` 的「换一张」与覆盖语义） |
 | 文生图五格模板 + 风格下拉 | 已对齐（`composeText` + 金标准 6 条） |
 | 文生图「加点风格」三排词 | 已对齐（`core/Chips.kt`，与插件同一套词：6 / 6 / 7） |
-| 常用提示词：管理弹层（名单 + 编辑 + 拖动 / 上下移排序） | 已对齐（`FavoritesManagerSheet`；顺序就是文件顺序，没有第二个排序字段） |
+| 常用提示词：管理弹层（名单 + 编辑 + 拖动 / 上下移排序）；工作台面板只用来选 | 已对齐（`FavoritesManagerSheet`；顺序就是文件顺序，没有第二个排序字段。删除只在管理里——面板上那枚 ✕ 已去掉，贴得太近容易误删） |
 | 配置 6 项；旧文件里的 LLM 三项忽略 | 已对齐（`data/ConfigExchange.kt`、`ui/SettingsScreen.kt`；契约见 `dsh/docs/CONFIG-EXCHANGE.md`） |
 | 画廊：缩略图带 + 按实际像素看 | 已对齐（`ViewerScreen.kt`），但保留底部动作行，没有照搬插件的右侧竖排栏（`DESIGN.md` §9） |
 | 批量导出 PDF | **不跟进**：用户决定整块撤掉（插件仍保留） |

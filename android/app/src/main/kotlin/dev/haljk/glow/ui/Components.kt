@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -448,38 +450,66 @@ fun ChoiceChip(
     }
 }
 
+/**
+ * The saved prompts, as a grid you can read at a glance.
+ *
+ * Deleting moved into 管理: a ✕ sitting a few dp from the chip you meant to tap was a mis-tap
+ * waiting to happen, and it made every chip heavier than the one thing it does — put a saved
+ * sentence into the box. With at most ten entries a wrapping grid shows them all at once,
+ * which a horizontal strip cannot: the tenth name is exactly the one you cannot see.
+ *
+ * Collapsed it shows the first [visibleWhenCollapsed] plus a 「还有 N 条」 chip; expanded shows
+ * all of them plus 「收起」. Names only, because five strips of prose cannot be told apart.
+ */
 @Composable
 fun FavoritesRow(
     favorites: List<Favorite>,
     onUse: (Favorite) -> Unit,
-    onRemove: (Favorite) -> Unit,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    visibleWhenCollapsed: Int = 6,
 ) {
     if (favorites.isEmpty()) return
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(favorites, key = { it.text }) { favorite ->
+    val shown = if (expanded) favorites else favorites.take(visibleWhenCollapsed)
+    val hidden = favorites.size - shown.size
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        shown.forEach { favorite ->
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
-                Row(
-                    Modifier.padding(start = 12.dp, end = 2.dp).heightIn(min = 44.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        // The name only: the saved prose is what the chip used to show, and
-                        // five strips of prose cannot be told apart at a glance.
-                        favorite.displayTitle,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .width(180.dp)
-                            .clickable { onUse(favorite) },
-                    )
-                    TextButton(onClick = { onRemove(favorite) }, modifier = Modifier.heightIn(min = 44.dp)) {
-                        Text("×", fontSize = 17.sp)
-                    }
-                }
+                Text(
+                    favorite.displayTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .widthIn(max = 220.dp)
+                        // 12dp vertical padding around a labelLarge line lands at ≥44dp, the
+                        // smallest target a thumb can hit without aiming.
+                        .clickable { onUse(favorite) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                )
+            }
+        }
+        if (hidden > 0 || expanded) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            ) {
+                Text(
+                    if (expanded) "收起常用" else "还有 $hidden 条",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable { onToggleExpanded() }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                )
             }
         }
     }
