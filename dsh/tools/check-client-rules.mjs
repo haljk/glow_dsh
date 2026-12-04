@@ -31,9 +31,12 @@
  *      没有预设、没有处理方式、没有「直发」勾选——**永远是直发**：body 只有
  *      一张图、用户原文、size、seed。图只有一张：再选/再贴是**换掉**，并说一句
  *      「已替换为这张图」。
- *   9. 常用提示词的下拉在输入框**上方**，块里没有「删掉」；排序、新增、改名、
- *      改内容、删除都收进「管理常用提示词」浮层，删除仍然先问一句，顺序只记在
- *      本机（localStorage），关掉面板后下拉的顺序跟着变。
+ *   9. 常用提示词的下拉在输入框**上方**，块里没有「删掉」；要改的都在「管理常用
+ *      提示词」浮层里，而那个浮层是**左右两栏**：左边只有标题列表（一行一条、
+ *      选中项带 aria-current），右边编辑选中那条的名字和内容；排序是左栏底部一对
+ *      上移 / 下移；删除仍然先问一句；有没保存的改动就切走时明说改动丢掉了。
+ *      顺序只记在本机（localStorage），关掉面板后下拉的顺序跟着变；窄屏改成
+ *      上下堆叠，仍然先选后改。
  *
  * All of them are driven through the real client half: the factory from `client.js`
  * is loaded against a small React runtime, a DOM stub and a fake plugin context,
@@ -481,7 +484,6 @@ const CAPABILITIES = {
   status: 200,
   body: {
     image: { ok: true, mode: 'queue', maxEdge: 2048, multipleOf: 32 },
-    llm: { ok: true },
     imageTimeoutMs: 1800000,
   },
 }
@@ -492,8 +494,6 @@ const SETTINGS = {
       imageApiMode: 'queue',
       imageBaseUrl: 'http://127.0.0.1:9742',
       imageSyncBaseUrl: 'http://127.0.0.1:9741',
-      llmBaseUrl: 'http://127.0.0.1:9739',
-      llmModel: 'default_model',
       outputDir: '',
       imageTimeoutMs: 1800000,
       keepReferenceCopies: true,
@@ -501,7 +501,6 @@ const SETTINGS = {
     defaults: {
       imageBaseUrl: 'http://127.0.0.1:9742',
       imageSyncBaseUrl: 'http://127.0.0.1:9741',
-      llmBaseUrl: 'http://127.0.0.1:9739',
     },
   },
 }
@@ -509,7 +508,7 @@ const PRESETS = { status: 200, body: { presets: [], roles: [] } }
 const JOBS = { status: 200, body: { active: [], recent: [] } }
 
 /**
- * 一份导出文件，和 Host 组装的那份同形：9 项设置 + 两条常用提示词（不带 id）。
+ * 一份导出文件，和 Host 组装的那份同形：6 项设置 + 两条常用提示词（不带 id）。
  * 导出按钮拿到它之后必须原样写成文件，一个字段都不能自己补或删。
  */
 const CONFIG_EXPORT = {
@@ -523,11 +522,8 @@ const CONFIG_EXPORT = {
       imageApiMode: 'queue',
       imageBaseUrl: 'http://100.99.63.62:9742',
       imageSyncBaseUrl: 'http://100.99.63.62:9741',
-      llmBaseUrl: 'http://100.99.63.62:9730',
-      llmModel: 'minimax-h3-image',
       outputDir: '',
       imageTimeoutMs: 600000,
-      llmTimeoutMs: 120000,
       keepReferenceCopies: true,
     },
     favorites: [
@@ -565,6 +561,8 @@ let copyReply = { status: 200, width: 640, height: 512, fail: [] }
  * 这一份状态跟着 GET 一起变，所以"面板里改完，左栏下拉跟着变"这条可以真的
  * 被走一遍，而不是靠手写回话。
  */
+let favoriteSeq = 0
+
 function favoritesWrite(path, body) {
   const items = (replies.favorites && replies.favorites.body && Array.isArray(replies.favorites.body.items))
     ? replies.favorites.body.items
@@ -590,8 +588,12 @@ function favoritesWrite(path, body) {
   if (items.length >= 10) {
     return { status: 409, body: { error: '最多存 10 条，先删掉一条再存' } }
   }
+  // 宿主给的 id 是唯一的：「先删旧、再存新」之后同一条会换一个全新 id。
+  // 从前这里拿条数拼 id，删一条再存一条就会撞号，两条不同的话共用一个 id，
+  // 本机顺序和"当前选中"都跟着串味——所以这里发号，不拼内容。
+  favoriteSeq += 1
   const created = {
-    id: 'p-' + (items.length + 1) + '-' + String(body.title || '').length,
+    id: 'p-' + favoriteSeq,
     title: String(body.title || ''),
     text,
     mode: String(body.mode || ''),
@@ -645,14 +647,9 @@ globalThis.fetch = async (url, init) => {
   } else if (target.startsWith('/api/glow/presets')) {
     reply = PRESETS
   } else if (target.startsWith('/api/glow/prompt')) {
-    // 提示词助手：给的是一句更细的改法，界面必须先摆出来、等确认。
-    reply = {
-      status: 200,
-      body: {
-        prompt: '一只戴墨镜的橘猫坐在海边的窗台上，午后的光很暖',
-        instruction: '把背景换成海边日落，保持原来的光线和人物的样子不变',
-      },
-    }
+    // 2.1.0 起宿主没有这个端点了（模型不再替人写提示词）。这里照宿主答 404，
+    // 万一界面还在偷偷调用，断言就会看见而不是被一份假回话兜住。
+    reply = { status: 404, body: { error: '未知的 POST 端点：prompt' } }
   } else if (target.startsWith('/api/glow/jobs/retry')) {
     reply = RETRY_REPLY
   } else if (target.startsWith('/api/glow/jobs')) {
@@ -1200,8 +1197,8 @@ check(
   textOf(tree).slice(0, 360),
 )
 check(
-  '提示词助手还在（帮我写成精准的修改要求）',
-  Boolean(buttonByText(tree, '帮我写成精准的修改要求')),
+  '精修里不再有「帮我写成精准的修改要求」这个按钮',
+  !buttonByText(tree, '帮我写成精准的修改要求') && !textOf(tree).includes('帮我写成精准的修改要求'),
   textOf(tree).slice(0, 240),
 )
 
@@ -1333,7 +1330,7 @@ check(
   String(pickedInput && pickedInput.props.value),
 )
 
-// ---- ⑤ 管理常用提示词：排序、新增、改名、改内容、删除（删除要二次确认）
+// ---- ⑤ 管理常用提示词：左边是标题列表，选中哪条右边就编辑它
 replies.favorites = {
   status: 200,
   body: {
@@ -1350,20 +1347,50 @@ const favoriteOptionText = (node) => {
   const select = favSelectOf(node)
   return select ? findAll(select, (item) => item.type === 'option').map(textOf).join('/') : 'no select'
 }
-const favRow = (node, name) => findAll(node, (item) => item.props.className === 'mw-favmgr' && textOf(item).includes(name))[0]
-const favRowButton = (node, name, label) => {
-  const row = favRow(node, name)
-  if (!row) return undefined
-  return findAll(row, (item) => item.type === 'button' && textOf(item) === label)[0]
-}
+const classOf = (node) => String((node && node.props && node.props.className) || '')
+const hasClass = (node, name) => classOf(node).split(/\s+/).indexOf(name) >= 0
 const managerDialog = (node) => dialogOf(node, 'glow-fav-manage-title')
-const favNames = (node) => rowsOf(node, 'mw-favmgr').map((row) => textOf(findAll(row, (item) => item.props.className === 'name')[0]))
+const favSplit = (node) => findAll(node, (item) => hasClass(item, 'mw-favsplit'))[0]
+const favList = (node) => findAll(node, (item) => hasClass(item, 'mw-favlist'))[0]
+const favEditor = (node) => findAll(node, (item) => hasClass(item, 'mw-favedit'))[0]
+/** 左栏里的条目按钮，按屏幕上的先后。 */
+const favItemNodes = (node) => findAll(node, (item) => item.type === 'button' && hasClass(item, 'mw-favitem'))
+const favNames = (node) => favItemNodes(node).map(textOf)
+const favItem = (node, name) => favItemNodes(node).find((item) => textOf(item) === name)
+const favNameInput = (node) => findAll(node, (item) => item.type === 'input' && item.props.id === 'glow-fav-name')[0]
+const favTextInput = (node) => findAll(node, (item) => item.type === 'textarea' && item.props.id === 'glow-fav-text')[0]
+const favAction = (node, label) => findAll(node, (item) => item.type === 'button' && textOf(item) === label)[0]
+const favPosts = () => posts.filter((entry) => entry.url === '/api/glow/favorites').length
+
+/**
+ * 客户端样式表里的一个 @media 块（按选择器找，不按它排在第几个）。
+ * 这个假 DOM 没有布局，窄屏堆叠只能靠规则本身钉住。
+ */
+function mediaBlocks(query) {
+  const blocks = []
+  const needle = '@media (' + query + ')'
+  let at = source.indexOf(needle)
+  while (at >= 0) {
+    const open = source.indexOf('{', at)
+    let depth = 0
+    for (let i = open; i < source.length; i += 1) {
+      if (source[i] === '{') depth += 1
+      else if (source[i] === '}') {
+        depth -= 1
+        if (depth === 0) {
+          blocks.push(source.slice(open + 1, i))
+          break
+        }
+      }
+    }
+    at = source.indexOf(needle, at + 1)
+  }
+  return blocks
+}
+const favNarrowCss = mediaBlocks('max-width: 640px').filter((body) => body.includes('.mw-favsplit')).join('\n')
 
 tree = await mountText()
-check(
-  '关着的时候没有管理面板',
-  !findAll(tree, (item) => item.type === 'dialog' && item.props['aria-labelledby'] === 'glow-fav-manage-title').length,
-)
+check('关着的时候没有管理面板', !managerDialog(tree))
 check('点「管理常用提示词」能打开面板', press(tree, '管理常用提示词'))
 await settle()
 tree = paint()
@@ -1374,93 +1401,254 @@ check(
   textOf(findAll(manager, (item) => item.type === 'h1')[0]).includes('管理常用提示词'),
   textOf(findAll(manager, (item) => item.type === 'h1')[0]),
 )
-check('面板里三条各占一行', rowsOf(tree, 'mw-favmgr').length === 3, String(rowsOf(tree, 'mw-favmgr').length))
+
+// ---- 结构：左右两栏（左列表、右编辑），窄屏改成上下堆叠
+const splitNode = favSplit(manager)
+const splitKids = (splitNode && splitNode.props.children) || []
 check(
-  '面板里的顺序和下拉里的一致',
+  '浮层是左右两栏：左栏是列表、右栏是编辑',
+  Boolean(splitNode) && Array.isArray(splitKids) && splitKids.length === 2 &&
+    hasClass(splitKids[0], 'mw-favlist') && hasClass(splitKids[1], 'mw-favedit'),
+  splitKids.map(classOf).join(' / '),
+)
+check(
+  '两栏各自成组、各有一个名字（读屏分得清哪边是哪边）',
+  Boolean(favList(manager)) && Boolean(favEditor(manager)) &&
+    favList(manager).props.role === 'group' && favEditor(manager).props.role === 'group' &&
+    favList(manager).props['aria-label'] === '常用提示词列表' &&
+    favEditor(manager).props['aria-label'] === '编辑选中的常用提示词',
+  classOf(favList(manager)) + ' / ' + classOf(favEditor(manager)),
+)
+const walked = findAll(manager, () => true)
+check(
+  'Tab 顺序天然是「先列表、后编辑」',
+  walked.indexOf(favList(manager)) >= 0 &&
+    walked.indexOf(favNameInput(manager)) > walked.indexOf(favList(manager)),
+  String(walked.indexOf(favList(manager))) + ' / ' + String(walked.indexOf(favNameInput(manager))),
+)
+check(
+  '宽屏是两栏：左边一列列表，右边占剩下的宽度',
+  /grid-template-columns:\s*minmax\(0,\s*190px\)\s+minmax\(0,\s*1fr\)/.test(cssBody('.mw-favsplit')),
+  cssBody('.mw-favsplit'),
+)
+check(
+  '窄屏（<640px）改成上下堆叠：列表在上、编辑在下',
+  /grid-template-columns:\s*1fr\s*;/.test(favNarrowCss) && !/190px/.test(favNarrowCss),
+  favNarrowCss,
+)
+check(
+  '选中态不只靠颜色：左侧色条 + 填充 + 加粗',
+  /border-inline-start-color/.test(cssBody(".mw-favitem[aria-current='true']")) &&
+    /background/.test(cssBody(".mw-favitem[aria-current='true']")) &&
+    /font-weight/.test(cssBody(".mw-favitem[aria-current='true']")),
+  cssBody(".mw-favitem[aria-current='true']"),
+)
+
+// ---- 左栏只有标题；右栏跟着选中项换
+check(
+  '左栏一行一条，只有标题（没名字的显示「未命名」）',
   favNames(tree).join('/') === '海边日落/未命名/窗台猫',
   favNames(tree).join('/'),
 )
+const leftText = textOf(favList(tree))
 check(
-  '下拉的选项就是名字（旧条目显示「未命名」）',
+  '左栏不显示内容，只有标题',
+  !leftText.includes('背景换成') && !leftText.includes('早先存的一句旧话') &&
+    !leftText.includes('一只猫在窗台'),
+  leftText,
+)
+check(
+  '打开时默认选中第一条，aria-current 在它身上',
+  favItem(tree, '海边日落').props['aria-current'] === 'true' &&
+    favItem(tree, '未命名').props['aria-current'] === undefined,
+  String(favItem(tree, '海边日落').props['aria-current']),
+)
+check(
+  '下拉的顺序和左栏一致（旧条目显示「未命名」）',
   favoriteOptionText(tree) === '选一条常用提示词…/海边日落/未命名/窗台猫',
   favoriteOptionText(tree),
 )
 check(
-  '行上有上移 / 下移 / 重命名 / 改内容 / 删除',
-  ['上移', '下移', '重命名', '改内容', '删除'].every((label) => Boolean(favRowButton(tree, '海边日落', label))),
-  favRow(tree, '海边日落') ? textOf(favRow(tree, '海边日落')) : 'no row',
-)
-check(
-  '第一条的「上移」和最后一条的「下移」是灰的',
-  favRowButton(tree, '海边日落', '上移').props.disabled === true &&
-    favRowButton(tree, '窗台猫', '下移').props.disabled === true,
+  '右栏显示的是选中那条：名字 + 内容',
+  favNameInput(tree).props.value === '海边日落' &&
+    favTextInput(tree).props.value === '背景换成海边日落',
+  String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
 )
 
-// ---- 排序：下移第一位，顺序立刻变；关掉面板后下拉也跟着变
-favRowButton(tree, '海边日落', '下移').props.onClick()
+// ---- 点第 2 条，右栏换成它的内容
+favItem(tree, '未命名').props.onClick()
 tree = paint()
 check(
-  '点「下移」后面板里的顺序变了',
-  favNames(tree).join('/') === '未命名/海边日落/窗台猫',
+  '点第 2 条之后当前项跟着换',
+  favItem(tree, '未命名').props['aria-current'] === 'true' &&
+    favItem(tree, '海边日落').props['aria-current'] === undefined,
+  String(favItem(tree, '未命名').props['aria-current']),
+)
+check(
+  '右栏显示第 2 条的内容（它本来没名字）',
+  favTextInput(tree).props.value === '早先存的一句旧话' && favNameInput(tree).props.value === '',
+  String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
+)
+
+// ---- 改内容：请求体对、左栏标题不动、不多出一条
+favItem(tree, '海边日落').props.onClick()
+tree = paint()
+const postsBeforeText = favPosts()
+favTextInput(tree).props.onChange({ target: { value: '背景换成黄昏的海边' } })
+tree = paint()
+check('只改了内容、还没点「保存修改」时不发请求', favPosts() === postsBeforeText, String(favPosts() - postsBeforeText))
+favAction(tree, '保存修改').props.onClick()
+await settle()
+tree = paint()
+const contentPost = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(postsBeforeText)[0]
+check(
+  '改内容保存发的是新内容，名字原样',
+  Boolean(contentPost) && contentPost.body.text === '背景换成黄昏的海边' &&
+    contentPost.body.title === '海边日落',
+  JSON.stringify(contentPost && contentPost.body),
+)
+check(
+  '改内容之后左栏标题不变、顺序不变、也没多出一条',
+  favNames(tree).join('/') === '海边日落/未命名/窗台猫',
   favNames(tree).join('/'),
 )
 check(
-  '下拉的选项立刻跟着变',
-  favoriteOptionText(tree) === '选一条常用提示词…/未命名/海边日落/窗台猫',
-  favoriteOptionText(tree),
+  '改内容之后右栏显示新内容',
+  favTextInput(tree).props.value === '背景换成黄昏的海边',
+  String(favTextInput(tree).props.value),
 )
-check(
-  '顺序写进了本机存储',
-  String(localStore.get('glow.favorites.order') || '').includes('f2'),
-  String(localStore.get('glow.favorites.order') || ''),
-)
-favRowButton(tree, '窗台猫', '上移').props.onClick()
+
+// ---- 重命名：没名字的走「补名」，有名字的走「删旧存新」，位置都不许乱
+favItem(tree, '未命名').props.onClick()
 tree = paint()
+const postsBeforeRename = favPosts()
+favNameInput(tree).props.onChange({ target: { value: '早先那句' } })
+tree = paint()
+favAction(tree, '保存修改').props.onClick()
+await settle()
+tree = paint()
+const renamePost = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(postsBeforeRename)[0]
 check(
-  '「上移」也生效',
-  favNames(tree).join('/') === '未命名/窗台猫/海边日落',
+  '重命名把新名字和原话一起发出去',
+  Boolean(renamePost) && renamePost.body.title === '早先那句' &&
+    renamePost.body.text === '早先存的一句旧话',
+  JSON.stringify(renamePost && renamePost.body),
+)
+check(
+  '重命名之后左栏标题变了',
+  favNames(tree).join('/') === '海边日落/早先那句/窗台猫',
   favNames(tree).join('/'),
 )
-press(tree, '关闭')
-await settle()
-tree = paint()
-check('关掉面板后管理面板收起', !managerDialog(tree))
 check(
-  '关掉面板后左栏下拉的顺序跟着变',
-  favoriteOptionText(tree) === '选一条常用提示词…/未命名/窗台猫/海边日落',
-  favoriteOptionText(tree),
+  '重命名之后右栏的标题和名字框都是新名字',
+  textOf(favEditor(tree)).includes('早先那句') && favNameInput(tree).props.value === '早先那句',
+  String(favNameInput(tree).props.value),
 )
 
-// 重新打开一次面板、甚至重新挂载，顺序都还在（本机偏好）。
-tree = await mountText()
-check(
-  '重新打开面板时顺序还是本机记下的那个',
-  favoriteOptionText(tree) === '选一条常用提示词…/未命名/窗台猫/海边日落',
-  favoriteOptionText(tree),
-)
-
-// ---- 新增
-press(tree, '管理常用提示词')
+const postsBeforeSecondRename = favPosts()
+const removesBeforeSecondRename = removeCalls()
+favItem(tree, '窗台猫').props.onClick()
+tree = paint()
+favNameInput(tree).props.onChange({ target: { value: '窗边猫' } })
+tree = paint()
+favAction(tree, '保存修改').props.onClick()
 await settle()
 tree = paint()
-const addBefore = posts.filter((entry) => entry.url === '/api/glow/favorites').length
-const newTitle = fieldByLabel(tree, '新常用提示词的名字')
-const newText = fieldByLabel(tree, '新常用提示词的内容')
-check('面板里有新增的两个输入（名字 + 内容）', Boolean(newTitle) && Boolean(newText), textOf(tree).slice(0, 240))
-const addButton = () => buttonByText(tree, '保存这条')
-check('没写东西时「保存这条」先说明', Boolean(addButton()))
-if (addButton()) addButton().props.onClick()
+const secondRenamePosts = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(postsBeforeSecondRename)
+check(
+  '已经有名字的条目改名：先试补名，再删旧 + 存新（两步都真的走了）',
+  secondRenamePosts.length === 2 &&
+    removeCalls() === removesBeforeSecondRename + 1 &&
+    secondRenamePosts[1].body.title === '窗边猫' &&
+    secondRenamePosts[1].body.text === '一只猫在窗台',
+  JSON.stringify(secondRenamePosts.map((entry) => entry.body)) +
+    ' / removes ' + String(removeCalls() - removesBeforeSecondRename),
+)
+check(
+  '改名不会把这条顶到队首：左栏位置不变',
+  favNames(tree).join('/') === '海边日落/早先那句/窗边猫',
+  favNames(tree).join('/'),
+)
+
+// ---- 排序：左栏底部一对按钮，作用于选中项
+favItem(tree, '海边日落').props.onClick()
+tree = paint()
+check(
+  '选中第一条时「上移」是灰的',
+  favAction(tree, '上移').props.disabled === true && favAction(tree, '下移').props.disabled === false,
+  String(favAction(tree, '上移').props.disabled) + ' / ' + String(favAction(tree, '下移').props.disabled),
+)
+favItem(tree, '窗边猫').props.onClick()
+tree = paint()
+check(
+  '选中最后一条时「下移」是灰的',
+  favAction(tree, '下移').props.disabled === true && favAction(tree, '上移').props.disabled === false,
+  String(favAction(tree, '上移').props.disabled) + ' / ' + String(favAction(tree, '下移').props.disabled),
+)
+favAction(tree, '上移').props.onClick()
+tree = paint()
+check(
+  '选中的是最后一条，点「上移」把它往前挪了一位',
+  favNames(tree).join('/') === '海边日落/窗边猫/早先那句',
+  favNames(tree).join('/'),
+)
+const storedOrder = (() => {
+  try {
+    const parsed = JSON.parse(localStore.get('glow.favorites.order') || '[]')
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+})()
+check(
+  '顺序写进了本机存储（三条各占一个座次）',
+  storedOrder.length === 3,
+  JSON.stringify(storedOrder),
+)
+check(
+  '下拉的顺序立刻跟着变',
+  favoriteOptionText(tree) === '选一条常用提示词…/海边日落/窗边猫/早先那句',
+  favoriteOptionText(tree),
+)
+favAction(tree, '下移').props.onClick()
+tree = paint()
+check(
+  '「下移」也生效',
+  favNames(tree).join('/') === '海边日落/早先那句/窗边猫',
+  favNames(tree).join('/'),
+)
+
+// ---- 新增：左栏多一条「新的一条（还没保存）」，右栏写它的名字和内容
+const addBefore = favPosts()
+favAction(tree, '新增一条').props.onClick()
+tree = paint()
+check(
+  '点「新增一条」左栏立刻多出一条还没保存的',
+  textOf(favList(tree)).includes('新的一条（还没保存）'),
+  textOf(favList(tree)),
+)
+check(
+  '右栏进入编辑：名字和内容两个框都是空的',
+  Boolean(favNameInput(tree)) && Boolean(favTextInput(tree)) &&
+    favNameInput(tree).props.value === '' && favTextInput(tree).props.value === '',
+  String(favNameInput(tree) && favNameInput(tree).props.value),
+)
+check(
+  '新增时右栏的动作是「保存这条」',
+  Boolean(favAction(tree, '保存这条')),
+  textOf(favEditor(tree)).slice(0, 160),
+)
+favAction(tree, '保存这条').props.onClick()
 await settle()
 tree = paint()
 check('没起名字时说明先起名字', textOf(tree).includes('先给这条起个名字'), textOf(tree).slice(0, 320))
-check('没写名字时没有发出保存请求', posts.filter((entry) => entry.url === '/api/glow/favorites').length === addBefore)
-const newTitle2 = fieldByLabel(tree, '新常用提示词的名字')
-if (newTitle2) newTitle2.props.onChange({ target: { value: '海边夜色' } })
+check('没写名字时没有发出保存请求', favPosts() === addBefore, String(favPosts() - addBefore))
+
+favNameInput(tree).props.onChange({ target: { value: '海边夜色' } })
 tree = paint()
-const newText2 = fieldByLabel(tree, '新常用提示词的内容')
-if (newText2) newText2.props.onChange({ target: { value: '背景换成夜里的海边' } })
+favTextInput(tree).props.onChange({ target: { value: '背景换成夜里的海边' } })
 tree = paint()
-buttonByText(tree, '保存这条').props.onClick()
+favAction(tree, '保存这条').props.onClick()
 await settle()
 tree = paint()
 const addPost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
@@ -1469,91 +1657,53 @@ check(
   Boolean(addPost) && addPost.body.title === '海边夜色' && addPost.body.text === '背景换成夜里的海边',
   JSON.stringify(addPost && addPost.body),
 )
-check('新增之后面板里多了一行', rowsOf(tree, 'mw-favmgr').length === 4, String(rowsOf(tree, 'mw-favmgr').length))
-check('新增之后下拉里也有它', favoriteOptionText(tree).includes('海边夜色'), favoriteOptionText(tree))
+check(
+  '新增之后左栏追加了这条并选中它',
+  favNames(tree).join('/') === '海边夜色/海边日落/早先那句/窗边猫' &&
+    favItem(tree, '海边夜色').props['aria-current'] === 'true',
+  favNames(tree).join('/'),
+)
 check('新增之后计数跟着涨', textOf(tree).includes('（4/10）'), textOf(tree).slice(0, 200))
-check('新增成功之后名字和内容都清空', fieldByLabel(tree, '新常用提示词的名字').props.value === '')
-
-// ---- 改名：没有名字的条目走服务端的「补名」，已经有名字的走「删旧存新」
-favRowButton(tree, '海边夜色', '重命名').props.onClick()
-tree = paint()
-const renameField = fieldByLabel(tree, '改这条的名字')
-check('点「重命名」当场出现改名字的输入框', Boolean(renameField), textOf(tree).slice(0, 320))
-if (renameField) renameField.props.onChange({ target: { value: '海边夜晚' } })
-tree = paint()
-const renamesBefore = posts.filter((entry) => entry.url === '/api/glow/favorites').length
-buttonByText(tree, '保存名字').props.onClick()
-await settle()
-tree = paint()
-const renamePost = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(renamesBefore)[0]
 check(
-  '改名时把新名字和原话一起发给服务端',
-  Boolean(renamePost) && renamePost.body.title === '海边夜晚' &&
-    renamePost.body.text === '背景换成夜里的海边',
-  JSON.stringify(renamePost && renamePost.body),
-)
-check('改名之后面板里显示新名字', textOf(tree).includes('海边夜晚'), textOf(tree).slice(0, 320))
-check(
-  '已经改完名，输入框收起',
-  fieldByLabel(tree, '改这条的名字') === undefined,
-  textOf(tree).slice(0, 240),
+  '新增之后右栏编辑的就是这条新的',
+  favNameInput(tree).props.value === '海边夜色' &&
+    favTextInput(tree).props.value === '背景换成夜里的海边',
+  String(favNameInput(tree).props.value),
 )
 
-// 有名字的条目：服务端只给"没名字"的补名，所以面板会先删旧的再存新的。
-const renamesSecond = posts.filter((entry) => entry.url === '/api/glow/favorites').length
-const removesSecond = removeCalls()
-favRowButton(tree, '窗台猫', '重命名').props.onClick()
+// ---- 有改动没保存就切走：直接丢掉，但必须说一句
+favTextInput(tree).props.onChange({ target: { value: '临时改的，不保存' } })
 tree = paint()
-const renameField2 = fieldByLabel(tree, '改这条的名字')
-if (renameField2) renameField2.props.onChange({ target: { value: '窗边猫' } })
+const postsBeforeSwitch = favPosts()
+favItem(tree, '海边日落').props.onClick()
 tree = paint()
-buttonByText(tree, '保存名字').props.onClick()
-await settle()
-tree = paint()
-const secondRenamePosts = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(renamesSecond)
 check(
-  '已经有名字的条目改名：先补名，再删旧 + 存新（两步都真的走了）',
-  secondRenamePosts.length === 2 &&
-    removeCalls() === removesSecond + 1 &&
-    secondRenamePosts[1].body.title === '窗边猫' &&
-    secondRenamePosts[1].body.text === '一只猫在窗台',
-  JSON.stringify(secondRenamePosts.map((entry) => entry.body)) + ' / removes ' + String(removeCalls() - removesSecond),
+  '有没保存的改动时切走，会明说改动丢掉了',
+  textOf(favEditor(tree)).includes('改动还没保存，切走就丢掉了'),
+  textOf(favEditor(tree)).slice(0, 240),
 )
-check('改完名之后面板里是新名字', textOf(tree).includes('窗边猫'), textOf(tree).slice(0, 320))
-
-// ---- 改内容：服务端没有"改"，先存新的再删旧的
-const editTextBefore = posts.filter((entry) => entry.url === '/api/glow/favorites').length
-favRowButton(tree, '海边日落', '改内容').props.onClick()
-tree = paint()
-const contentField = fieldByLabel(tree, '改这条的内容')
-check('点「改内容」当场出现改内容的输入框', Boolean(contentField), textOf(tree).slice(0, 320))
-if (contentField) contentField.props.onChange({ target: { value: '背景换成黄昏的海边' } })
-tree = paint()
-buttonByText(tree, '保存内容').props.onClick()
-await settle()
-tree = paint()
-const contentPost = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(editTextBefore)[0]
 check(
-  '改内容发的是新内容（名字不变）',
-  Boolean(contentPost) && contentPost.body.text === '背景换成黄昏的海边' &&
-    contentPost.body.title === '海边日落',
-  JSON.stringify(contentPost && contentPost.body),
+  '切走确实换了人：右栏是另一条的名字和内容',
+  favTextInput(tree).props.value === '背景换成黄昏的海边' &&
+    favNameInput(tree).props.value === '海边日落',
+  String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
 )
-check('改内容之后面板里是新内容', textOf(tree).includes('背景换成黄昏的海边'), textOf(tree).slice(0, 360))
-check('改内容之后没有多出一行', rowsOf(tree, 'mw-favmgr').length === 4, String(rowsOf(tree, 'mw-favmgr').length))
+check('切走时那份没保存的改动没有被悄悄发出去', favPosts() === postsBeforeSwitch, String(favPosts() - postsBeforeSwitch))
 
-// ---- 删除：仍然先问一句，而且写明删的是哪一条
+// ---- 删除：仍然先问一句，写明删的是哪一条，而且只删选中那条
 const removesBeforeDelete = removeCalls()
-favRowButton(tree, '窗边猫', '删除').props.onClick()
+favItem(tree, '早先那句').props.onClick()
+tree = paint()
+favAction(tree, '删除这条').props.onClick()
 await settle()
 tree = paint()
-check('点「删除」没有直接删', removeCalls() === removesBeforeDelete, String(removeCalls() - removesBeforeDelete))
+check('点「删除这条」没有直接删', removeCalls() === removesBeforeDelete, String(removeCalls() - removesBeforeDelete))
 const favoriteDialog = dialogOf(tree, 'glow-fav-delete-title')
 const favoriteDialogButtons = favoriteDialog ? findAll(favoriteDialog, (node) => node.type === 'button') : []
 const favoriteDialogTitle = favoriteDialog ? findAll(favoriteDialog, (node) => node.type === 'h1')[0] : undefined
 check(
   '删除先弹二次确认，写明删的是哪一条',
-  textOf(favoriteDialog).includes('删掉「窗边猫」以后'),
+  textOf(favoriteDialog).includes('删掉「早先那句」以后'),
   textOf(favoriteDialog),
 )
 check(
@@ -1572,10 +1722,10 @@ if (favoriteDialogButtons[0]) favoriteDialogButtons[0].props.onClick()
 await settle()
 tree = paint()
 check('点「不删了」仍然没有删', removeCalls() === removesBeforeDelete, String(removeCalls() - removesBeforeDelete))
-check('点「不删了」对话框关掉', !textOf(tree).includes('删掉「窗边猫」以后'))
-check('点「不删了」面板里还是四条', rowsOf(tree, 'mw-favmgr').length === 4, String(rowsOf(tree, 'mw-favmgr').length))
+check('点「不删了」对话框关掉', !textOf(tree).includes('删掉「早先那句」以后'))
+check('点「不删了」左栏还是四条', favNames(tree).length === 4, favNames(tree).join('/'))
 
-favRowButton(tree, '窗边猫', '删除').props.onClick()
+favAction(tree, '删除这条').props.onClick()
 await settle()
 tree = paint()
 const confirmAgain = findAll(dialogOf(tree, 'glow-fav-delete-title'), (node) => node.type === 'button' && textOf(node) === '删掉')[0]
@@ -1586,16 +1736,58 @@ tree = paint()
 check('点「删掉」才真的发删除请求', removeCalls() === removesBeforeDelete + 1, String(removeCalls() - removesBeforeDelete))
 const removePost = posts.filter((entry) => entry.url === '/api/glow/favorites/remove').pop()
 check(
-  '删除请求带的是那一条的 id',
-  Boolean(removePost) && typeof removePost.body.id === 'string' && removePost.body.id !== '',
+  '删除请求带的是选中那条的 id（只删这一条）',
+  Boolean(removePost) && removePost.body.id === 'f2',
   JSON.stringify(removePost && removePost.body),
 )
-check('删掉之后面板里少一行', rowsOf(tree, 'mw-favmgr').length === 3, String(rowsOf(tree, 'mw-favmgr').length))
-check('删掉的那条不在下拉里了', !favoriteOptionText(tree).includes('窗边猫'), favoriteOptionText(tree))
+check(
+  '删掉之后左栏少一条，剩下的顺序不变',
+  favNames(tree).join('/') === '海边夜色/海边日落/窗边猫',
+  favNames(tree).join('/'),
+)
+check(
+  '删掉之后右栏换到下一条，不停在已经不存在的条目上',
+  !textOf(favEditor(tree)).includes('早先那句') &&
+    String(favTextInput(tree) && favTextInput(tree).props.value) !== '早先存的一句旧话',
+  String(favTextInput(tree) && favTextInput(tree).props.value),
+)
+check('删掉的那条不在下拉里了', !favoriteOptionText(tree).includes('早先那句'), favoriteOptionText(tree))
+
+// ---- 关闭：下拉的顺序跟着左栏走；重挂载也还在（本机偏好）
 press(tree, '关闭')
 await settle()
 tree = paint()
-check('删完之后左栏下拉也跟着少一条', !favoriteOptionText(tree).includes('窗边猫'), favoriteOptionText(tree))
+check('关掉面板后管理面板收起', !managerDialog(tree))
+check(
+  '关掉面板后左栏下拉的顺序跟着变',
+  favoriteOptionText(tree) === '选一条常用提示词…/海边夜色/海边日落/窗边猫',
+  favoriteOptionText(tree),
+)
+
+tree = await mountText()
+check(
+  '重新打开面板时顺序还是本机记下的那个',
+  favoriteOptionText(tree) === '选一条常用提示词…/海边夜色/海边日落/窗边猫',
+  favoriteOptionText(tree),
+)
+
+// ---- 空态：一条都没有时，左栏写清下一步怎么做
+replies.favorites = { status: 200, body: { items: [], limit: 10 } }
+localStore.clear()
+tree = await mountText()
+press(tree, '管理常用提示词')
+await settle()
+tree = paint()
+check(
+  '一条都没有时左栏写清怎么办',
+  textOf(favList(tree)).includes('还没有常用提示词，点上面「新增一条」试试'),
+  textOf(favList(tree)),
+)
+check(
+  '一条都没有时右栏不假装有东西可改',
+  !favNameInput(tree) && textOf(favEditor(tree)).includes('新增一条'),
+  textOf(favEditor(tree)),
+)
 
 // ------------------------------- 缺陷 E：重做要把那张图一起填回来
 
@@ -3549,33 +3741,39 @@ check(
   codeBox ? textOf(codeBox) : 'no preview',
 )
 
-// ---- 新⑨ 提示词助手：给出更细的写法，但不覆盖已经写下的那句
-const assistBefore = fieldByLabel(tree, '想让这张图怎么变').props.value
-const assistBtn = buttonByText(tree, '帮我写成精准的修改要求')
-check('有「帮我写成精准的修改要求」', Boolean(assistBtn))
-if (assistBtn) assistBtn.props.onClick()
-await settle()
-tree = paint()
-const assistPost = lastPost('/api/glow/prompt')
+// ---- 新⑨ 提示词助手已经整体删掉：模板里那两个入口、那次请求、那句回话
+//
+// 2.1.0 把「模型替人写提示词」整个拿掉了。面板上不该再有那两个按钮，也不该
+// 再向 /prompt 发任何请求——哪怕框里写着字。下面两步把「没有」钉住：
+// 一个是精修面板（上面那个 tree 就停在精修里），一个是文生图面板。
+const promptPostsBefore = postCount('/api/glow/prompt')
 check(
-  '助手请求带的是这句原话',
-  Boolean(assistPost) && assistPost.body.mode === 'edit-instruction' && assistPost.body.idea === assistBefore,
-  JSON.stringify(assistPost && assistPost.body),
+  '精修里没有「帮我写成精准的修改要求」',
+  !buttonByText(tree, '帮我写成精准的修改要求'),
+  textOf(tree).slice(0, 200),
 )
 check(
-  '助手给的写法先摆出来，不直接替换输入框',
-  textOf(tree).includes('助手给的写法') &&
-    fieldByLabel(tree, '想让这张图怎么变').props.value === assistBefore,
-  textOf(tree).slice(0, 300),
+  '精修里也没有助手给的那句话和确认按钮',
+  !textOf(tree).includes('助手给的写法') &&
+    !buttonByText(tree, '用这条（会替换现在的文字）') &&
+    !buttonByText(tree, '不要'),
+  textOf(tree).slice(0, 240),
 )
-const useAssist = buttonByText(tree, '用这条（会替换现在的文字）')
-check('确认之后才替换', Boolean(useAssist))
-if (useAssist) useAssist.props.onClick()
-tree = paint()
+tree = await mountText()
 check(
-  '确认替换后输入框是助手给的那句',
-  fieldByLabel(tree, '想让这张图怎么变').props.value !== assistBefore,
-  String(fieldByLabel(tree, '想让这张图怎么变').props.value),
+  '文生图里没有「写不出来？帮我写详细一点」',
+  !buttonByText(tree, '写不出来？帮我写详细一点') && !textOf(tree).includes('正在帮你写'),
+  textOf(tree).slice(0, 240),
+)
+check(
+  '文生图里也没有「描述里想避免的东西」这个只给助手用的输入框',
+  !textOf(tree).includes('描述里想避免的东西') && !textOf(tree).includes('想避免'),
+  textOf(tree).slice(0, 240),
+)
+check(
+  '两块面板都没有向 /prompt 发过请求',
+  postCount('/api/glow/prompt') === promptPostsBefore,
+  String(postCount('/api/glow/prompt') - promptPostsBefore),
 )
 
 // ---- 新⑩ 界面文字扫描：精修面板的自写文案里没有专业词
@@ -3749,6 +3947,44 @@ const settingsDialogNode = dialogOf(cfgTree, 'glow-settings-title')
 check('设置对话框打开了', Boolean(settingsDialogNode))
 const settingsText = settingsDialogNode ? textOf(settingsDialogNode) : ''
 check('设置里还是那几项现有设置', settingsText.includes('保留参考图副本'), settingsText.slice(0, 80))
+// 2.1.0 删掉了「模型替人写提示词」那一组：设置面板里不该再有它的地址和模型名。
+check(
+  '设置面板里没有「提示词服务地址」和「模型名」',
+  !settingsText.includes('提示词服务地址') && !settingsText.includes('模型名'),
+  settingsText.slice(0, 240),
+)
+check(
+  '设置里也没有「想避免的东西」这类只给助手用的项',
+  !settingsText.includes('想避免') && !settingsText.includes('写作助手'),
+  settingsText.slice(0, 240),
+)
+// 存下去的那一份（POST /settings 的正文）也不该带着那三个键：面板里删了、
+// 请求里还在，等于设置文件又被写回去一次。
+const settingsPostsBefore = postCount('/api/glow/settings')
+const saveSettingsBtn = buttonByText(settingsDialogNode, '保存并生效')
+check('有「保存并生效」', Boolean(saveSettingsBtn))
+if (saveSettingsBtn) saveSettingsBtn.props.onClick()
+await settle()
+cfgTree = paint()
+const savedSettings = lastPost('/api/glow/settings')
+check(
+  '保存设置时发出去的正文里没有 LLM 三项',
+  postCount('/api/glow/settings') === settingsPostsBefore + 1 &&
+    Boolean(savedSettings) &&
+    !('llmBaseUrl' in savedSettings.body) &&
+    !('llmModel' in savedSettings.body) &&
+    !('llmTimeoutMs' in savedSettings.body),
+  JSON.stringify(savedSettings && savedSettings.body),
+)
+check(
+  '保存的正文就是面板上那 6 项',
+  Boolean(savedSettings) &&
+    Object.keys(savedSettings.body).sort().join(',') ===
+      ['imageApiMode', 'imageBaseUrl', 'imageSyncBaseUrl', 'imageTimeoutMs', 'keepReferenceCopies', 'outputDir']
+        .sort()
+        .join(','),
+  JSON.stringify(savedSettings && Object.keys(savedSettings.body).sort()),
+)
 check(
   '「配置」区块在现有设置项之后、重新检查服务之前',
   settingsText.includes('导出配置文件') &&
@@ -3785,7 +4021,18 @@ check(
 )
 const exportedText = lastDownloadText()
 check('导出的文件是两空格缩进', exportedText.startsWith('{\n  "format": "glow-config"'), exportedText.slice(0, 40))
-check('导出的文件带着 9 项设置', exportedText.includes('"settings": {') && exportedText.includes('"llmModel": "minimax-h3-image"'), exportedText.slice(0, 120))
+check(
+  '导出的文件带着 6 项设置',
+  exportedText.includes('"settings": {') &&
+    exportedText.includes('"imageBaseUrl": "http://100.99.63.62:9742"') &&
+    exportedText.includes('"keepReferenceCopies": true'),
+  exportedText.slice(0, 160),
+)
+check(
+  '导出的文件里没有 LLM 三项',
+  !exportedText.includes('llmBaseUrl') && !exportedText.includes('llmModel') && !exportedText.includes('llmTimeoutMs'),
+  exportedText.slice(0, 200),
+)
 check('导出的文件带着常用提示词', exportedText.includes('"favorites": ['), exportedText.slice(-120))
 check('导出后提示「已导出配置文件」', toastText(cfgTree).includes('已导出配置文件'), toastText(cfgTree))
 
@@ -3798,8 +4045,11 @@ check('选好文件后出现预览', textOf(cfgTree).includes('要导入的文�
 check('预览写了导出时间', textOf(cfgTree).includes('导出时间：2026-12-'), textOf(cfgTree).slice(0, 240))
 check('预览写了队列服务地址', textOf(cfgTree).includes('队列服务地址：http://100.99.63.62:9742'))
 check('预览写了模型服务地址（回滚用）', textOf(cfgTree).includes('模型服务地址（回滚用）：http://100.99.63.62:9741'))
-check('预览写了提示词服务地址', textOf(cfgTree).includes('提示词服务地址：http://100.99.63.62:9730'))
-check('预览写了模型名', textOf(cfgTree).includes('模型名：minimax-h3-image'))
+check(
+  '预览里不再有提示词服务地址与模型名（这两项已经不存在）',
+  !textOf(cfgTree).includes('提示词服务地址') && !textOf(cfgTree).includes('模型名：'),
+  textOf(cfgTree).slice(0, 240),
+)
 check('预览写了常用提示词几条', textOf(cfgTree).includes('常用提示词：2 条'))
 check('只是预览，还没有发导入请求', importPosts().length === importPostsBefore, String(importPosts().length - importPostsBefore))
 
@@ -3810,8 +4060,8 @@ if (confirmCover) confirmCover.props.onClick()
 cfgTree = paint()
 check('点「确认覆盖」还没有发导入请求', importPosts().length === importPostsBefore, String(importPosts().length - importPostsBefore))
 check(
-  '二次确认写明会覆盖本机 9 项配置与 2 条常用提示词',
-  textOf(cfgTree).includes('会覆盖本机 9 项配置与 2 条常用提示词'),
+  '二次确认写明会覆盖本机 6 项配置与 2 条常用提示词',
+  textOf(cfgTree).includes('会覆盖本机 6 项配置与 2 条常用提示词'),
   textOf(cfgTree).slice(0, 320),
 )
 const importDialog = dialogOf(cfgTree, 'glow-config-import-title')
@@ -3828,7 +4078,7 @@ check(
 if (importButtons[0]) importButtons[0].props.onClick()
 cfgTree = paint()
 check('点「不导入」仍然没有发请求', importPosts().length === importPostsBefore)
-check('点「不导入」确认对话框关掉', !textOf(cfgTree).includes('会覆盖本机 9 项配置'), textOf(cfgTree).slice(0, 260))
+check('点「不导入」确认对话框关掉', !textOf(cfgTree).includes('会覆盖本机 6 项配置'), textOf(cfgTree).slice(0, 260))
 check('点「不导入」预览还在，可以再想一次', textOf(cfgTree).includes('要导入的文件：'))
 
 const settingsReadsBefore = requests.filter((url) => url === '/api/glow/settings').length
@@ -3850,7 +4100,7 @@ check(
   '发出去的就是文件里那份内容',
   Boolean(importPost) &&
     importPost.body.format === 'glow-config' &&
-    importPost.body.settings.llmModel === 'minimax-h3-image' &&
+    importPost.body.settings.imageBaseUrl === 'http://100.99.63.62:9742' &&
     importPost.body.favorites.length === 2,
   JSON.stringify(importPost && importPost.body && { format: importPost.body.format, favorites: importPost.body.favorites.length }),
 )
@@ -3891,7 +4141,7 @@ if (coverMany) coverMany.props.onClick()
 cfgTree = paint()
 check(
   '二次确认说的是会进来的 10 条，不是文件里的 13 条',
-  textOf(cfgTree).includes('会覆盖本机 9 项配置与 10 条常用提示词'),
+  textOf(cfgTree).includes('会覆盖本机 6 项配置与 10 条常用提示词'),
   textOf(cfgTree).slice(0, 340),
 )
 check(

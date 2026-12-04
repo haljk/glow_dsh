@@ -70,6 +70,20 @@ const TASK_ID = 'task-shared-1'
  */
 const EDIT_TASK_ID = 'task-edit-1'
 
+/**
+ * 每一次精修提交都拿一个新任务号。让两条本地任务共用一个服务端任务，恢复时它们
+ * 会互相认错（一条被另一条的进度顶掉）——真实服务不会这样发号，测试也不该这样。
+ */
+const editTasks = new Map()
+let lastEditTaskId = ''
+let editMint = 0
+
+/**
+ * 精修的状态读一直失败，直到测试把它放开。连续 45 次读不到进度就是插件认定的
+ * 「待取回」——结果还在服务端，本地没有。第 9 节用它造出「重启后继续取回」。
+ */
+let failEditStatus = false
+
 let serviceUrl = ''
 let downloads = 0
 // 每次取图请求的地址都记下来：计数器会被在飞的那次请求干扰，地址表不会。
@@ -94,9 +108,6 @@ const result2Count = () => downloadLog.filter((url) => /\/result-2\.png$/.test(u
  */
 const submits = []
 
-/** 写作助手那一路：每次请求的正文都记下来，看宿主到底把哪套规则发了出去。 */
-const chatCalls = []
-
 const service = http.createServer((req, res) => {
   const chunks = []
   req.on('data', (chunk) => chunks.push(chunk))
@@ -104,18 +115,6 @@ const service = http.createServer((req, res) => {
     const url = req.url || ''
     if (req.method === 'POST') {
       submits.push({ path: url, key: String(req.headers['idempotency-key'] || '') })
-    }
-
-    if (req.method === 'POST' && /\/v1\/chat\/completions$/.test(url)) {
-      chatCalls.push({ url, body: Buffer.concat(chunks).toString('utf8') })
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(
-        JSON.stringify({
-          choices: [{ message: { content: '把围巾换成红色针织款，其余部分保持原样。' } }],
-          usage: { total_tokens: 12 },
-        }),
-      )
-      return
     }
 
     if (req.method === 'GET' && /\/result(-2)?\.png$/.test(url)) {
@@ -131,14 +130,21 @@ const service = http.createServer((req, res) => {
       return
     }
 
-    if (req.method === 'GET' && url.includes(EDIT_TASK_ID)) {
+    const editMatch = /\/v1\/images\/jobs\/([A-Za-z0-9-]+)\/?$/.exec(url)
+    if (req.method === 'GET' && editMatch && editTasks.has(editMatch[1])) {
+      const current = editMatch[1]
+      if (failEditStatus) {
+        res.writeHead(503, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: '暂时读不到这个任务' }))
+        return
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(
         JSON.stringify({
-          id: EDIT_TASK_ID,
+          id: current,
           status: 'succeeded',
           seconds: 3,
-          data: [{ url: `${serviceUrl}/v1/images/jobs/${EDIT_TASK_ID}/result.png`, seed: 21 }],
+          data: [{ url: `${serviceUrl}/v1/images/jobs/${current}/result.png`, seed: editTasks.get(current).seed }],
         }),
       )
       return
@@ -169,8 +175,12 @@ const service = http.createServer((req, res) => {
     }
 
     if (req.method === 'POST' && /\/v1\/images\/jobs\/edits$/.test(url)) {
+      editMint += 1
+      const minted = editMint === 1 ? EDIT_TASK_ID : `${EDIT_TASK_ID}-${editMint}`
+      editTasks.set(minted, { seed: 20 + editMint })
+      lastEditTaskId = minted
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ id: EDIT_TASK_ID, status: 'queued' }))
+      res.end(JSON.stringify({ id: minted, status: 'queued' }))
       return
     }
 
@@ -190,42 +200,53 @@ serviceUrl = `http://127.0.0.1:${service.address().port}`
 
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'glow-guards-out-'))
 
-let handler = null
-apply(
-  {
-    effect(fn) {
-      const cleanup = fn()
-      return typeof cleanup === 'function' ? cleanup : () => {}
-    },
-    webServer: {
-      register(entry) {
-        handler = entry.handler
-        return () => {}
+/**
+ * The config both instances share. 第 9 节会把同一个 HOME 与同一个保存目录再交给
+ * 一份新的插件实例，那就是「DSH 重启」——插件自己的记忆没了，磁盘上的东西还在。
+ */
+const pluginConfig = {
+  imageApiMode: 'queue',
+  imageBaseUrl: serviceUrl,
+  imageSyncBaseUrl: serviceUrl,
+  outputDir: out,
+  imageTimeoutMs: 1800000,
+  keepReferenceCopies: true,
+}
+
+/** A plugin instance with its own fake host; `entry.handler` is the HTTP door. */
+async function startInstance() {
+  let instanceHandler = null
+  apply(
+    {
+      effect(fn) {
+        const cleanup = fn()
+        return typeof cleanup === 'function' ? cleanup : () => {}
       },
+      webServer: {
+        register(entry) {
+          instanceHandler = entry.handler
+          return () => {}
+        },
+      },
+      logger: () => () => {},
     },
-    logger: () => () => {},
-  },
-  {
-    imageApiMode: 'queue',
-    imageBaseUrl: serviceUrl,
-    imageSyncBaseUrl: serviceUrl,
-    llmBaseUrl: serviceUrl,
-    llmModel: 'default_model',
-    outputDir: out,
-    imageTimeoutMs: 1800000,
-    llmTimeoutMs: 180000,
-    keepReferenceCopies: true,
-  },
-)
-if (!handler) throw new Error('插件没有注册路由，无法验证')
-const server = http.createServer((req, res) => handler(req, res))
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-const origin = `http://127.0.0.1:${server.address().port}`
-const base = `${origin}/api/glow`
+    { ...pluginConfig },
+  )
+  if (!instanceHandler) throw new Error('插件没有注册路由，无法验证')
+  const instanceServer = http.createServer((req, res) => instanceHandler(req, res))
+  await new Promise((resolve) => instanceServer.listen(0, '127.0.0.1', resolve))
+  const instanceOrigin = `http://127.0.0.1:${instanceServer.address().port}`
+  return { server: instanceServer, origin: instanceOrigin, base: `${instanceOrigin}/api/glow` }
+}
+
+const first = await startInstance()
+const server = first.server
+const origin = first.origin
+const base = first.base
 
 /** Same POST shape the page sends: JSON body plus the cross-site header. */
-async function call(pathname, body, extraHeaders = {}) {
-  const res = await fetch(base + pathname, {
+async function call(pathname, body, extraHeaders = {}, root = base) {
+  const res = await fetch(root + pathname, {
     method: body ? 'POST' : 'GET',
     headers: { 'content-type': 'application/json', 'x-glow': '1', ...extraHeaders },
     body: body ? JSON.stringify(body) : undefined,
@@ -1124,39 +1145,34 @@ check(
   JSON.stringify(singleEdit.json?.job?.request),
 )
 
-// 写作助手的精修那一路：客户端不再有处理方式可传，宿主也只剩一套规则。
-// 故意把旧的 presetId / roles 一起塞进去，证明它们已经不影响任何东西。
+// 提示词助手整条路已经删掉：POST /prompt 不再存在，请求带着旧字段也一样。
+// 2.1.0 的最后一次调用者（面板上那两个按钮）也一起删了，所以这里是 404 而不是
+// 一份还能用的回话——谁把端点加回来，这一条就红。
 response = await call('/prompt', {
   mode: 'edit-instruction',
   idea: '围巾想换成红色针织的',
   presetId: 'bg-replace',
   roles: ['subject', 'background'],
 })
+check('/prompt 端点已不存在（404）', response.status === 404, `${response.status} ${response.text}`)
 check(
-  '写作助手受理精修指令',
-  response.status === 200 && response.json?.mode === 'edit-instruction',
-  `${response.status} ${response.text}`,
+  '404 说的是「未知的 POST 端点：prompt」',
+  String(response.json?.error || '').includes('未知的 POST 端点：prompt'),
+  response.text,
 )
+// 有人把它叫成「assist」：这个名字也一并确认不存在，免得只是改了路径名。
+response = await call('/assist', { idea: '随便写一句' })
+check('/assist 端点同样不存在（404）', response.status === 404, `${response.status} ${response.text}`)
+
+// /capabilities 里不再有 LLM 那一栏：面板顶栏只报出图服务。
+response = await call('/capabilities')
+check('/capabilities 正常应答', response.status === 200, `${response.status} ${response.text}`)
 check(
-  '助手返回的是模型写的那句话',
-  response.json?.instruction === '把围巾换成红色针织款，其余部分保持原样。',
-  JSON.stringify(response.json?.instruction),
-)
-const chat = chatCalls.at(-1) || {}
-const chatSystem = String((JSON.parse(chat.body || '{}').messages || [])[0]?.content || '')
-const chatUser = String((JSON.parse(chat.body || '{}').messages || [])[1]?.content || '')
-check('助手只发了一轮系统规则', chatSystem.includes('图片修饰指令撰写助手'), chatSystem.slice(0, 60))
-check(
-  '这套规则里没有预设、没有转真实世界、没有锁五官比例',
-  !/预设|转真实世界|五官比例/.test(chatSystem),
-  chatSystem,
-)
-check('这套规则按只有一张图来讲', chatSystem.includes('<Picture 1>') && !chatSystem.includes('<Picture 2>'), chatSystem)
-check('用户那句话被原样带进对话', chatUser.includes('围巾想换成红色针织的'), chatUser)
-check(
-  '对话里不再出现处理方式与每张图的用途',
-  !/处理类型|用途：|图2（/.test(chatUser),
-  chatUser,
+  '/capabilities 没有 LLM 字段',
+  response.status === 200 &&
+    !('llm' in (response.json || {})) &&
+    Object.keys(response.json?.baseUrls || {}).sort().join(',') === 'image,sync',
+  JSON.stringify({ keys: Object.keys(response.json || {}), baseUrls: response.json?.baseUrls }),
 )
 
 // 预览与提交同源：预览显示的就是将发出去的那句原话。
@@ -1230,6 +1246,189 @@ check('模板优先时也不报错', response.status === 200, `${response.status
 response = await call('/generate', { size: '1024x1024' })
 check('既没提示词也没模板时仍然拒绝', response.status === 400, `${response.status} ${response.text}`)
 
+// ===================================== 9) 参考图副本：每条保存路径都要有
+
+/*
+ * 现象（用户原话）：「对归档图片使用『继续改这张』后，生成图对比视图下找不到
+ * 参考图了。」对比视图只认两样东西：结果旁车的 `refFiles`，或者任务目录里的
+ * `ref-1.png`（宿主 /taskref 取回）。所以这两样任何一条断了，屏幕上都变成
+ * 「这张没有原图：当时没留下原图副本」。
+ *
+ * 这一节把两条都钉住，其中 9.1 是这次真正红掉的那条：任务在服务端做完了、本机
+ * 却没取回来，DSH 重启后自动接着取回——这条路拿到的结果，参考图副本也要在，
+ * 而且 /file 与 /taskref 两条路都得取得到原图。
+ */
+
+/** 一个磁盘上的 JSON；不存在或读不动就是 null。 */
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+const REF_FETCH = (root, name) => fetch(`${root}/file/${encodeURIComponent(String(name || ''))}`)
+
+// ---- 9.1 重启后继续取回，结果旁边仍有原图副本
+
+failEditStatus = true
+const resumeEdit = await call('/edit', {
+  prompt: '重启之后还要能对比',
+  refs: [{ dataUrl: PNG }],
+  size: '1024x1024',
+  seed: 31,
+})
+const resumeId = resumeEdit.json?.job?.id || ''
+check('重启那一节：精修被受理', resumeEdit.status === 200 && Boolean(resumeId), resumeEdit.text)
+
+// 45 次连续读不到进度 = 插件认定的「待取回」；结果还在服务端，本机没有。
+const waitUnretrieved = await waitFor(async () => {
+  const job = await findJob(resumeId)
+  return job && job.status === 'unretrieved' ? job : null
+}, 60000)
+check('重启那一节：任务以「待取回」收场', Boolean(waitUnretrieved), JSON.stringify(waitUnretrieved && waitUnretrieved.status))
+
+const resumeRecordPath = path.join(home, '.glow', 'tasks', `${resumeId}.json`)
+await waitFor(() => (fs.existsSync(resumeRecordPath) ? true : null), 5000)
+const resumeRecord = readJson(resumeRecordPath)
+const resumeRemoteId = String(resumeRecord?.remoteId || '')
+check(
+  '重启那一节：记录里留着服务端任务号',
+  Boolean(resumeRemoteId) && editTasks.has(resumeRemoteId),
+  JSON.stringify(resumeRecord && { remoteId: resumeRecord.remoteId, status: resumeRecord.status }),
+)
+check(
+  '重启那一节：记录里 referenceFiles 有 1 项',
+  Array.isArray(resumeRecord?.referenceFiles) && resumeRecord.referenceFiles.length === 1,
+  JSON.stringify(resumeRecord && resumeRecord.referenceFiles),
+)
+const resumeTaskCopy = path.join(home, '.glow', 'tasks', resumeId, 'ref-1.png')
+check('重启那一节：任务目录里确实存着那张参考图', fs.existsSync(resumeTaskCopy), resumeTaskCopy)
+
+// 服务恢复。DSH 重启：同一个 HOME、同一个保存目录，一份新的插件实例——内存里的
+// 任务没了，只有记录与任务目录还在。
+failEditStatus = false
+const second = await startInstance()
+const base2 = second.base
+
+// 插件自己启动时也会试一次，但用户手上真正有的是「继续取回」这个按钮；这里按
+// 按钮走，正是页面会发出的那一次请求。
+await waitFor(async () => {
+  const probe = await call('/jobs', null, {}, base2).catch(() => null)
+  return probe && probe.status === 200 ? probe : null
+}, 10000)
+const manualResume = await call('/jobs/resume', { id: resumeId }, {}, base2)
+check(
+  '重启那一节：重启后点「继续取回」被受理',
+  manualResume.status === 200 && Boolean(manualResume.json?.job?.id),
+  `${manualResume.status} ${manualResume.text.slice(0, 200)}`,
+)
+
+const collectedAfterRestart = await waitFor(async () => {
+  const res = await call(`/jobs/${encodeURIComponent(resumeId)}`, null, {}, base2)
+  const job = res.json?.job
+  return job && job.status === 'done' && Array.isArray(job.items) && job.items.length > 0 ? job : null
+}, 60000)
+check(
+  '重启那一节：重启后接着取回并完成',
+  Boolean(collectedAfterRestart),
+  JSON.stringify(collectedAfterRestart && collectedAfterRestart.status),
+)
+
+const resumedName = collectedAfterRestart?.items?.[0]?.name || ''
+const resumedMeta = sidecarOf(resumedName)
+const resumedRef = resumedMeta && Array.isArray(resumedMeta.refFiles) ? resumedMeta.refFiles[0] : ''
+check('重启那一节：结果旁车记下了 refFiles', Boolean(resumedRef), JSON.stringify(resumedMeta && resumedMeta.refFiles))
+check('重启那一节：参考图副本就写在结果旁边', Boolean(resumedRef) && exists(resumedRef), String(resumedRef))
+
+const resumedRefFetch = await REF_FETCH(base2, resumedRef)
+check(
+  '重启那一节：对比视图能取回这张参考图（/file）',
+  resumedRefFetch.status === 200 && String(resumedRefFetch.headers.get('content-type') || '').startsWith('image/png'),
+  `${resumedRefFetch.status} ${resumedRefFetch.headers.get('content-type')}`,
+)
+const resumedTaskRefFetch = await fetch(`${base2}/taskref/${encodeURIComponent(resumeId)}/1`)
+check(
+  '重启那一节：本地任务号也能取回参考图（/taskref）',
+  resumedTaskRefFetch.status === 200,
+  String(resumedTaskRefFetch.status),
+)
+// 画廊回退用的是旁车里的 queueJobId，也就是服务端任务号；这条路必须真的通。
+const resumedRemoteRefFetch = await fetch(`${base2}/taskref/${encodeURIComponent(resumeRemoteId)}/1`)
+check(
+  '重启那一节：服务端任务号也能取回参考图（/taskref 回退）',
+  resumedRemoteRefFetch.status === 200,
+  String(resumedRemoteRefFetch.status),
+)
+
+// ---- 9.2 归档 → 继续改这张 → 再精修，新结果的对比视图能取到参考图
+
+// 这张结果本身带着参考图副本，归档只翻标记，副本与记录都该原样留着。
+const sourceName = resumedName
+const sourceMeta = sidecarOf(sourceName)
+check(
+  '归档那一节：拿来当素材的这张结果自己有参考图副本',
+  Array.isArray(sourceMeta?.refFiles) && sourceMeta.refFiles.length === 1,
+  JSON.stringify(sourceMeta && sourceMeta.refFiles),
+)
+
+response = await call('/archive', { name: sourceName, archived: true })
+check('归档那一节：归档成功', response.status === 200 && response.json?.archived === true, response.text)
+const archivedSource = await call('/history?limit=200&archived=1')
+const archivedSourceItem = (archivedSource.json?.items || []).find((item) => item.name === sourceName)
+check(
+  '归档那一节：归档后记录里的参考图副本没丢',
+  Array.isArray(archivedSourceItem?.refFiles) && archivedSourceItem.refFiles.length === 1,
+  JSON.stringify(archivedSourceItem && archivedSourceItem.refFiles),
+)
+
+// 「继续改这张」就是从 /file 把这张图读回页面，再当作参考图提交。
+const sourceBytes = await REF_FETCH(base, sourceName)
+const sourceBuffer = Buffer.from(await sourceBytes.arrayBuffer())
+const archivedAsRef = `data:image/png;base64,${sourceBuffer.toString('base64')}`
+
+const fromArchive = await call('/edit', {
+  prompt: '在归档的那张上继续改',
+  refs: [{ dataUrl: archivedAsRef }],
+  size: '1024x1024',
+  seed: 32,
+})
+const fromArchiveId = fromArchive.json?.job?.id || ''
+check('归档那一节：用归档图当参考图提交被受理', fromArchive.status === 200 && Boolean(fromArchiveId), fromArchive.text)
+
+const fromArchiveJob = await waitFor(async () => {
+  const job = await findJob(fromArchiveId)
+  return job && job.status === 'done' && Array.isArray(job.items) && job.items.length > 0 ? job : null
+}, 30000)
+check('归档那一节：新任务完成', Boolean(fromArchiveJob), JSON.stringify(fromArchiveJob && fromArchiveJob.status))
+
+const newName = fromArchiveJob?.items?.[0]?.name || ''
+const newMeta = sidecarOf(newName)
+const newRef = newMeta && Array.isArray(newMeta.refFiles) ? newMeta.refFiles[0] : ''
+check('归档那一节：新结果旁车记下了 refFiles', Boolean(newRef), JSON.stringify(newMeta && newMeta.refFiles))
+check('归档那一节：新结果旁边有 *.ref-1.png', Boolean(newRef) && exists(newRef), String(newRef))
+check(
+  '归档那一节：新结果的副本内容就是归档那张（端到端同一张图）',
+  Boolean(newRef) && fs.readFileSync(path.join(out, newRef)).equals(sourceBuffer),
+  `${newRef} 与 ${sourceName} 不一致`,
+)
+
+const newRefFetch = await REF_FETCH(base, newRef)
+check(
+  '归档那一节：对比视图能取回参考图（/file）',
+  newRefFetch.status === 200 && String(newRefFetch.headers.get('content-type') || '').startsWith('image/png'),
+  `${newRefFetch.status} ${newRefFetch.headers.get('content-type')}`,
+)
+const newTaskRefFetch = await fetch(`${base}/taskref/${encodeURIComponent(fromArchiveId)}/1`)
+check(
+  '归档那一节：本地任务号能取回参考图（/taskref）',
+  newTaskRefFetch.status === 200,
+  String(newTaskRefFetch.status),
+)
+
+second.server.close()
+
 // ================================================== 6) 配置搬家是整体替换
 
 // 这一节最后跑：它会把 settings.json 与 favorites.json 都换掉，前面几节依赖的
@@ -1276,7 +1475,14 @@ try {
   /* 下面几条会把问题指出来 */
 }
 check('导出的内容是完整的配置文件', exportFile?.format === 'glow-config' && exportFile?.version === 1, exportText.slice(0, 120))
-check('导出正好 9 项设置', Object.keys(exportFile?.settings || {}).length === 9, JSON.stringify(Object.keys(exportFile?.settings || {})))
+check('导出正好 6 项设置', Object.keys(exportFile?.settings || {}).length === 6, JSON.stringify(Object.keys(exportFile?.settings || {})))
+check(
+  '导出里没有 LLM 三项',
+  !('llmBaseUrl' in (exportFile?.settings || {})) &&
+    !('llmModel' in (exportFile?.settings || {})) &&
+    !('llmTimeoutMs' in (exportFile?.settings || {})),
+  JSON.stringify(Object.keys(exportFile?.settings || {})),
+)
 check('导出是两空格缩进（人也能看）', exportText.startsWith('{\n  "format": "glow-config"'), exportText.slice(0, 40))
 check(
   '导出的常用提示词不带本机 id',
@@ -1299,11 +1505,8 @@ const IMPORT_SETTINGS = {
   imageApiMode: 'queue',
   imageBaseUrl: `${serviceUrl}/v2`,
   imageSyncBaseUrl: `${serviceUrl}/v2-sync`,
-  llmBaseUrl: `${serviceUrl}/v2-llm`,
-  llmModel: 'imported-model',
   outputDir: 'D:\\别的设备\\glow',
   imageTimeoutMs: 300000,
-  llmTimeoutMs: 60000,
   keepReferenceCopies: false,
 }
 const IMPORT_FILE = {
@@ -1325,8 +1528,9 @@ response = await call('/config/import', IMPORT_FILE)
 check('导入返回 200', response.status === 200, `${response.status} ${response.text}`)
 check('响应写明已导入', response.json?.ok === true, response.text)
 check(
-  '响应带回新的 9 项设置',
-  Object.keys(response.json?.settings || {}).length === 9 && response.json?.settings?.llmModel === 'imported-model',
+  '响应带回新的 6 项设置',
+  Object.keys(response.json?.settings || {}).length === 6 &&
+    response.json?.settings?.imageBaseUrl === IMPORT_SETTINGS.imageBaseUrl,
   JSON.stringify(response.json?.settings),
 )
 check(
@@ -1343,11 +1547,12 @@ try {
 }
 check(
   '磁盘上的 settings.json 真的被替换',
-  settingsOnDisk?.llmModel === 'imported-model' && settingsOnDisk?.imageBaseUrl === IMPORT_SETTINGS.imageBaseUrl,
+  settingsOnDisk?.imageBaseUrl === IMPORT_SETTINGS.imageBaseUrl &&
+    settingsOnDisk?.imageTimeoutMs === IMPORT_SETTINGS.imageTimeoutMs,
   JSON.stringify(settingsOnDisk),
 )
 check(
-  '导入把 9 项都写进了 settings.json',
+  '导入把 6 项都写进了 settings.json',
   Object.keys(settingsOnDisk || {}).sort().join(',') === Object.keys(IMPORT_SETTINGS).sort().join(','),
   JSON.stringify(Object.keys(settingsOnDisk || {})),
 )
@@ -1388,7 +1593,46 @@ check(
   response.text,
 )
 response = await call('/settings')
-check('读设置拿到的是导入后的地址', response.json?.settings?.llmModel === 'imported-model', response.text)
+check(
+  '读设置拿到的是导入后的地址',
+  response.json?.settings?.imageBaseUrl === IMPORT_SETTINGS.imageBaseUrl,
+  response.text,
+)
+
+// ---- 1.x 导出的旧文件：多三个写提示词的键，仍然能导入，值被忽略
+const OLD_FILE = {
+  ...IMPORT_FILE,
+  settings: {
+    ...IMPORT_SETTINGS,
+    llmBaseUrl: `${serviceUrl}/v2-llm`,
+    llmModel: 'minimax-h3-image',
+    llmTimeoutMs: 120000,
+  },
+}
+response = await call('/config/import', OLD_FILE)
+check('带 LLM 三项的 1.x 旧文件仍然 200', response.status === 200, `${response.status} ${response.text}`)
+check(
+  '旧文件里 LLM 三项被忽略，设置里只剩 6 项',
+  Object.keys(response.json?.settings || {}).length === 6 &&
+    !('llmBaseUrl' in (response.json?.settings || {})) &&
+    !('llmModel' in (response.json?.settings || {})) &&
+    !('llmTimeoutMs' in (response.json?.settings || {})),
+  JSON.stringify(response.json?.settings),
+)
+let oldFileOnDisk = null
+try {
+  oldFileOnDisk = JSON.parse(rawOf(SETTINGS_ON_DISK) || '{}')
+} catch {
+  /* 下面那条会指出来 */
+}
+check(
+  '旧文件导入后磁盘上也没有 LLM 三项',
+  oldFileOnDisk !== null &&
+    !('llmBaseUrl' in oldFileOnDisk) &&
+    !('llmModel' in oldFileOnDisk) &&
+    !('llmTimeoutMs' in oldFileOnDisk),
+  JSON.stringify(oldFileOnDisk),
+)
 
 // 被拒的文件一个字都不许写。
 const settingsNow = rawOf(SETTINGS_ON_DISK)
@@ -1396,7 +1640,7 @@ const favoritesNow = rawOf(FAVORITES)
 const REFUSED = [
   ['format 不是 glow-config', { ...IMPORT_FILE, format: 'glow-theme' }],
   ['版本号来自更新的版本', { ...IMPORT_FILE, version: 2 }],
-  ['地址不是 http(s)', { ...IMPORT_FILE, settings: { ...IMPORT_SETTINGS, llmBaseUrl: 'ftp://example.com' } }],
+  ['地址不是 http(s)', { ...IMPORT_FILE, settings: { ...IMPORT_SETTINGS, imageSyncBaseUrl: 'ftp://example.com' } }],
   ['常用提示词没有名字', { ...IMPORT_FILE, favorites: [{ text: '没有名字的一句' }] }],
   ['标题超过 40 个字', { ...IMPORT_FILE, favorites: [{ title: '长'.repeat(41), text: '一句' }] }],
   ['原话超过 2000 个字', { ...IMPORT_FILE, favorites: [{ title: '很长', text: '字'.repeat(2001) }] }],
@@ -1417,10 +1661,10 @@ response = await call('/config/import', { ...IMPORT_FILE, format: 'glow-theme' }
 check('拒绝时说明 format 应该是什么', String(response.json?.error || '').includes('glow-config'), response.text)
 response = await call('/config/import', { ...IMPORT_FILE, version: 2 })
 check('拒绝时说明文件来自更新的版本', String(response.json?.error || '').includes('这份文件来自更新的版本'), response.text)
-response = await call('/config/import', { ...IMPORT_FILE, settings: { ...IMPORT_SETTINGS, llmBaseUrl: 'ftp://x' } })
+response = await call('/config/import', { ...IMPORT_FILE, settings: { ...IMPORT_SETTINGS, imageSyncBaseUrl: 'ftp://x' } })
 check(
   '拒绝时点名是哪个设置项',
-  String(response.json?.error || '').includes('llmBaseUrl'),
+  String(response.json?.error || '').includes('imageSyncBaseUrl'),
   response.text,
 )
 
@@ -1476,7 +1720,7 @@ fs.rmSync(FAVORITES, { force: true })
 fs.mkdirSync(FAVORITES, { recursive: true })
 response = await call('/config/import', {
   ...IMPORT_FILE,
-  settings: { ...IMPORT_SETTINGS, llmModel: '写到一半的模型名' },
+  settings: { ...IMPORT_SETTINGS, imageTimeoutMs: 123000 },
 })
 check('常用提示词写不进去时导入返回 500', response.status === 500, `${response.status} ${response.text}`)
 check(
@@ -1492,7 +1736,7 @@ check(
 response = await call('/settings')
 check(
   '面板里的设置也没有变成文件里的那一套',
-  response.json?.settings?.llmModel === 'imported-model',
+  response.json?.settings?.imageTimeoutMs === IMPORT_SETTINGS.imageTimeoutMs,
   response.text,
 )
 check('半截导入没有留下临时文件', !fs.existsSync(`${FAVORITES}.scratch`), '留下了 favorites.json.scratch')

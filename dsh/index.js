@@ -46,8 +46,6 @@ const DEFAULTS = {
   imageBaseUrl: 'http://127.0.0.1:9742',
   /** The blocking service. Only used in `sync` mode, and to read its size caps. */
   imageSyncBaseUrl: 'http://127.0.0.1:9741',
-  llmBaseUrl: 'http://127.0.0.1:9739',
-  llmModel: 'default_model',
   outputDir: '',
   routePrefix: '/api/glow',
   /**
@@ -56,7 +54,6 @@ const DEFAULTS = {
    * followed until the service reports a final state, however long that takes.
    */
   imageTimeoutMs: 1800000,
-  llmTimeoutMs: 180000,
   /** Keep the reference photos beside each result, so "before / after" survives. */
   keepReferenceCopies: true,
 }
@@ -72,11 +69,8 @@ const EDITABLE_FIELDS = [
   'imageApiMode',
   'imageBaseUrl',
   'imageSyncBaseUrl',
-  'llmBaseUrl',
-  'llmModel',
   'outputDir',
   'imageTimeoutMs',
-  'llmTimeoutMs',
   'keepReferenceCopies',
 ]
 
@@ -154,13 +148,9 @@ function resolveSettings(input, base = DEFAULTS) {
   resolved.imageApiMode = resolveMode(source.imageApiMode, base.imageApiMode)
   resolved.imageBaseUrl = normalizeServiceUrl(source.imageBaseUrl, base.imageBaseUrl)
   resolved.imageSyncBaseUrl = normalizeServiceUrl(source.imageSyncBaseUrl, base.imageSyncBaseUrl)
-  resolved.llmBaseUrl = normalizeServiceUrl(source.llmBaseUrl, base.llmBaseUrl)
-  const model = String(source.llmModel === undefined ? base.llmModel : source.llmModel).trim()
-  resolved.llmModel = model || base.llmModel
   if (source.outputDir !== undefined) resolved.outputDir = String(source.outputDir || '').trim()
   // Only a direct request has a deadline; a queued task waits as long as it must.
   resolved.imageTimeoutMs = clampInt(source.imageTimeoutMs, 60000, 7200000, base.imageTimeoutMs)
-  resolved.llmTimeoutMs = clampInt(source.llmTimeoutMs, 10000, 600000, base.llmTimeoutMs)
   resolved.keepReferenceCopies = toBool(source.keepReferenceCopies, base.keepReferenceCopies !== false)
   return resolved
 }
@@ -277,9 +267,12 @@ const MAX_FAVORITE_TEXT = 2000
  * apart from some other JSON picked by mistake, and `version` is what lets a
  * file written by a newer app be refused instead of half-read.
  *
- * The nine settings in the file are exactly the ones the panel may edit — see
+ * The six settings in the file are exactly the ones the panel may edit — see
  * `EDITABLE_FIELDS`. One list, so a setting cannot be added to the panel and
- * forgotten in the file (or the other way round).
+ * forgotten in the file (or the other way round). A file written by an older
+ * version may carry more keys than this (2.0's `llmBaseUrl` / `llmModel` /
+ * `llmTimeoutMs`); anything not on this list is ignored on import, which is how
+ * a 1.x export still lands instead of being refused.
  */
 const CONFIG_FORMAT = 'glow-config'
 const CONFIG_VERSION = 1
@@ -290,7 +283,6 @@ const CONFIG_SETTINGS_FIELDS = EDITABLE_FIELDS
 const CONFIG_URL_LABELS = {
   imageBaseUrl: '队列服务地址',
   imageSyncBaseUrl: '模型服务地址（回滚用）',
-  llmBaseUrl: '提示词服务地址',
 }
 
 /**
@@ -395,7 +387,7 @@ function readFavoriteDraft(raw, options = {}) {
 }
 
 /**
- * One config file as data: what it claims about itself, the nine settings, and
+ * One config file as data: what it claims about itself, the six settings, and
  * the prompts without their local ids. Pure, so the route has nothing left to
  * decide and a check can compare two files instead of two screens.
  *
@@ -521,43 +513,6 @@ function applyConfigImport(payload, options = {}) {
   }
   return { settings, items, favorites: { count: items.length, truncated: dropped } }
 }
-
-// ------------------------------------------------------------- prompt rules
-//
-// 两种场景各一套：文生图用 PROMPT_RULES，精修（「帮我写成精准的修改要求」）用
-// EDIT_RULES。精修永远直发，所以这里没有「处理方式」这一层，也就没有为任何
-// 场景预备的句式。
-//
-// 提示词助手的系统规则（文生图那一侧）。
-const PROMPT_RULES = [
-  '你是一位图像生成提示词工程师，服务于 MiniMax H3-Image 模型。',
-  '该模型是 6 步引导蒸馏模型：没有 CFG 负向分支，负向提示词会被完全忽略。',
-  '硬性规则：',
-  '1. 只输出提示词正文，不要解释、不要标题、不要编号、不要用引号把整段包起来。',
-  '2. 必须写到可观察的视觉事实：主体数量与材质、环境与背景、光线方向与质感、色调、构图与镜头、画面风格。',
-  '3. 禁止空话（"高质量""杰作""8K 超清"），替换为具体描述，例如"柔和的侧逆光在釉面留下高光""浅景深虚化背景"。',
-  '4. 所有排除要求必须改写为正向视觉陈述：不说"不要杂乱"，而说"背景干净，纯白色无缝背景，主体四周留白"；不得出现"不要/避免/没有/no/without/avoid"这类否定句式。',
-  '5. 需要在画面中出现文字时，用双引号原样写出文字内容，并说明位置与字体风格。',
-].join('\n')
-
-/**
- * 精修只有这一套规则，「帮我写成精准的修改要求」永远用它。
- *
- * 这里不留场景标签（换背景、换衣服、去杂物、老照片修复、转真实世界都不做了），
- * 也不交代"锁住五官比例"这类具体部位——精修什么都可能改，能写清的只有
- * "改哪里、其余保持原样"。
- */
-const EDIT_RULES = [
-  '你是一位图片修饰指令撰写助手，服务于一个图像编辑模型。',
-  '用户手上有且只有一张图，会用一句很随意的话说想把它改成什么样；你要把这句话写成一条精确、可执行的修饰指令。',
-  '硬性规则：',
-  '1. 只输出指令正文，不要解释、不要分点、不要用引号包裹。',
-  '2. 先一句话说清要改哪里、改成什么样，再用一句话说明画面其余部分保持原样；不逐条罗列需要保留的部位。',
-  '3. 用户只提供了一张图，全程用 <Picture 1> 指代它，不要出现第二个编号。',
-  '4. 不得出现否定句式（不要/避免/没有/no/without/avoid）；需要排除的东西改写成正向描述。',
-  '5. 不得编造用户没给的内容，也不得引用用户没给的参考图。',
-  '6. 长度控制在 40–120 字。',
-].join('\n')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -998,21 +953,15 @@ export function apply(ctx, config) {
         imageApiMode: cfg.imageApiMode,
         imageBaseUrl: cfg.imageBaseUrl,
         imageSyncBaseUrl: cfg.imageSyncBaseUrl,
-        llmBaseUrl: cfg.llmBaseUrl,
-        llmModel: cfg.llmModel,
         outputDir: cfg.outputDir,
         imageTimeoutMs: cfg.imageTimeoutMs,
-        llmTimeoutMs: cfg.llmTimeoutMs,
         keepReferenceCopies: cfg.keepReferenceCopies,
       },
       defaults: {
         imageApiMode: DEFAULTS.imageApiMode,
         imageBaseUrl: DEFAULTS.imageBaseUrl,
         imageSyncBaseUrl: DEFAULTS.imageSyncBaseUrl,
-        llmBaseUrl: DEFAULTS.llmBaseUrl,
-        llmModel: DEFAULTS.llmModel,
         imageTimeoutMs: DEFAULTS.imageTimeoutMs,
-        llmTimeoutMs: DEFAULTS.llmTimeoutMs,
         keepReferenceCopies: DEFAULTS.keepReferenceCopies,
       },
       editable: EDITABLE_FIELDS,
@@ -1099,38 +1048,95 @@ export function apply(ctx, config) {
     return outputDir
   }
 
-  async function saveItem(item) {
-    const dir = await ensureDir()
-    const base = `${stamp()}-${item.seed}`
-    let name = `${base}.png`
-    let suffix = 1
-    // Same second + same seed must not overwrite a previous result.
-    for (;;) {
+  /**
+   * The bytes of the photos a result was made from, in order.
+   *
+   * A task still in memory hands them over directly. A task rebuilt from a
+   * record — 继续取回, or a queued task that outlived a DSH restart — has no
+   * bytes in memory at all: its photos exist only on disk, under
+   * `~/.glow/tasks/<任务号>/ref-1.png`, written before the submit precisely so
+   * that a cancel, a failure or a restart still leaves something to compare
+   * against. Reading them back here is what keeps the gallery's comparison view
+   * working: without it every result claimed after a restart arrived with no
+   * original beside it, and the panel could only say "当时没留下原图副本".
+   */
+  async function referenceCopiesFor(item) {
+    const direct = Array.isArray(item.refImages) ? item.refImages : []
+    const fromMemory = direct.map((ref) => (ref && ref.bytes ? ref.bytes : null)).filter(Boolean)
+    if (fromMemory.length > 0) return fromMemory
+    const id = safeTaskId(item.localJobId || '')
+    if (!id) return []
+    const named = (Array.isArray(item.taskRefFiles) ? item.taskRefFiles : [])
+      .map((name) => safeEntryName(name))
+      .filter((name) => Boolean(name) && name.endsWith('.png'))
+    const want = named.length > 0 ? named.length : Math.max(0, Number(item.references) || 0)
+    if (want === 0) return []
+    const dir = taskDirPath(id)
+    if (!dir) return []
+    const copies = []
+    for (let index = 0; index < Math.min(want, IMAGE_LIMITS.maxReferences); index++) {
+      const file = path.join(dir, named[index] || `ref-${index + 1}.png`)
       try {
-        await stat(path.join(dir, name))
-        name = `${base}-${suffix++}.png`
+        copies.push(await readFile(file))
       } catch {
         break
       }
     }
-    await writeFile(path.join(dir, name), item.png)
+    return copies
+  }
+
+  /** Write those bytes beside a result. A failed copy never fails the result. */
+  async function writeReferenceCopies(dir, resultName, item) {
+    const copies = await referenceCopiesFor(item)
+    const refFiles = []
+    for (let index = 0; index < copies.length; index++) {
+      const refName = resultName.replace(/\.png$/, `.ref-${index + 1}.png`)
+      try {
+        await writeFile(path.join(dir, refName), copies[index])
+        refFiles.push(refName)
+      } catch {
+        /* a comparison copy is a convenience; never fail the result for it */
+      }
+    }
+    return refFiles
+  }
+
+  /**
+   * Write one result under a name nobody else has taken, and hand the name back.
+   *
+   * The name is only second + seed, so two results finishing in the same second
+   * ask for the same file. Asking "does it exist?" and then writing leaves a gap
+   * between the two steps, and a batch — or a task picked up while another is
+   * being saved — can slip into it and overwrite a picture the user already has.
+   * Creating the file exclusively closes that gap: the write either claims the
+   * name or is refused because somebody else already did.
+   */
+  async function claimResultName(dir, base, png) {
+    for (let suffix = 0; suffix < 1000; suffix++) {
+      const name = suffix === 0 ? `${base}.png` : `${base}-${suffix}.png`
+      try {
+        await writeFile(path.join(dir, name), png, { flag: 'wx' })
+        return name
+      } catch (error) {
+        if (error && error.code === 'EEXIST') continue
+        throw error
+      }
+    }
+    throw new HttpError(500, '这个时间段的结果文件太多了，请稍后重试')
+  }
+
+  async function saveItem(item) {
+    const dir = await ensureDir()
+    const name = await claimResultName(dir, `${stamp()}-${item.seed}`, item.png)
 
     // Keep a copy of what the user fed in, so "before / after" still works
     // from the gallery after a reload — the page no longer holds those photos.
     // The task directory already holds a copy, so this is the copy the user may
-    // switch off without losing what they fed in.
-    const refFiles = []
-    if (cfg.keepReferenceCopies !== false && Array.isArray(item.refImages)) {
-      for (let index = 0; index < item.refImages.length; index++) {
-        const refName = name.replace(/\.png$/, `.ref-${index + 1}.png`)
-        try {
-          await writeFile(path.join(dir, refName), item.refImages[index].bytes)
-          refFiles.push(refName)
-        } catch {
-          /* a comparison copy is a convenience; never fail the result for it */
-        }
-      }
-    }
+    // switch off without losing what they fed in. Every save path goes through
+    // here (queue, direct, retry, 继续取回), which is why the copies are gathered
+    // in one place: a result saved by a task rebuilt from a record must end up
+    // with the same original beside it as one saved moments after the submit.
+    const refFiles = cfg.keepReferenceCopies === false ? [] : await writeReferenceCopies(dir, name, item)
 
     const meta = {
       name,
@@ -1335,15 +1341,6 @@ export function apply(ctx, config) {
     }
   }
 
-  async function probeLlmService(baseUrl = cfg.llmBaseUrl) {
-    try {
-      const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(8000) })
-      return { ok: res.ok, status: res.status }
-    } catch (error) {
-      return { ok: false, status: 0, error: error.message }
-    }
-  }
-
   /** Which address the active mode talks to; sync mode uses the blocking one. */
   function imageBaseForMode() {
     return cfg.imageApiMode === 'queue' ? cfg.imageBaseUrl : cfg.imageSyncBaseUrl
@@ -1407,7 +1404,7 @@ export function apply(ctx, config) {
     return res.body
   }
 
-  async function collectItems(response, request) {
+  async function collectItems(response, request, localJobId) {
     const list = Array.isArray(response?.data) ? response.data : []
     if (list.length === 0) throw new HttpError(502, '图像服务未返回任何结果')
     const saved = []
@@ -1426,6 +1423,10 @@ export function apply(ctx, config) {
           seconds: item.seconds,
           references: item.references ?? request.references ?? 0,
           refImages: request.refImages,
+          taskRefFiles: request.taskRefFiles,
+          // The task directory is the only place a direct call's photos survive
+          // the process that took them, so the result knows where to look.
+          localJobId: localJobId || '',
           queueJobId: request.queueJobId,
         }),
       )
@@ -1628,6 +1629,9 @@ export function apply(ctx, config) {
           seconds: entry.seconds ?? (Number(state.seconds) || undefined),
           references: job.request.references ?? 0,
           refImages: job.refImages,
+          // A task rebuilt from a record has no bytes in memory; these name the
+          // copies its own directory still holds.
+          taskRefFiles: Array.isArray(job.taskRefFiles) ? job.taskRefFiles : [],
           queueJobId: job.remoteId,
           localJobId: job.id,
           queueIndex: entry.index,
@@ -2467,7 +2471,7 @@ export function apply(ctx, config) {
       // anyway. Cancelling only ended the user's wait; the picture is still
       // theirs, so it is saved like any other result.
       if (job.cancelRequested) job.stoppedWaiting = true
-      const result = await collectItems(response, job.submit.request)
+      const result = await collectItems(response, job.submit.request, job.id)
       job.items = result.items
       job.savedTo = result.savedTo
       finishJob(job, 'done', '')
@@ -2707,6 +2711,9 @@ export function apply(ctx, config) {
     // longer holds those photos, and an abandoned result has no gallery entry.
     const stored = await saveTaskReferences(id, images)
     job.taskRefFiles = stored.files
+    // The direct call's collector reads its request, not the job: tell it the
+    // very same names, so a result saved from it names its copies exactly.
+    if (job.submit && job.submit.request) job.submit.request.taskRefFiles = stored.files
     // Kept apart from `note`, which the poller clears as soon as it has news.
     job.refNote = stored.note
     return enqueueJob(job)
@@ -2740,135 +2747,6 @@ export function apply(ctx, config) {
       files,
       note: failure ? `参考图副本没能全部存下来（不影响出图）：${failure}` : '',
     }
-  }
-
-  // ----------------------------------------------------------- prompt assist
-
-  /**
-   * 写作助手只服务两种输入：文生图的五格想法，和精修的那一句话。
-   * 规则本身在模块顶部（PROMPT_RULES / EDIT_RULES），这里只负责把用户的话
-   * 和必要上下文排成一轮对话。
-   */
-  function buildAssistMessages(input) {
-    const mode = String(input?.mode || 'expand')
-    const idea = String(input?.idea || '').trim()
-    const style = String(input?.style || '').trim()
-    const avoid = String(input?.avoid || '').trim()
-    const language = String(input?.language || 'zh')
-    const count = clampInt(input?.count, 1, 4, 3)
-    if (!idea) throw new HttpError(400, '请先写一句画面想法')
-
-    if (mode === 'edit-instruction') {
-      // 精修只有一张图、只有一套规则：再没有"按处理方式换规则"这一层。
-      return [
-        { role: 'system', content: EDIT_RULES },
-        {
-          role: 'user',
-          content: ['用户手上只有一张要修的图，这张图会以 <Picture 1> 交给你。', `用户的原始要求：${idea}`].join('\n'),
-        },
-      ]
-    }
-
-    const langLine =
-      language === 'en'
-        ? '用英文输出提示词，单词数 40–120。'
-        : language === 'zh'
-          ? '用中文输出提示词，长度 80–220 字。'
-          : '用中英双语各输出一条，先中文后英文。'
-
-    const context = []
-    if (style) context.push(`目标风格：${style}`)
-    if (avoid) context.push(`需要规避的元素（必须改写成正向陈述）：${avoid}`)
-
-    const task = {
-      expand: '把下面这句想法扩写成一条完整、可直接使用的生图提示词。',
-      refine: '在保留原意的前提下重写这条提示词：让它更具体、更可拍，去掉空话与否定句。',
-      variations: `基于这句想法，给出 ${count} 条风格差异明显的生图提示词（例如不同的光线、构图、材质、画风）。只输出一个 JSON 数组，元素是字符串，不要输出其他任何内容。`,
-    }[mode]
-    if (!task) throw new HttpError(400, `未知的提示词模式：${mode}`)
-
-    return [
-      { role: 'system', content: PROMPT_RULES },
-      {
-        role: 'user',
-        content: [task, langLine, ...context, '', `想法/原提示词：${idea}`].join('\n'),
-      },
-    ]
-  }
-
-  async function chatCompletion(messages, options = {}) {
-    const body = {
-      model: cfg.llmModel,
-      messages,
-      max_tokens: options.maxTokens ?? 1200,
-      temperature: options.temperature ?? 0.85,
-      chat_template_kwargs: { enable_thinking: false },
-    }
-    let res
-    try {
-      res = await fetch(`${cfg.llmBaseUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(cfg.llmTimeoutMs),
-      })
-    } catch (error) {
-      if (error.name === 'TimeoutError') throw new HttpError(504, '本地大模型响应超时')
-      throw new HttpError(502, `无法连接本地大模型 ${cfg.llmBaseUrl}：${error.message}`)
-    }
-    const text = await res.text()
-    if (!res.ok) throw new HttpError(502, describeServiceError(text))
-    let parsed
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      throw new HttpError(502, '本地大模型返回了非 JSON 响应')
-    }
-    const content = parsed?.choices?.[0]?.message?.content
-    if (!content || !String(content).trim()) {
-      // Surface it as something the user can act on, not as a parameter name.
-      throw new HttpError(502, '写作助手这次没有写出内容，请再点一次')
-    }
-    return { content: String(content).trim(), usage: parsed.usage ?? null }
-  }
-
-  function stripFence(text) {
-    return text.replace(/^\s*```[a-zA-Z]*\s*/m, '').replace(/```\s*$/m, '').trim()
-  }
-
-  function parseVariations(text) {
-    const cleaned = stripFence(text)
-    const start = cleaned.indexOf('[')
-    const end = cleaned.lastIndexOf(']')
-    if (start !== -1 && end > start) {
-      try {
-        const parsed = JSON.parse(cleaned.slice(start, end + 1))
-        if (Array.isArray(parsed)) {
-          const strings = parsed.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())
-          if (strings.length > 0) return strings
-        }
-      } catch {
-        /* fall through to line splitting */
-      }
-    }
-    return cleaned
-      .split(/\r?\n+/)
-      .map((line) => line.replace(/^\s*(?:[-*\d]+[.)]?\s*)/, '').trim())
-      .filter((line) => line.length > 8)
-  }
-
-  async function assistPrompt(input) {
-    const messages = buildAssistMessages(input)
-    const { content, usage } = await chatCompletion(messages)
-    if (String(input?.mode) === 'variations') {
-      // The model tends to over-deliver; honour the requested count exactly.
-      const count = clampInt(input?.count, 1, 4, 3)
-      return { mode: 'variations', prompts: parseVariations(content).slice(0, count), raw: content, usage }
-    }
-    if (String(input?.mode) === 'edit-instruction') {
-      return { mode: 'edit-instruction', instruction: stripFence(content), raw: content, usage }
-    }
-    return { mode: String(input?.mode || 'expand'), prompt: stripFence(content), raw: content, usage }
   }
 
   /**
@@ -2920,6 +2798,36 @@ export function apply(ctx, config) {
   }
 
   /**
+   * The directory that holds one task's reference copies.
+   *
+   * Two ids can appear in a `/taskref/<id>/<n>` address. This plugin's own task
+   * id names the directory, and the service's task id is what a result's sidecar
+   * records as `queueJobId` — the fallback the gallery uses when a result has no
+   * copy of its own. Accepting both is what makes that fallback work instead of
+   * answering "参考图不存在" while the picture sits right there on disk.
+   */
+  async function taskDirForAddress(value) {
+    const id = safeTaskId(value)
+    if (!id) return ''
+    const direct = taskDirPath(id)
+    try {
+      if ((await stat(direct)).isDirectory()) return direct
+    } catch {
+      /* not a directory name: it may be the service's own id, looked up below */
+    }
+    for (const record of await loadTaskRecords(TASK_RECORD_LIMIT)) {
+      if (String((record && record.remoteId) || '') !== id) continue
+      const matched = taskDirPath(String((record && record.id) || ''))
+      try {
+        return (await stat(matched)).isDirectory() ? matched : ''
+      } catch {
+        return ''
+      }
+    }
+    return ''
+  }
+
+  /**
    * A reference copy that belongs to one task, so a cancelled or failed edit can
    * still be shown next to what it was made from. This must not become a second
    * read hole: it lives behind the same Host and same-origin checks as `file/`
@@ -2934,8 +2842,8 @@ export function apply(ctx, config) {
     if (!id || !Number.isInteger(index) || index < 1 || index > IMAGE_LIMITS.maxReferences) {
       throw new HttpError(400, '参考图地址不合法')
     }
-    const dir = taskDirPath(id)
-    if (!dir) throw new HttpError(400, '参考图地址不合法')
+    const dir = await taskDirForAddress(id)
+    if (!dir) throw new HttpError(404, '参考图不存在或已被清理')
     let bytes
     try {
       bytes = await readFile(path.join(dir, `ref-${index}.png`))
@@ -3026,13 +2934,13 @@ export function apply(ctx, config) {
         return
       }
       if (sub === 'capabilities') {
-        const [image, llm] = await Promise.all([
-          probeImageService().catch((e) => ({ ok: false, mode: cfg.imageApiMode, error: e.message })),
-          probeLlmService(),
-        ])
+        const image = await probeImageService().catch((e) => ({
+          ok: false,
+          mode: cfg.imageApiMode,
+          error: e.message,
+        }))
         sendJson(res, 200, {
           image,
-          llm,
           limits: IMAGE_LIMITS,
           imageTimeoutMs: cfg.imageTimeoutMs,
           outputDir,
@@ -3040,7 +2948,7 @@ export function apply(ctx, config) {
           running: activeJobs().length > 0,
           fixed: { steps: IMAGE_LIMITS.steps, guidance: IMAGE_LIMITS.guidance, negativePrompt: 'ignored' },
           mode: cfg.imageApiMode,
-          baseUrls: { image: cfg.imageBaseUrl, sync: cfg.imageSyncBaseUrl, llm: cfg.llmBaseUrl },
+          baseUrls: { image: cfg.imageBaseUrl, sync: cfg.imageSyncBaseUrl },
           queuePolicy: { pollIntervalMs: QUEUE.pollIntervalMs, maxPending: QUEUE.maxPending, retentionDays: QUEUE.retentionDays },
           lastBusyNote,
           lastQueueError,
@@ -3159,20 +3067,15 @@ export function apply(ctx, config) {
         const mode = resolveMode(body?.imageApiMode, cfg.imageApiMode)
         const imageUrl = normalizeServiceUrl(body?.imageBaseUrl, cfg.imageBaseUrl)
         const syncUrl = normalizeServiceUrl(body?.imageSyncBaseUrl, cfg.imageSyncBaseUrl)
-        const llmUrl = normalizeServiceUrl(body?.llmBaseUrl, cfg.llmBaseUrl)
         // Probe the address the chosen mode will actually use, not the other one.
-        const [image, llm] = await Promise.all([
-          probeImageService(mode === 'sync' ? syncUrl : imageUrl, mode, syncUrl).catch((error) => ({
-            ok: false,
-            mode,
-            error: error.message,
-          })),
-          probeLlmService(llmUrl),
-        ])
+        const image = await probeImageService(mode === 'sync' ? syncUrl : imageUrl, mode, syncUrl).catch((error) => ({
+          ok: false,
+          mode,
+          error: error.message,
+        }))
         sendJson(res, 200, {
           image,
-          llm,
-          tested: { mode, imageBaseUrl: imageUrl, imageSyncBaseUrl: syncUrl, llmBaseUrl: llmUrl },
+          tested: { mode, imageBaseUrl: imageUrl, imageSyncBaseUrl: syncUrl },
         })
         return
       }
@@ -3186,10 +3089,6 @@ export function apply(ctx, config) {
       }
       if (sub === 'preview') {
         sendJson(res, 200, previewEditPrompt(await readJsonBody(req)))
-        return
-      }
-      if (sub === 'prompt') {
-        sendJson(res, 200, await assistPrompt(await readJsonBody(req)))
         return
       }
       if (sub === 'jobs/clear') {
@@ -3469,8 +3368,6 @@ export const __test = {
   parsePositiveInt,
   resolveSettings,
   migrateSettings,
-  PROMPT_RULES,
-  EDIT_RULES,
   ratioLabel,
   // 导出/导入文件的格式与校验：两边都不碰磁盘，所以能在断言里逐字节比较。
   buildConfigExport,

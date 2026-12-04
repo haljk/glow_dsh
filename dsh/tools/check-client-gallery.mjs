@@ -333,7 +333,6 @@ const CAPABILITIES = {
   status: 200,
   body: {
     image: { ok: true, mode: 'queue', maxEdge: 2048, multipleOf: 32 },
-    llm: { ok: true },
     imageTimeoutMs: 1800000,
   },
 }
@@ -344,8 +343,6 @@ const SETTINGS = {
       imageApiMode: 'queue',
       imageBaseUrl: 'http://127.0.0.1:9742',
       imageSyncBaseUrl: 'http://127.0.0.1:9741',
-      llmBaseUrl: 'http://127.0.0.1:9739',
-      llmModel: 'default_model',
       outputDir: '',
       imageTimeoutMs: 1800000,
       keepReferenceCopies: true,
@@ -353,7 +350,6 @@ const SETTINGS = {
     defaults: {
       imageBaseUrl: 'http://127.0.0.1:9742',
       imageSyncBaseUrl: 'http://127.0.0.1:9741',
-      llmBaseUrl: 'http://127.0.0.1:9739',
     },
   },
 }

@@ -887,13 +887,33 @@ window.__ModuleLoader__.load({
 .mw-fav { display: flex; flex-direction: column; gap: 6px; }
 .mw-favrow { display: flex; align-items: flex-start; gap: 6px; }
 .mw-favrow .mw-sel { flex: 1 1 auto; min-width: 0; }
-/* 管理面板里的一行：名字在上、动作在下一行；手机上也点得到 */
-.mw-favmgr { border: 1px solid var(--mw-hair); border-radius: 12px;
-  padding: 8px 10px; margin-bottom: 8px; background: var(--dsw-alias-bg-layer-2); }
-.mw-favmgr .name { font-size: 14px; font-weight: 600; word-break: break-word; }
-.mw-favmgr .text { font-size: 12px; color: var(--dsw-alias-label-secondary);
-  margin-top: 2px; word-break: break-word; }
-.mw-favmgr .ops { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* 管理面板：左边只列名字（条目多了也扫得完），右边编辑选中的那条。
+   一列一条、平铺所有动作的写法在七八条时就管不动了，所以改成左右分栏。 */
+.mw-favsplit { display: grid; grid-template-columns: minmax(0, 190px) minmax(0, 1fr);
+  gap: 14px; align-items: start; }
+.mw-favlist, .mw-favedit { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+/* 列表自己滚，不把整个浮层撑长；给滚动条留好位置，免得它一出现就挤窄一列 */
+.mw-favitems { display: flex; flex-direction: column; gap: 4px; max-block-size: 248px;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+/* 一条只显示名字。选中＝左边色条＋填充＋加粗，不靠颜色单独区分。 */
+.mw-favitem { font: inherit; font-size: 14px; text-align: start; cursor: pointer;
+  min-block-size: 36px; padding: 8px 10px; border-radius: 10px; box-sizing: border-box;
+  border: 1px solid var(--mw-hair); border-inline-start: 3px solid transparent;
+  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
+  word-break: break-word; }
+.mw-favitem:hover:not([aria-current='true']) { border-color: var(--mw-edge); }
+.mw-favitem:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.mw-favitem[aria-current='true'] { border-color: var(--dsw-alias-brand-primary);
+  border-inline-start-color: var(--dsw-alias-brand-primary); background: var(--mw-fill);
+  font-weight: 700; }
+/* 「新的一条」还没保存：虚线框，和真条目分开，也不假装能点 */
+.mw-favitem.pending { border-style: dashed; color: var(--dsw-alias-label-secondary);
+  cursor: default; }
+.mw-favedithead { font-size: 14px; font-weight: 600; word-break: break-word; }
+.mw-favmove { display: flex; gap: 6px; }
+.mw-favmove .mw-btn { flex: 1 1 auto; }
+.mw-faveditops { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.mw-faveditops .mw-btn { flex: 1 1 auto; }
 .mw-favtext { flex: 1 1 auto; font: inherit; font-size: 12px; line-height: 1.5; text-align: left;
   color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2);
   border: 1px solid transparent; border-radius: 10px; padding: 6px 8px; cursor: pointer;
@@ -918,6 +938,8 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary); font-size: 14px;
   box-shadow: 0 24px 60px color-mix(in oklab, var(--dsw-alias-label-primary) 28%, transparent); }
 .mw-dlg[open] { display: flex; flex-direction: column; }
+/* 左右分栏的浮层（管理常用提示词）比一般浮层宽一点，窄屏仍旧收进可视区 */
+.mw-dlg.wide { max-width: min(720px, calc(100vw - 32px)); }
 .mw-dlg::backdrop { background: color-mix(in oklab, Canvas 72%, transparent);
   overflow: hidden; overscroll-behavior: contain; }
 .mw-dlg:modal { overscroll-behavior: contain; }
@@ -1081,6 +1103,13 @@ window.__ModuleLoader__.load({
   .mw-vlabel { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .mw-vglyph { display: inline; }
+}
+
+/* 管理常用提示词在窄屏：一列，列表在上、编辑在下，仍然先选后改。
+   和上面看图器的 640 断点分开写：它是看图器那一屏的规则，这里是管理浮层的。 */
+@media (max-width: 640px) {
+  .mw-favsplit { grid-template-columns: 1fr; }
+  .mw-favitems { max-block-size: 168px; }
 }
 
 @media (max-width: 900px) {
@@ -1333,7 +1362,6 @@ window.__ModuleLoader__.load({
         // 文生图的「按模板填」：默认关＝写什么发什么。
         const [templateOn, setTemplateOn] = React.useState(false)
         const [templateDraft, setTemplateDraft] = React.useState(EMPTY_TEMPLATE)
-        const [avoid, setAvoid] = React.useState('')
 
         const [ratio, setRatio] = React.useState('1:1')
         const [customSize, setCustomSize] = React.useState('')
@@ -1379,10 +1407,6 @@ window.__ModuleLoader__.load({
         const [confirmFavorite, setConfirmFavorite] = React.useState(null)
         const [pasteHint, setPasteHint] = React.useState('')
         const lastSubmit = React.useRef(null)
-
-        const [assistBusy, setAssistBusy] = React.useState(false)
-        const [assistOut, setAssistOut] = React.useState(null)
-        const [assistError, setAssistError] = React.useState('')
 
         // Full-screen gallery: { list, index }. The list is captured at open
         // time so arrow navigation stays predictable while a new job lands.
@@ -1511,10 +1535,14 @@ window.__ModuleLoader__.load({
         // 顺序是本机偏好（见 readFavoriteOrder）；其余动作都落回服务端。
         const [favoriteOrder, setFavoriteOrder] = React.useState(readFavoriteOrder)
         const [favoritesManageOpen, setFavoritesManageOpen] = React.useState(false)
-        const [favoriteNewTitle, setFavoriteNewTitle] = React.useState('')
-        const [favoriteNewText, setFavoriteNewText] = React.useState('')
-        // 正在改哪一条的哪个字段：{ key, field: 'title' | 'text', value }
-        const [favoriteEdit, setFavoriteEdit] = React.useState(null)
+        // 管理面板是左右两栏：左栏选中哪条（key），右栏就是它的草稿。
+        // 草稿只在点「保存修改」时落回服务端，之前一个字不写。
+        const [favoriteSel, setFavoriteSel] = React.useState('')
+        const [favoriteDraft, setFavoriteDraft] = React.useState({ title: '', text: '' })
+        // 「新增一条」：左栏先出现一条虚线的「还没保存」，右栏写它的名字和内容。
+        const [favoriteAdding, setFavoriteAdding] = React.useState(false)
+        // 切走时没保存的改动被丢掉了——说一句，不假装什么都没发生。
+        const [favoriteNotice, setFavoriteNotice] = React.useState('')
 
         // ---- 配置搬家：导出成一个文件带走，换设备时导入回来
         // The picked file waits here as data until 确认覆盖 is pressed twice, so
@@ -1571,11 +1599,17 @@ window.__ModuleLoader__.load({
         const loadFavorites = React.useCallback(() => {
           return call('/favorites')
             .then((data) => {
-              setFavorites(Array.isArray(data.items) ? data.items : [])
+              const items = Array.isArray(data.items) ? data.items : []
+              setFavorites(items)
               if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
               setFavoritesError('')
+              // 读回来的这一份给管理面板挑默认选中项用
+              return items
             })
-            .catch((err) => setFavoritesError('读不到常用提示词：' + err.message))
+            .catch((err) => {
+              setFavoritesError('读不到常用提示词：' + err.message)
+              return []
+            })
         }, [])
 
         async function saveFavorite(target) {
@@ -1625,6 +1659,20 @@ window.__ModuleLoader__.load({
               writeFavoriteOrder(next)
               return next
             })
+            // 删掉的正好是右栏正在编辑的那条：选中它原来位置上的下一条（没有就上一条），
+            // 右栏跟着换人，而不是停在一条已经不存在的条目上。
+            if (favoriteSel && !left.some((item) => favoriteKey(item) === favoriteSel)) {
+              const keys = favoriteKeys()
+              const goneAt = Math.max(0, keys.indexOf(favoriteSel))
+              const rest = keys.filter((key) => key !== favoriteSel && left.some((item) => favoriteKey(item) === key))
+              const nextKey = rest.length ? rest[Math.min(goneAt, rest.length - 1)] : ''
+              const nextItem = nextKey ? left.find((item) => favoriteKey(item) === nextKey) : undefined
+              setFavoriteSel(nextKey)
+              setFavoriteDraft({
+                title: nextItem ? String(nextItem.title || '') : '',
+                text: nextItem ? String(nextItem.text || '') : '',
+              })
+            }
             notify('已删掉这一条')
           } catch (err) {
             setFavoritesError(err.message)
@@ -1641,15 +1689,21 @@ window.__ModuleLoader__.load({
         //   · 改名 → 用"同一句原话 + 新名字"再 POST 一次；
         //   · 改内容 → 服务端没有"改"这个动作，按"先存新的、再删旧的"两步走。
 
-        const favoritesOrdered = React.useMemo(() => {
+        /** 按本机顺序排好的列表：没记过座次的条目排在最后，服务端给的先后不变。 */
+        function sortByFavoriteOrder(list) {
           const rank = new Map()
           favoriteOrder.forEach((key, index) => rank.set(key, index))
-          return favorites.slice().sort((a, b) => {
+          return list.slice().sort((a, b) => {
             const ra = rank.has(favoriteKey(a)) ? rank.get(favoriteKey(a)) : Number.MAX_SAFE_INTEGER
             const rb = rank.has(favoriteKey(b)) ? rank.get(favoriteKey(b)) : Number.MAX_SAFE_INTEGER
             return ra - rb
           })
-        }, [favorites, favoriteOrder])
+        }
+
+        const favoritesOrdered = React.useMemo(
+          () => sortByFavoriteOrder(favorites),
+          [favorites, favoriteOrder],
+        )
 
         /** 这条常用提示词在本机顺序里的名字：有 id 用 id，旧条目退回名字/原话。 */
         function favoriteKey(item) {
@@ -1694,27 +1748,111 @@ window.__ModuleLoader__.load({
           })
         }
 
-        function openFavoritesManager() {
-          setFavoritesError('')
-          setFavoriteEdit(null)
-          setFavoriteNewTitle('')
-          setFavoriteNewText('')
-          setFavoritesManageOpen(true)
-          loadFavorites()
+        /** 右栏的草稿换人：一律从"这一刻的那条"抄过来，不继承上一条改了一半的字。 */
+        function seedFavoriteDraft(entry) {
+          setFavoriteDraft({
+            title: entry ? String(entry.title || '') : '',
+            text: entry ? String(entry.text || '') : '',
+          })
         }
 
-        /** 面板里新增一条：名字和内容都要有，存完列表按服务端返回的来。 */
-        async function addFavoriteFromManager() {
-          const title = favoriteNewTitle.trim()
-          const text = favoriteNewText.trim()
-          if (!title) {
-            setFavoritesError('先给这条起个名字')
-            return
-          }
-          if (!text) {
-            setFavoritesError('先把这条提示词写出来')
-            return
-          }
+        /** 选中左栏的一条：右栏换成它的名字和内容。 */
+        function selectFavorite(key) {
+          setFavoriteAdding(false)
+          setFavoriteSel(String(key || ''))
+          seedFavoriteDraft(favoritesOrdered.find((item) => favoriteKey(item) === key))
+        }
+
+        /** 右栏现在有没有还没保存的改动（正在写的新条目也算）。 */
+        function draftDirty() {
+          if (favoriteAdding) return Boolean(favoriteDraft.title.trim() || favoriteDraft.text.trim())
+          const entry = favoritesOrdered.find((item) => favoriteKey(item) === favoriteSel)
+          if (!entry) return false
+          return favoriteDraft.title !== String(entry.title || '') ||
+            favoriteDraft.text !== String(entry.text || '')
+        }
+
+        /**
+         * 切到另一条、或者开始新增之前先看一眼：没保存的改动会被丢掉。
+         *
+         * 这里选的是**直接丢掉 + 说明**，不弹第二层"要保存吗"的小窗：右栏只有
+         * 两个框，自己改了什么一眼看得见；再套一层模态，就要在两个浮层之间来回
+         * 点，还得管焦点回到哪儿——代价比收益大。
+         */
+        function leavingDirtyText() {
+          if (!draftDirty()) return ''
+          const entry = favoriteAdding ? null : favoritesOrdered.find((item) => favoriteKey(item) === favoriteSel)
+          const who = favoriteAdding ? '新的一条' : (entry && entry.title) || '未命名'
+          return '「' + who + '」的改动还没保存，切走就丢掉了；要留下先点' +
+            (favoriteAdding ? '「保存这条」' : '「保存修改」') + '。'
+        }
+
+        /** 点左栏某一条（或「新增一条」）：先把上一份草稿的去留说清楚，再换人。 */
+        function switchFavorite(nextKey) {
+          if (!favoriteAdding && String(nextKey) === favoriteSel) return
+          setFavoriteNotice(leavingDirtyText())
+          selectFavorite(nextKey)
+        }
+
+        function beginAddFavorite() {
+          if (favoriteAdding) return
+          setFavoriteNotice(leavingDirtyText())
+          setFavoriteAdding(true)
+          setFavoriteSel('')
+          setFavoriteDraft({ title: '', text: '' })
+        }
+
+        function closeFavoritesManager() {
+          setFavoritesManageOpen(false)
+          setFavoriteAdding(false)
+          setFavoriteSel('')
+          setFavoriteDraft({ title: '', text: '' })
+          setFavoriteNotice('')
+        }
+
+        function openFavoritesManager() {
+          setFavoritesError('')
+          setFavoriteNotice('')
+          setFavoriteAdding(false)
+          setFavoriteSel('')
+          setFavoriteDraft({ title: '', text: '' })
+          setFavoritesManageOpen(true)
+          loadFavorites().then((items) => {
+            // 一进来就选中第一条：右栏立刻有东西可改，不用先猜"要先点一下"。
+            const first = sortByFavoriteOrder(Array.isArray(items) ? items : [])[0]
+            setFavoriteSel(first ? favoriteKey(first) : '')
+            seedFavoriteDraft(first)
+          })
+        }
+
+        /**
+         * 改名 / 改内容在服务端会换掉 id（可能"删旧存新"）。本机顺序里那个座位
+         * 要跟着换人，否则这一条会从原来的位置掉到队尾——重命名一次就跑到最后，
+         * 用户会以为顺序乱了。
+         */
+        function reseatFavoriteOrder(oldKey, items, title, text) {
+          if (!oldKey || !Array.isArray(items)) return
+          const created = items.find(
+            (entry) => String(entry.title || '') === title && String(entry.text || '') === text,
+          )
+          if (!created) return
+          const nextKey = favoriteKey(created)
+          if (!nextKey || nextKey === oldKey) return
+          setFavoriteOrder((current) => {
+            // 从没手动排过（本机还没有顺序）时，按眼前这一屏铺一份，只把那一条换名字：
+            // 否则改名会让它变成"新条目"被顶到队首，用户会以为顺序乱了。
+            const base = current.length ? current.slice() : favoriteKeys()
+            const at = base.indexOf(oldKey)
+            if (at < 0) return current
+            const next = base.slice()
+            next[at] = nextKey
+            writeFavoriteOrder(next)
+            return next
+          })
+        }
+
+        /** 右栏新增一条：名字和内容都要有；存完左栏多一条，并且选中它。 */
+        async function createFavorite(title, text) {
           setFavoritesBusy(true)
           setFavoritesError('')
           try {
@@ -1726,8 +1864,12 @@ window.__ModuleLoader__.load({
             setFavorites(items)
             if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
             if (!data.duplicate) rememberNewFavorite(items, text)
-            setFavoriteNewTitle('')
-            setFavoriteNewText('')
+            setFavoriteAdding(false)
+            const created = items.find(
+              (entry) => String(entry.title || '') === title && String(entry.text || '') === text,
+            )
+            setFavoriteSel(created ? favoriteKey(created) : '')
+            seedFavoriteDraft(created)
             notify(data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
           } catch (err) {
             setFavoritesError(err.message)
@@ -1740,12 +1882,13 @@ window.__ModuleLoader__.load({
          * 改名：先按"同一句原话再存一次"走服务端的补名逻辑。宿主只给没名字的
          * 条目补名，已经有了名字的这条会原样返回——那时改成"先删旧的、再存新的"，
          * 内容一个字不动，只把名字换掉。两步都失败就如实说，不假装改成了。
+         * 成功返回新的整份列表，失败返回 null（调用方据此决定还要不要往下走）。
          */
         async function renameFavorite(item, value) {
           const title = String(value || '').trim()
           if (!title) {
             setFavoritesError('名字不能空着')
-            return
+            return null
           }
           setFavoritesBusy(true)
           setFavoritesError('')
@@ -1756,29 +1899,23 @@ window.__ModuleLoader__.load({
             const items = Array.isArray(data.items) ? data.items : []
             setFavorites(items)
             if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
-            const same = items.find((entry) => String(entry.text || '') === text)
-            if (same && same.title === title) {
-              setFavoriteEdit(null)
-              notify('已改名')
-              return
-            }
+            const same = items.find((entry) => String(entry.text || '') === text && entry.title === title)
+            if (same) return items
             if (!item.id) {
               setFavoritesError('服务端没有接受这次改名，请再试一次')
-              return
+              return null
             }
             // 补名没生效：删掉旧的、按新名字存一条一模一样的内容。
             await call('/favorites/remove', { method: 'POST', body: { id: item.id } })
             const added = await call('/favorites', { method: 'POST', body: { title, text, mode } })
             const after = Array.isArray(added.items) ? added.items : items
             setFavorites(after)
-            setFavoriteEdit(null)
-            if (after.some((entry) => String(entry.text || '') === text && entry.title === title)) {
-              notify('已改名')
-            } else {
-              setFavoritesError('服务端没有接受这次改名，请再试一次')
-            }
+            if (after.some((entry) => String(entry.text || '') === text && entry.title === title)) return after
+            setFavoritesError('服务端没有接受这次改名，请再试一次')
+            return null
           } catch (err) {
             setFavoritesError(err.message)
+            return null
           } finally {
             setFavoritesBusy(false)
           }
@@ -1792,15 +1929,12 @@ window.__ModuleLoader__.load({
           const text = String(value || '').trim()
           if (!text) {
             setFavoritesError('内容不能空着')
-            return
+            return null
           }
-          if (text === String(item.text || '')) {
-            setFavoriteEdit(null)
-            return
-          }
+          if (text === String(item.text || '')) return favorites
           if (favorites.length >= favoriteLimit) {
             setFavoritesError('已经存满 ' + favoriteLimit + ' 条，改内容前先删一条')
-            return
+            return null
           }
           setFavoritesBusy(true)
           setFavoritesError('')
@@ -1811,15 +1945,73 @@ window.__ModuleLoader__.load({
               body: { title: String(item.title || ''), text, mode },
             })
             const data = await call('/favorites/remove', { method: 'POST', body: { id: item.id } })
-            setFavorites(Array.isArray(data.items) ? data.items : [])
+            const items = Array.isArray(data.items) ? data.items : []
+            setFavorites(items)
             if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
-            setFavoriteEdit(null)
-            notify('已改好这条的内容')
+            return items
           } catch (err) {
             setFavoritesError(err.message)
+            return null
           } finally {
             setFavoritesBusy(false)
           }
+        }
+
+        /**
+         * 右栏的「保存修改」：名字、内容哪个变了改哪个；两个都变就先改名、再改内容。
+         * 顺序不能反——改内容走的是"删旧存新"，删完再改名就找不回这一条了。
+         */
+        async function saveFavoriteDraft() {
+          const entry = favoriteAdding
+            ? null
+            : favoritesOrdered.find((item) => favoriteKey(item) === favoriteSel)
+          if (!favoriteAdding && !entry) {
+            setFavoritesError('先在左边选一条')
+            return
+          }
+          const title = favoriteDraft.title.trim()
+          const text = favoriteDraft.text.trim()
+          if (!title) {
+            setFavoritesError('先给这条起个名字')
+            return
+          }
+          if (!text) {
+            setFavoritesError('这条的内容不能空着')
+            return
+          }
+          setFavoriteNotice('')
+          if (favoriteAdding) {
+            await createFavorite(title, text)
+            return
+          }
+          const oldKey = favoriteKey(entry)
+          const oldTitle = String(entry.title || '')
+          const oldText = String(entry.text || '')
+          const titleChanged = title !== oldTitle
+          const textChanged = text !== oldText
+          if (!titleChanged && !textChanged) {
+            setFavoriteNotice('这条没有改动')
+            return
+          }
+          let items = null
+          if (titleChanged) {
+            items = await renameFavorite(entry, title)
+            if (!items) return
+          }
+          if (textChanged) {
+            const current = (items || favorites).find(
+              (row) => String(row.title || '') === title && String(row.text || '') === oldText,
+            ) || entry
+            items = await updateFavoriteText(current, text)
+            if (!items) return
+          }
+          reseatFavoriteOrder(oldKey, items || favorites, title, text)
+          const saved = (items || []).find(
+            (row) => String(row.title || '') === title && String(row.text || '') === text,
+          )
+          setFavoriteSel(saved ? favoriteKey(saved) : favoriteSel)
+          setFavoriteDraft({ title, text })
+          notify(titleChanged && textChanged ? '已改好名字和内容' : titleChanged ? '已改名' : '已改好这条的内容')
         }
 
         const PANES = ['works', 'archive']
@@ -1861,8 +2053,6 @@ window.__ModuleLoader__.load({
             imageApiMode: settings.imageApiMode,
             imageBaseUrl: settings.imageBaseUrl,
             imageSyncBaseUrl: settings.imageSyncBaseUrl,
-            llmBaseUrl: settings.llmBaseUrl,
-            llmModel: settings.llmModel,
             outputDir: settings.outputDir || '',
             imageTimeoutMs: settings.imageTimeoutMs,
             // Absent means "on": the viewer explains the missing original from this.
@@ -1904,7 +2094,6 @@ window.__ModuleLoader__.load({
                   imageApiMode: settingsDraft.imageApiMode,
                   imageBaseUrl: settingsDraft.imageBaseUrl,
                   imageSyncBaseUrl: settingsDraft.imageSyncBaseUrl,
-                  llmBaseUrl: settingsDraft.llmBaseUrl,
                 },
               }),
             )
@@ -2243,7 +2432,6 @@ window.__ModuleLoader__.load({
 
         const imageCaps = caps && caps.image ? caps.image : null
         const imageOk = imageCaps ? Boolean(imageCaps.ok) : caps ? false : undefined
-        const llmOk = caps && caps.llm ? Boolean(caps.llm.ok) : caps ? false : undefined
         const maxEdge = (imageCaps && imageCaps.maxEdge) || 2048
         const multiple = (imageCaps && imageCaps.multipleOf) || 32
         const timeoutMs = (caps && caps.imageTimeoutMs) || 1800000
@@ -2366,7 +2554,6 @@ window.__ModuleLoader__.load({
           setScenario(id)
           setError('')
           notify('')
-          setAssistOut(null)
           setPreviewText('')
           // Edits follow the source photo until the user says otherwise.
           if (id !== 'text' && !ratioTouched.current) setRatio('source')
@@ -2714,45 +2901,6 @@ window.__ModuleLoader__.load({
           setPreviewText(said)
         }
 
-        async function runAssist() {
-          if (assistBusy) return
-          setAssistError('')
-          setAssistOut(null)
-          const isEdit = scenario !== 'text'
-          const idea = isEdit ? editNote.trim() : textPrompt.trim()
-          if (!idea) {
-            setAssistError(isEdit ? '先写一句你想怎么改，助手会帮你写细' : '先写一句你想画的画面')
-            return
-          }
-          setAssistBusy(true)
-          try {
-            if (isEdit) {
-              const data = await call('/prompt', {
-                method: 'POST',
-                body: { mode: 'edit-instruction', idea },
-              })
-              // Never overwrite what the user typed; offer it for confirmation.
-              setAssistOut({ kind: 'edit', text: asSent(data.instruction) })
-            } else {
-              const data = await call('/prompt', {
-                method: 'POST',
-                body: { mode: 'expand', idea, avoid: avoid.trim(), language: 'zh' },
-              })
-              setAssistOut({ kind: 'text', text: data.prompt })
-            }
-          } catch (err) {
-            setAssistError(err.message)
-          } finally {
-            setAssistBusy(false)
-          }
-        }
-
-        function applyAssistText(text) {
-          if (!text) return
-          writeDraft(draftTarget, text)
-          notify('已写入')
-        }
-
         function askDelete(item) {
           setConfirmDelete({
             name: item.name,
@@ -2942,7 +3090,6 @@ window.__ModuleLoader__.load({
           setScenario(target)
           setError('')
           notify('')
-          setAssistOut(null)
           setPreviewText('')
           if (request.size) {
             // The same lookup 重做 does: a table size goes back to the table,
@@ -3069,7 +3216,6 @@ window.__ModuleLoader__.load({
               title:
                 (imageCaps && imageCaps.error) ||
                 '出图服务：' + (capsLoading ? '检查中' : imageOk ? '已连接' : '未连接') +
-                  '；写作助手：' + (capsLoading ? '检查中' : llmOk ? '已连接' : '未连接') +
                   '。点一下打开设置。',
               onClick: () => {
                 setSettingsOpen(true)
@@ -3134,9 +3280,8 @@ window.__ModuleLoader__.load({
                   type: 'checkbox', checked: templateOn, disabled: submitting,
                   onChange: (e) => {
                     setTemplateOn(e.target.checked)
-                    // 换了一条路：上一句的预览和助手给的写法都不再适用。
+                    // 换了一条路：上一句的预览不再适用。
                     setPreviewText('')
-                    setAssistOut(null)
                   },
                 }),
                 h('span', null, '按模板填（不用自己写长句子）'),
@@ -3200,13 +3345,6 @@ window.__ModuleLoader__.load({
                   placeholder: '用大白话就行，例如：一只戴墨镜的橘猫坐在窗台上晒太阳，下午的光很暖',
                   onChange: (e) => writeDraft('text', e.target.value),
                 }),
-                h('div', { style: { height: 8 } }),
-                h(
-                  'button',
-                  { type: 'button', className: 'mw-btn', style: { width: '100%' }, disabled: assistBusy, onClick: runAssist },
-                  assistBusy ? '正在帮你写…' : '写不出来？帮我写详细一点',
-                ),
-                assistError ? h('div', { className: 'mw-err', style: { marginTop: 8 } }, assistError) : null,
               ),
             )
             // 模板模式下没有可以「存下来」的那一句（五格各有各的格），不显示。
@@ -3320,13 +3458,6 @@ window.__ModuleLoader__.load({
                 placeholder: '例如：背景换成海边日落，保持原来的光线和肤色',
                 onChange: (e) => writeDraft('retouch', e.target.value),
               }),
-              h('div', { style: { height: 8 } }),
-              h(
-                'button',
-                { type: 'button', className: 'mw-btn', style: { width: '100%' }, disabled: assistBusy, onClick: runAssist },
-                assistBusy ? '正在写…' : '帮我写成精准的修改要求',
-              ),
-              assistError ? h('div', { className: 'mw-err', style: { marginTop: 8 } }, assistError) : null,
             ),
           )
 
@@ -3395,7 +3526,7 @@ window.__ModuleLoader__.load({
                 {
                   type: 'button', className: 'mw-btn tiny', style: { marginLeft: 'auto' },
                   disabled: favoritesBusy || submitting,
-                  title: '排序、新增、改名、改内容、删除',
+                  title: '左边选一条，右边改它的名字和内容',
                   'aria-label': '管理常用提示词',
                   onClick: openFavoritesManager,
                 },
@@ -3464,112 +3595,176 @@ window.__ModuleLoader__.load({
         }
 
         /**
-         * 管理常用提示词：排序（上移/下移，只存本机）、新增、改名、改内容、删除。
+         * 管理常用提示词：左边是名字列表，右边编辑选中的那条。
+         * 排序是左栏底部的一对「上移 / 下移」，作用于当前选中项，只记在本机。
          * 删除仍然先问一句，而且写清删的是哪一条。
          */
         function favoritesManagerDialog() {
           // 关着的时候不建这一层：面板里的东西只在你打开时才存在。
           if (!favoritesManageOpen) return null
           const full = favorites.length >= favoriteLimit
-          const rows = favoritesOrdered.map((item, index) => {
-            const key = favoriteKey(item)
-            const editing = favoriteEdit && favoriteEdit.key === key ? favoriteEdit.field : ''
-            return h(
+          const selected = favoriteAdding
+            ? null
+            : favoritesOrdered.find((item) => favoriteKey(item) === favoriteSel)
+          const at = selected ? favoritesOrdered.indexOf(selected) : -1
+          const canEdit = favoriteAdding || Boolean(selected)
+
+          // 左栏：一排「新增一条」，下面一行一个名字（只显示名字），底部一对排序按钮。
+          const leftColumn = h(
+            'div',
+            { className: 'mw-favlist', role: 'group', 'aria-label': '常用提示词列表' },
+            h(
+              'button',
+              {
+                type: 'button', className: 'mw-btn', disabled: favoritesBusy || full,
+                title: full ? '已经存满 ' + favoriteLimit + ' 条，先删一条再新增' : '再加一条常用的',
+                onClick: beginAddFavorite,
+              },
+              '新增一条',
+            ),
+            favoritesOrdered.length === 0 && !favoriteAdding
+              ? h('div', { className: 'mw-hint' }, '还没有常用提示词，点上面「新增一条」试试')
+              : h(
+                  'div',
+                  { className: 'mw-favitems' },
+                  favoriteAdding
+                    ? h('div', { className: 'mw-favitem pending' }, '新的一条（还没保存）')
+                    : null,
+                  favoritesOrdered.map((item, index) => {
+                    const key = favoriteKey(item)
+                    const current = !favoriteAdding && key === favoriteSel
+                    return h(
+                      'button',
+                      {
+                        key: key || 'item-' + index,
+                        type: 'button',
+                        className: 'mw-favitem',
+                        // 选中态交给读屏：aria-current，配合左侧色条 + 填充，不靠颜色单独表达
+                        'aria-current': current ? 'true' : undefined,
+                        disabled: favoritesBusy,
+                        onClick: () => switchFavorite(key),
+                      },
+                      item.title || '未命名',
+                    )
+                  }),
+                ),
+            // 排序只做一份：左栏底部一对按钮，作用于当前选中的那一条，不必每行两个。
+            h(
               'div',
-              { key: key || 'row-' + index, className: 'mw-favmgr' },
-              h('div', { className: 'name' }, item.title || '未命名'),
-              item.text ? h('div', { className: 'text' }, item.text) : null,
-              editing === 'title'
-                ? h(
-                    'div',
-                    { style: { marginTop: 8 } },
-                    h('input', {
-                      className: 'mw-in', value: favoriteEdit.value, maxLength: 40,
-                      disabled: favoritesBusy,
-                      'aria-label': '改这条的名字',
-                      onChange: (e) => setFavoriteEdit({ key, field: 'title', value: String(e.target.value).slice(0, 40) }),
-                    }),
-                    h(
-                      'div',
-                      { style: { marginTop: 6, display: 'flex', gap: 6 } },
-                      h('button', {
-                        type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
-                        'aria-label': '保存名字',
-                        onClick: () => renameFavorite(item, favoriteEdit.value),
-                      }, '保存名字'),
-                      h('button', {
-                        type: 'button', className: 'mw-btn tiny',
-                        onClick: () => setFavoriteEdit(null),
-                      }, '不改了'),
-                    ),
-                  )
-                : null,
-              editing === 'text'
-                ? h(
-                    'div',
-                    { style: { marginTop: 8 } },
-                    h('textarea', {
-                      className: 'mw-ta', rows: 3, value: favoriteEdit.value, maxLength: 2000,
-                      disabled: favoritesBusy,
-                      'aria-label': '改这条的内容',
-                      onChange: (e) => setFavoriteEdit({ key, field: 'text', value: String(e.target.value).slice(0, 2000) }),
-                    }),
-                    h(
-                      'div',
-                      { style: { marginTop: 6, display: 'flex', gap: 6 } },
-                      h('button', {
-                        type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
-                        'aria-label': '保存内容',
-                        onClick: () => updateFavoriteText(item, favoriteEdit.value),
-                      }, '保存内容'),
-                      h('button', {
-                        type: 'button', className: 'mw-btn tiny',
-                        onClick: () => setFavoriteEdit(null),
-                      }, '不改了'),
-                    ),
-                  )
-                : null,
+              { className: 'mw-favmove' },
               h(
-                'div',
-                { className: 'ops' },
-                h('button', {
-                  type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy || index === 0,
-                  'aria-label': '把「' + (item.title || '未命名') + '」上移',
-                  title: '往前挪一位',
-                  onClick: () => moveFavorite(key, -1),
-                }, '上移'),
-                h('button', {
-                  type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy || index === favoritesOrdered.length - 1,
-                  'aria-label': '把「' + (item.title || '未命名') + '」下移',
-                  title: '往后挪一位',
-                  onClick: () => moveFavorite(key, 1),
-                }, '下移'),
-                h('button', {
-                  type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
-                  onClick: () => setFavoriteEdit({ key, field: 'title', value: item.title || '' }),
-                }, '重命名'),
-                h('button', {
-                  type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
-                  onClick: () => setFavoriteEdit({ key, field: 'text', value: item.text || '' }),
-                }, '改内容'),
-                h('button', {
-                  type: 'button', className: 'mw-btn tiny danger', disabled: favoritesBusy,
-                  'aria-label': '删掉「' + (item.title || '未命名') + '」',
-                  onClick: () => setConfirmFavorite(item),
-                }, '删除'),
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny',
+                  disabled: favoritesBusy || !selected || at <= 0,
+                  'aria-label': selected ? '把「' + (selected.title || '未命名') + '」上移' : '上移',
+                  title: '把选中的这条往前挪一位',
+                  onClick: () => moveFavorite(favoriteSel, -1),
+                },
+                '上移',
               ),
-            )
-          })
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny',
+                  disabled: favoritesBusy || !selected || at < 0 || at >= favoritesOrdered.length - 1,
+                  'aria-label': selected ? '把「' + (selected.title || '未命名') + '」下移' : '下移',
+                  title: '把选中的这条往后挪一位',
+                  onClick: () => moveFavorite(favoriteSel, 1),
+                },
+                '下移',
+              ),
+            ),
+          )
+
+          // 右栏：这一条的名字和内容。改动先停在草稿里，点「保存修改」才落回服务端。
+          const rightColumn = h(
+            'div',
+            { className: 'mw-favedit', role: 'group', 'aria-label': '编辑选中的常用提示词' },
+            h(
+              'div',
+              { className: 'mw-favedithead' },
+              favoriteAdding
+                ? '新的一条'
+                : selected
+                  ? '编辑「' + (selected.title || '未命名') + '」'
+                  : '还没有可编辑的条目',
+            ),
+            favoriteNotice ? h('div', { className: 'mw-warn', role: 'status' }, favoriteNotice) : null,
+            canEdit
+              ? h(
+                  'div',
+                  { className: 'mw-hint', style: { marginTop: 0 } },
+                  '名字最多 40 字，内容最多 2000 字。改完点' +
+                    (favoriteAdding ? '「保存这条」' : '「保存修改」') +
+                    '；没保存就切到别的条目或者关掉窗口，改动会丢掉。',
+                )
+              : null,
+            canEdit
+              ? h(
+                  'div',
+                  null,
+                  h('label', { className: 'mw-label', htmlFor: 'glow-fav-name' }, '名字'),
+                  h('input', {
+                    id: 'glow-fav-name', className: 'mw-in', maxLength: 40,
+                    value: favoriteDraft.title, disabled: favoritesBusy,
+                    placeholder: '比如：换背景',
+                    onChange: (e) => {
+                      setFavoriteNotice('')
+                      setFavoriteDraft((current) => ({
+                        ...current,
+                        title: String(e.target.value).slice(0, 40),
+                      }))
+                    },
+                  }),
+                  h('div', { style: { height: 10 } }),
+                  h('label', { className: 'mw-label', htmlFor: 'glow-fav-text' }, '内容'),
+                  h('textarea', {
+                    id: 'glow-fav-text', className: 'mw-ta', rows: 5, maxLength: 2000,
+                    value: favoriteDraft.text, disabled: favoritesBusy,
+                    placeholder: '比如：背景换成海边日落，保持原来的光线',
+                    onChange: (e) => {
+                      setFavoriteNotice('')
+                      setFavoriteDraft((current) => ({
+                        ...current,
+                        text: String(e.target.value).slice(0, 2000),
+                      }))
+                    },
+                  }),
+                  h(
+                    'div',
+                    { className: 'mw-faveditops' },
+                    h(
+                      'button',
+                      {
+                        type: 'button', className: 'mw-btn primary', disabled: favoritesBusy,
+                        onClick: saveFavoriteDraft,
+                      },
+                      favoriteAdding ? '保存这条' : '保存修改',
+                    ),
+                    selected
+                      ? h(
+                          'button',
+                          {
+                            type: 'button', className: 'mw-btn danger', disabled: favoritesBusy,
+                            'aria-label': '删掉「' + (selected.title || '未命名') + '」',
+                            onClick: () => setConfirmFavorite(selected),
+                          },
+                          '删除这条',
+                        )
+                      : null,
+                  ),
+                )
+              : h('div', { className: 'mw-hint' }, '左边选一条，或者点上面「新增一条」写一条新的。'),
+          )
+
           return h(
             Modal,
             {
               open: favoritesManageOpen,
-              className: 'mw-dlg',
+              className: 'mw-dlg wide',
               labelledBy: 'glow-fav-manage-title',
-              onClose: () => {
-                setFavoritesManageOpen(false)
-                setFavoriteEdit(null)
-              },
+              onClose: closeFavoritesManager,
             },
             h(
               'div',
@@ -3579,10 +3774,7 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   type: 'button', className: 'mw-btn tiny', style: { marginLeft: 'auto' },
-                  onClick: () => {
-                    setFavoritesManageOpen(false)
-                    setFavoriteEdit(null)
-                  },
+                  onClick: closeFavoritesManager,
                 },
                 '关闭',
               ),
@@ -3594,54 +3786,16 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'mw-hint', style: { marginTop: 0, marginBottom: 10 } },
-                '顺序就是左栏下拉里的顺序，用「上移」「下移」调；这个顺序只记在这台电脑上。',
+                '左边是名字，点哪条右边就改哪条；顺序就是外面下拉里的顺序，用左栏底部的「上移」「下移」调，只记在这台电脑上。',
               ),
-              rows.length > 0
-                ? rows
-                : h('div', { className: 'mw-hint' }, '还没有常用提示词，可以在下面立刻存一条。'),
-              h(
-                'div',
-                { className: 'mw-field', style: { marginTop: 14 } },
-                h('div', { className: 'mw-label' }, '新增一条'),
-                h('input', {
-                  className: 'mw-in', value: favoriteNewTitle, maxLength: 40,
-                  disabled: favoritesBusy || full,
-                  placeholder: '名字，比如：换背景',
-                  'aria-label': '新常用提示词的名字',
-                  onChange: (e) => setFavoriteNewTitle(String(e.target.value).slice(0, 40)),
-                }),
-                h('div', { style: { height: 6 } }),
-                h('textarea', {
-                  className: 'mw-ta', rows: 3, value: favoriteNewText, maxLength: 2000,
-                  disabled: favoritesBusy || full,
-                  placeholder: '内容，比如：背景换成海边日落，保持原来的光线',
-                  'aria-label': '新常用提示词的内容',
-                  onChange: (e) => setFavoriteNewText(String(e.target.value).slice(0, 2000)),
-                }),
-                h('div', { style: { height: 6 } }),
-                h(
-                  'button',
-                  {
-                    type: 'button', className: 'mw-btn', style: { width: '100%' },
-                    disabled: favoritesBusy || full,
-                    onClick: addFavoriteFromManager,
-                  },
-                  full ? '已存满 ' + favoriteLimit + ' 条，先删一条' : '保存这条',
-                ),
-              ),
+              h('div', { className: 'mw-favsplit' }, leftColumn, rightColumn),
             ),
             h(
               'div',
               { className: 'mw-dlgfoot' },
               h(
                 'button',
-                {
-                  type: 'button', className: 'mw-btn primary',
-                  onClick: () => {
-                    setFavoritesManageOpen(false)
-                    setFavoriteEdit(null)
-                  },
-                },
+                { type: 'button', className: 'mw-btn primary', onClick: closeFavoritesManager },
                 '完成',
               ),
             ),
@@ -3732,19 +3886,6 @@ window.__ModuleLoader__.load({
                         : '每张图都会记下自己的编号。想照某个编号再画一次，把它切成「固定不变」并填入那个编号；「重做」不会沿用它。',
                     ),
                   ),
-                  scenario === 'text'
-                    ? h(
-                        'div',
-                        { className: 'mw-field' },
-                        h('div', { className: 'mw-label' }, '描述里想避免的东西（可选）'),
-                        h('input', {
-                          className: 'mw-in', value: avoid, disabled: submitting,
-                          placeholder: '例如：杂乱、多余的文字、路人',
-                          onChange: (e) => setAvoid(e.target.value),
-                        }),
-                        h('div', { className: 'mw-hint' }, '这个模型不认「不要什么」，写作助手会把它换成正面说法。'),
-                      )
-                    : null,
                 )
               : null,
           ),
@@ -3870,28 +4011,6 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { className: 'mw-field' },
-                    h('div', { className: 'mw-label' }, '提示词服务地址'),
-                    h('input', {
-                      className: 'mw-in', disabled: settingsBusy,
-                      value: draft.llmBaseUrl || '',
-                      placeholder: defaults.llmBaseUrl || 'http://127.0.0.1:9739',
-                      onChange: (e) => setField({ llmBaseUrl: e.target.value }),
-                    }),
-                  ),
-                  h(
-                    'div',
-                    { className: 'mw-field' },
-                    h('div', { className: 'mw-label' }, '模型名'),
-                    h('input', {
-                      className: 'mw-in', disabled: settingsBusy,
-                      value: draft.llmModel || '',
-                      onChange: (e) => setField({ llmModel: e.target.value }),
-                    }),
-                    h('div', { className: 'mw-hint' }, '该服务只接受 default_model，写别的名字会被当成仓库名而报错。'),
-                  ),
-                  h(
-                    'div',
-                    { className: 'mw-field' },
                     h('div', { className: 'mw-label' }, '直连出图时一次请求最多等多久（秒）'),
                     draft.imageApiMode === 'sync'
                       ? h('input', {
@@ -3992,12 +4111,6 @@ window.__ModuleLoader__.load({
                           h(
                             'div',
                             null,
-                            '提示词服务地址：' + (configFile.data.settings.llmBaseUrl || '文件里没填'),
-                          ),
-                          h('div', null, '模型名：' + (configFile.data.settings.llmModel || '文件里没填')),
-                          h(
-                            'div',
-                            null,
                             '常用提示词：' +
                               (Array.isArray(configFile.data.favorites) ? configFile.data.favorites.length : 0) +
                               ' 条',
@@ -4026,7 +4139,7 @@ window.__ModuleLoader__.load({
                       : h(
                           'div',
                           { className: 'mw-hint' },
-                          '导出得到一份 .json 文件，里面是上面这 9 项和常用提示词（导出端自己的保存目录不带走）。' +
+                          '导出得到一份 .json 文件，里面是上面这 6 项和常用提示词（导出端自己的保存目录不带走）。' +
                             '导入会把本机这一套整个换掉，不是合并。',
                         ),
                     // 这条错误是异步出现的（读完文件、或被服务端拒了），
@@ -4056,7 +4169,7 @@ window.__ModuleLoader__.load({
                           refreshCaps()
                           refreshHistory()
                           syncJobs()
-                          notify('正在重新检查两个服务')
+                          notify('正在重新检查出图服务')
                         },
                       },
                       '重新检查服务',
@@ -4071,7 +4184,6 @@ window.__ModuleLoader__.load({
                           null,
                           '出图服务：' + (settingsTest.image.ok ? '连上了' : '连不上 — ' + (settingsTest.image.error || '原因不明')),
                         ),
-                        h('div', null, '提示词服务：' + (settingsTest.llm.ok ? '连上了' : '连不上')),
                       )
                     : null,
                   settingsData
@@ -4111,25 +4223,6 @@ window.__ModuleLoader__.load({
             ),
           )
         }
-
-        const assistBox = assistOut && assistOut.text
-          ? h(
-              'div',
-              { key: 'ao', className: 'mw-field' },
-              h('div', { className: 'mw-label' }, '助手给的写法'),
-              h('div', { className: 'mw-code', style: { marginTop: 0 } }, assistOut.text),
-              h(
-                'div',
-                { style: { marginTop: 8, display: 'flex', gap: 6 } },
-                h(
-                  'button',
-                  { type: 'button', className: 'mw-btn tiny', onClick: () => applyAssistText(assistOut.text) },
-                  '用这条（会替换现在的文字）',
-                ),
-                h('button', { type: 'button', className: 'mw-btn tiny', onClick: () => setAssistOut(null) }, '不要'),
-              ),
-            )
-          : null
 
         // ---- 任务区：进行中（进度 / 排队 / 取消）+ 最近记录（跨重启仍在）
         // Three rows is about what fits above the fold; the rest is one click away.
@@ -5660,9 +5753,9 @@ window.__ModuleLoader__.load({
               { style: { margin: '0 0 10px' } },
               // 只有真的在问的时候才写这几句：对话框开着才有覆盖这回事。
               configAsk && configFile
-                ? '会覆盖本机 9 项配置与 ' +
+                ? '会覆盖本机 6 项配置与 ' +
                     configCounts.incoming +
-                    ' 条常用提示词：原来的地址、模型名和这些提示词都会被替换，换完不能撤回。'
+                    ' 条常用提示词：原来的地址和这些提示词都会被替换，换完不能撤回。'
                 : '',
             ),
             configDropped
@@ -5711,7 +5804,6 @@ window.__ModuleLoader__.load({
                 scenarioPicker,
                 h('div', { className: 'mw-step' }, scenario === 'text' ? '② 写一句描述' : '② 放一张图、说怎么改'),
                 fields.filter(Boolean),
-                assistBox,
               ),
               footer,
             ),

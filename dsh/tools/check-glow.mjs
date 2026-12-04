@@ -23,8 +23,6 @@ const {
   parsePositiveInt,
   resolveSettings,
   migrateSettings,
-  PROMPT_RULES,
-  EDIT_RULES,
   ratioLabel,
   buildConfigExport,
   applyConfigImport,
@@ -294,30 +292,34 @@ try {
 }
 equal('非 http(s) 地址被拒绝', rejected, 400)
 
-// ---------------------------------------------- 精修助手只有通用的一套规则
+// ------------------------------------------------ 设置里没有写提示词的那三项
+//
+// 2.1.0 起模型不再替用户写提示词，写提示词用的三个设置项跟着一起删了。
+// 这一组盯的是「没有」：谁把 llmBaseUrl / llmModel / llmTimeoutMs 加回默认值
+// 或编辑器认的字段里，这里就红。
 
-/**
- * 「帮我写成精准的修改要求」现在只有一套规则，而且必须通用：不再提处理方式，
- * 不再提「锁住五官比例」，也不再有一套跟着某个场景切换的备用规则。
- */
-ok('助手规则不是文生图那一套', EDIT_RULES !== PROMPT_RULES && EDIT_RULES.length > 0)
-ok('助手规则不再提预设', !/预设|处理方式/.test(EDIT_RULES), EDIT_RULES.slice(0, 80))
-ok('助手规则不再提转真实世界', !EDIT_RULES.includes('转真实世界'), EDIT_RULES.slice(0, 80))
-ok('助手规则不再要求锁住五官比例', !EDIT_RULES.includes('五官比例'), EDIT_RULES.slice(0, 80))
-ok(
-  '助手规则按「只有一张图」编号',
-  EDIT_RULES.includes('<Picture 1>') && !EDIT_RULES.includes('<Picture 2>'),
-  EDIT_RULES,
+const LLM_SETTING_KEYS = ['llmBaseUrl', 'llmModel', 'llmTimeoutMs']
+const CLEAN_SETTINGS = resolveSettings({})
+equal(
+  '默认设置里没有 LLM 三项',
+  LLM_SETTING_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(CLEAN_SETTINGS, key)),
+  [],
 )
-ok('助手规则要求说清改哪里', EDIT_RULES.includes('要改哪里'), EDIT_RULES.slice(0, 120))
-ok('助手规则要求其余部分保持原样', EDIT_RULES.includes('保持原样'), EDIT_RULES.slice(0, 160))
-ok('助手规则要求不出现否定句式', EDIT_RULES.includes('否定句式'), EDIT_RULES.slice(0, 200))
-ok('助手规则给了长度范围', /长度控制在 \d+–\d+ 字/.test(EDIT_RULES), EDIT_RULES.slice(-40))
-ok('助手规则要求只输出正文', EDIT_RULES.includes('只输出指令正文'), EDIT_RULES.slice(0, 80))
-
-// 文生图那一侧的规则照旧：它是另一套，不该被精修的改动带走。
-ok('文生图规则还在', PROMPT_RULES.includes('提示词工程师'), PROMPT_RULES.slice(0, 60))
-ok('文生图规则仍然要求正向陈述', PROMPT_RULES.includes('正向视觉陈述'), PROMPT_RULES.slice(0, 120))
+equal(
+  '设置正好 6 项（不含固定不变的 routePrefix）',
+  Object.keys(CLEAN_SETTINGS).filter((key) => key !== 'routePrefix').sort(),
+  ['imageApiMode', 'imageBaseUrl', 'imageSyncBaseUrl', 'imageTimeoutMs', 'keepReferenceCopies', 'outputDir'],
+)
+equal(
+  '别人塞进来的 LLM 三项也不会被收下',
+  LLM_SETTING_KEYS.filter((key) =>
+    Object.prototype.hasOwnProperty.call(
+      resolveSettings({ llmBaseUrl: 'http://127.0.0.1:9739', llmModel: 'default_model', llmTimeoutMs: 180000 }),
+      key,
+    ),
+  ),
+  [],
+)
 
 // ------------------------------------------------------------------ seed 解析
 
@@ -331,29 +333,23 @@ equal('seed 非数字用默认', parsePositiveInt('随便', undefined), undefine
 // --------------------------------------------------------------- 配置搬家文件
 
 /**
- * 一份和契约示例同形的设置。9 个键就是面板能改的那 9 个，顺序固定——
+ * 一份和契约示例同形的设置。6 个键就是面板能改的那 6 个，顺序固定——
  * Android 端按名字读也按这份顺序读，两边都不许悄悄多一项。
  */
 const CONFIG_SETTINGS = {
   imageApiMode: 'queue',
   imageBaseUrl: 'http://100.99.63.62:9742',
   imageSyncBaseUrl: 'http://100.99.63.62:9741',
-  llmBaseUrl: 'http://100.99.63.62:9730',
-  llmModel: 'minimax-h3-image',
   outputDir: '',
   imageTimeoutMs: 600000,
-  llmTimeoutMs: 120000,
   keepReferenceCopies: true,
 }
 const CONFIG_SETTINGS_KEYS = [
   'imageApiMode',
   'imageBaseUrl',
   'imageSyncBaseUrl',
-  'llmBaseUrl',
-  'llmModel',
   'outputDir',
   'imageTimeoutMs',
-  'llmTimeoutMs',
   'keepReferenceCopies',
 ]
 
@@ -370,10 +366,10 @@ equal('导出文件写明格式是 glow-config', EXPORTED.format, 'glow-config')
 equal('导出文件写的版本号是 1', EXPORTED.version, 1)
 equal('导出时间按 ISO 写', EXPORTED.exportedAt, '2026-12-03T19:05:00.000Z')
 equal('导出文件写明来自 dsh', EXPORTED.source, 'dsh')
-equal('设置正好 9 项', Object.keys(EXPORTED.settings).length, 9)
-equal('设置的键就是面板能改的那 9 个，顺序也固定', Object.keys(EXPORTED.settings), CONFIG_SETTINGS_KEYS)
+equal('设置正好 6 项', Object.keys(EXPORTED.settings).length, 6)
+equal('设置的键就是面板能改的那 6 个，顺序也固定', Object.keys(EXPORTED.settings), CONFIG_SETTINGS_KEYS)
 equal('设置的值原样写出', EXPORTED.settings.imageBaseUrl, 'http://100.99.63.62:9742')
-equal('模型名原样写出', EXPORTED.settings.llmModel, 'minimax-h3-image')
+equal('导出不再写 LLM 三项', LLM_SETTING_KEYS.some((key) => key in EXPORTED.settings), false)
 equal('常用提示词每条只有名字、原话、模式三项', Object.keys(EXPORTED.favorites[0]), ['title', 'text', 'mode'])
 ok('导出的常用提示词不带本机 id', EXPORTED.favorites.every((item) => !('id' in item)), JSON.stringify(EXPORTED.favorites))
 equal('导出的常用提示词条数不变', EXPORTED.favorites.length, 2)
@@ -392,8 +388,8 @@ equal('旧条目没带模式时补成文生图', legacyExport.favorites[0].mode,
 // ------------------------------------------------------ 导出 → 导入 原样回来
 
 const ROUND_TRIP = applyConfigImport(EXPORTED, { local: CONFIG_SETTINGS, at: 1764771900000 })
-equal('导入回来的 9 项设置和导出前一致', ROUND_TRIP.settings, CONFIG_SETTINGS)
-equal('导入回来的设置仍是 9 项', Object.keys(ROUND_TRIP.settings).length, 9)
+equal('导入回来的 6 项设置和导出前一致', ROUND_TRIP.settings, CONFIG_SETTINGS)
+equal('导入回来的设置仍是 6 项', Object.keys(ROUND_TRIP.settings).length, 6)
 equal(
   '导入回来的常用提示词与导出前一致',
   ROUND_TRIP.items.map((item) => ({ title: item.title, text: item.text, mode: item.mode })),
@@ -423,9 +419,61 @@ const LOCAL_BASE = { ...CONFIG_SETTINGS, outputDir: 'C:\\本机\\glow' }
 const LOCAL_IMPORT = applyConfigImport(OTHER_MACHINE, { local: LOCAL_BASE })
 equal('导入不带走导出端的保存目录', LOCAL_IMPORT.settings.outputDir, 'C:\\本机\\glow')
 equal(
-  '其余 8 项照旧被替换',
+  '其余 5 项照旧被替换',
   Object.fromEntries(Object.entries(LOCAL_IMPORT.settings).filter(([key]) => key !== 'outputDir')),
   Object.fromEntries(Object.entries(CONFIG_SETTINGS).filter(([key]) => key !== 'outputDir')),
+)
+
+// ------------------------------------------- 1.x 导出的旧文件仍然能导入
+//
+// 2.0 的文件里多三个写提示词的键。删掉助手以后这些键没有对应的设置项了，
+// 但一份旧文件不能被拒——契约是「多出来的键忽略」，不是「多一个就报错」。
+
+const OLD_FILE = {
+  ...EXPORTED,
+  settings: {
+    imageApiMode: 'queue',
+    imageBaseUrl: 'http://100.99.63.62:9742',
+    imageSyncBaseUrl: 'http://100.99.63.62:9741',
+    llmBaseUrl: 'http://100.99.63.62:9739',
+    llmModel: 'minimax-h3-image',
+    outputDir: '',
+    imageTimeoutMs: 600000,
+    llmTimeoutMs: 120000,
+    keepReferenceCopies: false,
+  },
+}
+let oldFileOutcome
+try {
+  oldFileOutcome = { status: 200, result: applyConfigImport(OLD_FILE, { local: CONFIG_SETTINGS }) }
+} catch (error) {
+  oldFileOutcome = { status: error.status || 0, message: String(error.message || '') }
+}
+equal('带 LLM 三项的 1.x 旧文件仍然导入成功', oldFileOutcome.status, 200)
+equal(
+  '旧文件里 LLM 三项被忽略，其余设置照常生效',
+  oldFileOutcome.result?.settings,
+  { ...CONFIG_SETTINGS, keepReferenceCopies: false },
+)
+equal(
+  '导入结果里没有 LLM 三项',
+  LLM_SETTING_KEYS.filter((key) => key in (oldFileOutcome.result?.settings || {})),
+  [],
+)
+// 连地址都不合法也一样：那个键已经不归这一版管了。
+equal(
+  '旧文件里 LLM 地址写成 ftp 也不影响导入',
+  (() => {
+    try {
+      applyConfigImport({ ...OLD_FILE, settings: { ...OLD_FILE.settings, llmBaseUrl: 'ftp://example.com' } }, {
+        local: CONFIG_SETTINGS,
+      })
+      return 200
+    } catch (error) {
+      return error.status || 0
+    }
+  })(),
+  200,
 )
 
 // ---------------------------------------------------------------- 拒绝的理由
@@ -466,9 +514,13 @@ for (const [label, raw] of [
   ok(`拒绝时写出收到的是什么（${label}）`, refusal.message.includes(JSON.stringify(raw)), refusal.message)
 }
 
-const badUrl = importRefusal({ ...EXPORTED, settings: { ...CONFIG_SETTINGS, llmBaseUrl: 'ftp://example.com' } })
+const badUrl = importRefusal({ ...EXPORTED, settings: { ...CONFIG_SETTINGS, imageSyncBaseUrl: 'ftp://example.com' } })
 equal('地址不是 http(s) 时拒绝', badUrl.status, 400)
-ok('拒绝时点名是哪个设置项', badUrl.message.includes('llmBaseUrl') && badUrl.message.includes('提示词服务地址'), badUrl.message)
+ok(
+  '拒绝时点名是哪个设置项',
+  badUrl.message.includes('imageSyncBaseUrl') && badUrl.message.includes('模型服务地址（回滚用）'),
+  badUrl.message,
+)
 
 const noSettings = importRefusal({ ...EXPORTED, settings: undefined })
 equal('没有设置项时拒绝', noSettings.status, 400)
@@ -556,9 +608,9 @@ const missingFields = applyConfigImport(
     version: 1,
     settings: { imageBaseUrl: 'http://100.99.63.62:9742' },
   },
-  { local: { ...CONFIG_SETTINGS, llmModel: '别的模型', imageTimeoutMs: 900000 }, at: 1764771900000 },
+  { local: { ...CONFIG_SETTINGS, imageApiMode: 'sync', imageTimeoutMs: 900000 }, at: 1764771900000 },
 )
-equal('文件里没写的模型名回到默认', missingFields.settings.llmModel, 'default_model')
+equal('文件里没写的模式回到默认', missingFields.settings.imageApiMode, 'queue')
 equal('文件里没写的等待上限回到默认', missingFields.settings.imageTimeoutMs, 1800000)
 equal('文件里没有常用提示词就是一条都不留', missingFields.favorites.count, 0)
 equal('设置项里超范围的等待时间按夹取写回', applyConfigImport(

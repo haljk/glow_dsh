@@ -1,10 +1,10 @@
 {
   "name": "@local/glow",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Glow / 阁楼 — a personal image studio for DSH: text-to-image, single-image retouching where you say what to change, background job queueing and LLM-written prompts, all against local model services.",
+  "description": "Glow / 阁楼 — a personal image studio for DSH: text-to-image, single-image retouching where you say what to change, background job queueing, all against local model services.",
   "repository": {
     "type": "git",
     "url": "https://github.com/haljk/glow_dsh.git"

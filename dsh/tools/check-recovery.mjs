@@ -141,11 +141,8 @@ async function boot() {
       imageApiMode: 'queue',
       imageBaseUrl: serviceUrl,
       imageSyncBaseUrl: serviceUrl,
-      llmBaseUrl: serviceUrl,
-      llmModel: 'default_model',
       outputDir: out,
       imageTimeoutMs: 1800000,
-      llmTimeoutMs: 180000,
       keepReferenceCopies: true,
     },
   )

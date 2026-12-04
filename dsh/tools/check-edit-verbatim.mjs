@@ -120,11 +120,8 @@ async function startApp(mode) {
     imageApiMode: mode,
     imageBaseUrl: serviceUrl,
     imageSyncBaseUrl: serviceUrl,
-    llmBaseUrl: serviceUrl,
-    llmModel: 'default_model',
     outputDir: out,
     imageTimeoutMs: 1800000,
-    llmTimeoutMs: 180000,
     keepReferenceCopies: true,
   })
   if (!handler) throw new Error('插件没有注册路由，无法验证')
