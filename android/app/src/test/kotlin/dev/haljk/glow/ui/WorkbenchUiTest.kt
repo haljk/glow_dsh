@@ -144,6 +144,11 @@ class WorkbenchUiTest {
         compose.waitForIdle()
 
         compose.onNodeWithText("模型服务").assertIsDisplayed()
+        // The configuration file both ends read lives on this screen too, next to the QR
+        // pairing that only carries addresses.
+        compose.onNodeWithText("配置导出 / 导入").assertIsDisplayed()
+        compose.onNodeWithText("导出配置文件").assertIsDisplayed()
+        compose.onNodeWithText("从文件导入").assertIsDisplayed()
         // The main area asks for one 电脑地址 now; the per-service addresses and the
         // mode switch live behind 高级, so the assertion has to open it first.
         compose.onNodeWithText("电脑地址").assertIsDisplayed()

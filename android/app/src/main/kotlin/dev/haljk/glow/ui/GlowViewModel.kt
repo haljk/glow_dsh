@@ -26,7 +26,10 @@ import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.FavoriteSave
 import dev.haljk.glow.data.ExportItem
 import dev.haljk.glow.data.ExportQuality
+import dev.haljk.glow.data.ConfigExchange
+import dev.haljk.glow.data.ConfigRejected
 import dev.haljk.glow.data.FavoriteStore
+import dev.haljk.glow.data.ImportedConfig
 import dev.haljk.glow.data.PdfExporter
 import dev.haljk.glow.data.GalleryItem
 import dev.haljk.glow.data.GalleryStore
@@ -724,6 +727,54 @@ class GlowViewModel(
             if (missing > 0) "已把当时的要求填回工作台，还差 $missing 张参考图需要重新选"
             else "已把当时的要求填回工作台",
         )
+    }
+
+    // ---------------------------------------------------- configuration exchange
+
+    /**
+     * Write this device's configuration into a file the other end can read.
+     *
+     * Nothing is uploaded: the file is written into the app's own cache and then handed to
+     * the system share sheet, which is how it reaches a computer, a chat, or a cable.
+     */
+    fun exportConfigFile(): File {
+        val directory = File(getApplication<Application>().cacheDir, "config").apply { mkdirs() }
+        val file = File(directory, ConfigExchange.fileName())
+        file.writeText(ConfigExchange.export(settings, favorites).toString(2), Charsets.UTF_8)
+        return file
+    }
+
+    /** Read a picked file, or say what is wrong with it. Throws [ConfigRejected] with the reason. */
+    fun parseConfigFile(text: String): ImportedConfig {
+        val root = runCatching { JSONObject(text) }
+            .getOrElse { throw ConfigRejected("内容不是合法的 JSON") }
+        return ConfigExchange.parse(root)
+    }
+
+    /**
+     * Replace the nine settings and every saved prompt with what the file says.
+     *
+     * Import is whole replacement, so a half-applied file would leave the device in a state
+     * that matches neither the old configuration nor the new one. Both files are kept in
+     * memory first and put back if either write fails.
+     */
+    fun applyImportedConfig(config: ImportedConfig) {
+        val previousSettings = settings
+        val previousFavorites = favorites
+        try {
+            settings = settingsStore.save(config.settings)
+            favoriteStore.replaceAll(config.favorites)
+            favorites = favoriteStore.load()
+            post("配置已导入：9 项设置与 ${favorites.size} 条常用提示词")
+            if (config.truncated > 0) {
+                post("其余 ${config.truncated} 条常用提示词没有进来（最多 ${FavoriteStore.MAX} 条）")
+            }
+        } catch (error: Exception) {
+            runCatching { settings = settingsStore.save(previousSettings) }
+            runCatching { favoriteStore.replaceAll(previousFavorites) }
+            favorites = previousFavorites
+            post("导入没能写完：${error.message ?: "未知原因"}；已恢复到导入前的状态")
+        }
     }
 
     /** 继续改这张：use a finished picture as the next round's material. */

@@ -28,8 +28,8 @@
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 54 个 Kotlin 文件、13416 行（main 28 / 9680，test 26 / 3736） |
-| 单元测试 | 161 例，25 个测试类 |
+| 代码规模 | 56 个 Kotlin 文件、14100 行（main 29 / 10137，test 27 / 3963） |
+| 单元测试 | 172 例，26 个测试类 |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），一次一个任务，带常驻通知 |
 
@@ -226,4 +226,5 @@ APK 内实测一致）；它随每条提交递增，以脚本打印的号为准�
 | 文生图五格模板（主角/外观/场景/风格/文字） | 已对齐（`composeText` + 「按模板填」开关与五格，含风格选择） |
 | 常用提示词按名字存（名字必填 ≤40 字、列表只显名字、旧条目补名字、删除两步确认） | 已对齐（`data/Settings.kt` 的 `FavoriteStore`、`ui/GlowApp.kt` 的名称对话框）；条数已改为 10 |
 | 按这张的参数重做（连同参考图与各自用途、部分缺失会报数）/ 继续改这张 | 已对齐（`GlowViewModel.redoWith` / `continueEditing`，`DESIGN.md` §9.3；记录与 pending 都带 `scenario` / `refRoles` / `verbatim`） |
+| 配置导出 / 导入（9 项设置 + 常用提示词，整体替换） | 已对齐（`data/ConfigExchange.kt`、`ui/SettingsScreen.kt`；契约见 `dsh/docs/CONFIG-EXCHANGE.md`，导入前预览 + 二次确认，写失败回滚） |
 | 编辑结果点开直接进对比 | **有意不同**：安卓放在缩略图的「对比」角标上，竖屏并排看不清（`DESIGN.md` §9） |

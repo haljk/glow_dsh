@@ -156,11 +156,20 @@ class SettingsStore(private val directory: File) {
  * actually choose from. Entries saved before names existed keep a blank title and are
  * shown as 未命名 — read back exactly as they are, never rewritten and never dropped.
  */
-data class Favorite(val title: String, val text: String) {
+data class Favorite(
+    val title: String,
+    val text: String,
+    /** What the prompt was written for: words alone, or with a reference photo. */
+    val mode: String = MODE_TEXT,
+) {
     val displayTitle: String get() = title.ifBlank { UNNAMED }
 
     companion object {
         const val UNNAMED = "未命名"
+
+        /** The same two ids the config file uses, so a favourite can travel between ends. */
+        const val MODE_TEXT = "text2image"
+        const val MODE_EDIT = "image2image"
     }
 }
 
@@ -186,7 +195,9 @@ class FavoriteStore(private val directory: File) {
                 ).trim()
             if (text.isEmpty() || items.any { it.text == text }) continue
             val title = entry?.optString("title", "").orEmpty().trim()
-            items.add(Favorite(title = title, text = text))
+            val mode = entry?.optString("mode", Favorite.MODE_TEXT).orEmpty()
+                .takeIf { it == Favorite.MODE_EDIT } ?: Favorite.MODE_TEXT
+            items.add(Favorite(title = title, text = text, mode = mode))
         }
         items.take(MAX)
     }.getOrElse { emptyList() }
@@ -220,6 +231,11 @@ class FavoriteStore(private val directory: File) {
         return FavoriteResult(FavoriteSave.ADDED, next)
     }
 
+    /** Whole-file replacement, used by the config import: the file wins, not a merge. */
+    fun replaceAll(items: List<Favorite>) {
+        write(items.take(MAX))
+    }
+
     fun remove(text: String): List<Favorite> {
         val next = load().filterNot { it.text == text }
         write(next)
@@ -231,7 +247,7 @@ class FavoriteStore(private val directory: File) {
         file.writeText(
             JSONArray().apply {
                 items.forEach { item ->
-                    put(JSONObject().put("title", item.title).put("text", item.text))
+                    put(JSONObject().put("title", item.title).put("text", item.text).put("mode", item.mode))
                 }
             }.toString(2),
         )

@@ -1,6 +1,15 @@
 package dev.haljk.glow.ui
 
 import androidx.compose.foundation.Image
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import dev.haljk.glow.data.ImportedConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -67,6 +76,28 @@ import dev.haljk.glow.ui.theme.glow
  * own model id are technical strings with no decision behind them, so they live
  * behind 高级 rather than in the first thing a non-technical user reads.
  */
+/** Hand the exported file to the system share sheet: chat, mail, or a cable. */
+private fun shareConfigFile(vm: GlowViewModel, context: android.content.Context) {
+    val file = runCatching { vm.exportConfigFile() }.getOrNull()
+    if (file == null) {
+        vm.post("导出失败：写不了文件")
+        return
+    }
+    val uri = runCatching {
+        FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    }.getOrNull()
+    if (uri == null) {
+        vm.post("导出失败：系统没能把文件交出去")
+        return
+    }
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "application/json"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, "发送配置文件"))
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
@@ -91,6 +122,95 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
     // "did the save work, and can the phone reach the services" is the feedback.
     var savedAt by remember { mutableStateOf<Long?>(null) }
     var awaitingProbe by remember { mutableStateOf(false) }
+
+    // Configuration file exchange: the same .json the desktop plugin writes and reads.
+    var configPreview by remember { mutableStateOf<ImportedConfig?>(null) }
+    var configConfirm by remember { mutableStateOf(false) }
+    val exchangeScope = rememberCoroutineScope()
+    val exchangeContext = LocalContext.current
+    val configLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            exchangeScope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        exchangeContext.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()
+                            ?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (text == null) {
+                    vm.post("读不了这个文件")
+                } else {
+                    runCatching { vm.parseConfigFile(text) }
+                        .onSuccess {
+                            configPreview = it
+                            configConfirm = false
+                        }
+                        .onFailure { vm.post(it.message ?: "这份文件读不了") }
+                }
+            }
+        }
+    }
+
+    // First the preview, then one more question: import replaces, and that is unforgiving.
+    configPreview?.let { preview ->
+        val whenText = preview.exportedAt.ifBlank { "未知" }
+        val from = preview.source.ifBlank { "未知" }
+        AlertDialog(
+            onDismissRequest = { configPreview = null; configConfirm = false },
+            title = { Text(if (configConfirm) "确认覆盖本机配置？" else "这份配置里有什么") },
+            text = {
+                Column {
+                    if (configConfirm) {
+                        Text(
+                            "导入是整体替换，不是合并：本机的 9 项设置与全部常用提示词会被这份文件顶掉，" +
+                                "换完不能撤回。",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        Text(
+                            "导出时间：$whenText（来自 $from）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("出图方式：${preview.settings.imageApiMode}", style = MaterialTheme.typography.bodyMedium)
+                        Text("队列地址：${preview.settings.imageBaseUrl}", style = MaterialTheme.typography.bodyMedium)
+                        Text("直连地址：${preview.settings.imageSyncBaseUrl}", style = MaterialTheme.typography.bodyMedium)
+                        Text("提示词服务：${preview.settings.llmBaseUrl}", style = MaterialTheme.typography.bodyMedium)
+                        Text("模型：${preview.settings.llmModel}", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "常用提示词：${preview.favorites.size} 条" +
+                                if (preview.truncated > 0) "（其余 ${preview.truncated} 条超过上限，不会进来）" else "",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "导入是整体替换，会覆盖本机这 9 项设置与全部常用提示词。保存目录与「直发模式」不受影响。",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (!configConfirm) {
+                            configConfirm = true
+                        } else {
+                            vm.applyImportedConfig(preview)
+                            configPreview = null
+                            configConfirm = false
+                        }
+                    },
+                ) { Text(if (configConfirm) "覆盖" else "确认覆盖", color = MaterialTheme.colorScheme.primary) }
+            },
+            dismissButton = {
+                TextButton(onClick = { configPreview = null; configConfirm = false }) { Text("不导入") }
+            },
+        )
+    }
 
     LaunchedEffect(vm.probing, vm.imageProbe, vm.llmProbe) {
         if (awaitingProbe && !vm.probing) {
@@ -152,6 +272,41 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                 )
 
                 GroupTitle("连接")
+        // A file both ends read: a phone and the desktop hand a whole configuration to
+        // each other without retyping four addresses and a model name.
+        GlowCard {
+            SectionHeader(
+                title = "配置导出 / 导入",
+                hint = "9 项设置与常用提示词存成一个文件，换设备时整份装回去",
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { shareConfigFile(vm, exchangeContext) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                ) { Text("导出配置文件") }
+                Button(
+                    onClick = { configLauncher.launch(arrayOf("application/json")) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                ) { Text("从文件导入") }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "导入是整体替换：本机这 9 项设置与常用提示词会被文件里的顶掉，换完不能撤回。" +
+                    "保存目录与「直发模式」不受影响。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         // Pairing: the phone that already works becomes the source of truth for the
         // next device, instead of typing an address and three ports again.
         GlowCard {
