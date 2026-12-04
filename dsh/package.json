@@ -1,10 +1,10 @@
 {
   "name": "@local/glow",
-  "version": "1.13.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Glow / 阁楼 — a personal image studio for DSH: text-to-image, preset-driven photo retouching, multi-reference composition, background job queueing and LLM-written prompts, all against local model services.",
+  "description": "Glow / 阁楼 — a personal image studio for DSH: text-to-image, single-image retouching where you say what to change, background job queueing and LLM-written prompts, all against local model services.",
   "repository": {
     "type": "git",
     "url": "https://github.com/haljk/glow_dsh.git"
@@ -20,12 +20,13 @@
     "test": "node tools/check-glow.mjs",
     "test:host": "node tools/check-host-guards.mjs",
     "test:client": "node tools/check-client-rules.mjs",
+    "test:gallery": "node tools/check-client-gallery.mjs",
     "test:e2e": "node tools/check-edit-verbatim.mjs && node tools/check-recovery.mjs && node tools/check-notice.mjs && node tools/check-notice-run.mjs",
     "docs:check": "node tools/check-docs.mjs",
     "docs:sync": "node tools/check-docs.mjs --sync",
     "version:check": "node ../tools/check-version.mjs",
     "hooks:install": "node ../tools/install-hooks.mjs",
-    "verify": "node --check index.js && node --check client.js && node tools/check-docs.mjs && node tools/check-glow.mjs && node tools/check-host-guards.mjs && node tools/check-client-rules.mjs && node tools/check-edit-verbatim.mjs && node tools/check-recovery.mjs && node tools/check-notice.mjs && node tools/check-notice-run.mjs"
+    "verify": "node --check index.js && node --check client.js && node tools/check-docs.mjs && node tools/check-glow.mjs && node tools/check-host-guards.mjs && node tools/check-client-rules.mjs && node tools/check-client-gallery.mjs && node tools/check-edit-verbatim.mjs && node tools/check-recovery.mjs && node tools/check-notice.mjs && node tools/check-notice-run.mjs"
   },
   "files": [
     "index.js",

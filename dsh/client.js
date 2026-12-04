@@ -4,10 +4,11 @@
  * operation goes through the Host routes in index.js; this file owns no
  * service logic.
  *
- * Three scenarios, written for someone who does not want to learn terms:
- *   ① 写一句话出图
- *   ② 拿一张照片精修（换背景 / 换衣服 …，预设负责"只改这里、其余尽量不动"）
- *   ③ 多张图合在一起（每张图指定"用来做什么"）
+ * Two scenarios, written for someone who does not want to learn terms:
+ *   ① 写一句话出图（默认可选「按模板填」五格，不开就是写什么发什么）
+ *   ② 拿一张图精修（一张图 + 一句话；写什么发什么，不套任何模板）
+ *
+ * 精修是打开面板时的默认：多数人是手上先有一张图，想让它变个样。
  *
  * Generations run as Host-side jobs, so leaving this panel, switching tabs, or
  * a reload never loses a result: the page re-reads the job list when it mounts.
@@ -62,12 +63,6 @@ window.__ModuleLoader__.load({
       const m = Math.floor(value / 60)
       const s = Math.round(value % 60)
       return s ? m + ' 分 ' + s + ' 秒' : m + ' 分钟'
-    }
-
-    function parseAspect(size) {
-      const match = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(String(size || ''))
-      if (!match) return '1 / 1'
-      return match[1] + ' / ' + match[2]
     }
 
     function edgeOf(size) {
@@ -196,26 +191,6 @@ window.__ModuleLoader__.load({
     const SHOT_CHIPS = ['特写', '半身', '全身', '俯视', '微距', '广角环境', '浅景深']
 
     /**
-     * 合并模式里每张图「用来做什么」：四个业务词。旧版本的「当作新背景」
-     * 「只参考某某」这类说法一律撤掉——用户答不上来，也说不清区别。
-     */
-    const REF_ROLE_CHOICES = [
-      { id: 'subject', label: '人物' },
-      { id: 'background', label: '背景' },
-      { id: 'outfit', label: '衣服' },
-      { id: 'style', label: '样子' },
-    ]
-
-    /**
-     * The service records the role a photo was given, and a few of its own names
-     * mean the same jobs. Both spellings are read back as one of this panel's
-     * own option ids — otherwise a restored photo would open with a blank role.
-     */
-    const REF_ROLE_ALIAS = {
-      clothing: 'outfit', tone: 'style', composition: 'background', scene: 'background', detail: 'style',
-    }
-
-    /**
      * 文生图的五个格子。标签是产品定的四个字，不要换成别的说法；「风格」是
      * 下拉，第一项「默认」等于没挑，提交时不出现在模板里。
      */
@@ -230,27 +205,42 @@ window.__ModuleLoader__.load({
 
     const EMPTY_TEMPLATE = { hero: '', look: '', scene: '', mood: TEMPLATE_MOOD_DEFAULT, text: '' }
 
-    /** 合并模式下缺的参考：能补一句话就补，三个都可以留空。 */
-    const MISSING_FIELDS = [
-      { key: 'person', label: '缺人物参考', placeholder: '用一句话描述想要的人' },
-      { key: 'place', label: '缺场景参考', placeholder: '想放在什么地方' },
-      { key: 'action', label: '缺姿态参考', placeholder: '想让她/他做什么动作' },
-    ]
-
-    const EMPTY_MISSING = { person: '', place: '', action: '' }
-
     const MAX_REF_BYTES = 8 * 1024 * 1024
-    const MAX_TOTAL_BYTES = 60 * 1024 * 1024
-    // Five is the most anyone will sit through: each extra reference adds
-    // roughly 150 s (measured), so a six-reference round is already a quarter of
-    // an hour of waiting for one picture.
-    const MAX_COMBINE_REFS = 5
 
+    /**
+     * 只有两个入口：写一句话出图、拿一张图精修。精修是打开面板时的默认，
+     * 因为大多数人是"手上有一张图，想让它变个样"——先看到的就是这条路。
+     */
     const SCENARIOS = [
       { id: 'text', icon: '✎', title: '写一句话出图', summary: '没有素材，只想画一张图' },
-      { id: 'retouch', icon: '◐', title: '拿一张照片精修', summary: '换背景、换衣服、去掉多余的人或物，其余尽量不动' },
-      { id: 'combine', icon: '❏', title: '多张图合在一起', summary: '把这张的人放进那张的景，并指定每张图做什么' },
+      { id: 'retouch', icon: '◐', title: '拿一张图精修', summary: '换背景、换衣服、去掉多余的人或物' },
     ]
+
+    /**
+     * 常用提示词的顺序是**本机偏好**：宿主的常用提示词接口只有新增、删除、补名，
+     * 没有"排序"这个动作，所以顺序存在浏览器本地，按条目的稳定标识（id，其次
+     * 名字/原话）记一串 key。换台机器上新装的顺序回到服务端给的顺序，不影响内容。
+     */
+    const FAVORITE_ORDER_KEY = 'glow.favorites.order'
+
+    function readFavoriteOrder() {
+      try {
+        if (typeof localStorage === 'undefined') return []
+        const parsed = JSON.parse(localStorage.getItem(FAVORITE_ORDER_KEY) || '[]')
+        return Array.isArray(parsed) ? parsed.map((key) => String(key)) : []
+      } catch {
+        return []
+      }
+    }
+
+    function writeFavoriteOrder(keys) {
+      try {
+        if (typeof localStorage === 'undefined') return
+        localStorage.setItem(FAVORITE_ORDER_KEY, JSON.stringify((keys || []).map((key) => String(key))))
+      } catch {
+        // 存不下（隐私模式、配额满）只影响这一次的顺序，不是错误。
+      }
+    }
 
     /**
      * Four end states, four different truths. "取消" and "放弃" must never be
@@ -669,15 +659,6 @@ window.__ModuleLoader__.load({
 .mw-right { position: relative; flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .mw-results { flex: 1 1 auto; overflow-y: auto; padding: 16px 20px 72px; min-width: 0; position: relative; }
 
-/* 归档箱很长时右下角浮出来的两个按钮 */
-.mw-floatbar {
-position: absolute; right: 20px; bottom: 20px; z-index: 6;
-display: flex; gap: 8px; align-items: center;
-padding: 6px; border-radius: 999px;
-background: var(--mw-edge-quiet, rgba(24, 24, 27, 0.86));
-border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
-}
-
 /* ---- 场景卡：选中＝填充＋右上 ✓，不加描边（描边会和输入框聚焦态撞车） */
 .mw-scenarios { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 18px; }
 .mw-scenario { position: relative; display: flex; gap: 10px; align-items: flex-start;
@@ -753,14 +734,6 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 .mw-chip:hover:not(:disabled) { color: var(--dsw-alias-label-primary); border-color: var(--mw-edge); }
 .mw-chip.on { border: 1.5px solid var(--dsw-alias-brand-primary); background: var(--mw-fill);
   color: var(--dsw-alias-brand-primary); font-weight: 600; }
-.mw-presets { display: flex; flex-wrap: wrap; gap: 6px; }
-.mw-preset { position: relative; font: inherit; font-size: 14px; cursor: pointer;
-  border-radius: 16px; padding: 8px 12px; border: 1px solid var(--mw-hair);
-  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); }
-.mw-preset:hover { border-color: var(--mw-edge); }
-.mw-preset.on { border-color: transparent; background: var(--mw-fill);
-  color: var(--dsw-alias-brand-primary); font-weight: 600; padding-right: 26px; }
-.mw-preset .mw-tick { top: 2px; right: 6px; }
 .mw-note { border: 1px solid var(--mw-hair); border-radius: 12px;
   padding: 9px 11px; background: var(--dsw-alias-bg-layer-2); font-size: 12px;
   color: var(--dsw-alias-label-secondary); margin-top: 8px; }
@@ -803,7 +776,16 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 @media (prefers-color-scheme: dark) {
   .mw-card { box-shadow: none; border-color: var(--mw-hair); }
 }
-.mw-thumbimg { width: 100%; display: block; background: var(--dsw-alias-bg-layer-2); }
+/* 缩略图统一占同一个方框：两栏（我的作品 / 归档箱）共用这一套类。
+   4:5 而不是 1:1：这个产品的原图多是竖幅人像 / 产品照，4:5 比正方形少裁
+   竖图的上下两头。固定比例 + object-fit: cover 让卡片高度一律相同，横向图
+   只裁掉左右窄条；大图查看仍是 contain，一张不裁。 */
+.mw-thumb { display: block; position: relative; width: 100%; aspect-ratio: 4 / 5; overflow: hidden;
+  background: var(--dsw-alias-bg-layer-2); }
+.mw-thumbimg { width: 100%; height: 100%; object-fit: cover; display: block;
+  background: var(--dsw-alias-bg-layer-2); }
+/* 图坏了也要占住那个方框，否则一排卡里就它矮一截 */
+.mw-thumb .mw-imgfallback { position: absolute; inset: 0; min-height: 0; }
 .mw-cardbody { padding: 9px 11px 11px; display: flex; flex-direction: column; gap: 6px; }
 .mw-meta { font-size: 12px; color: var(--dsw-alias-label-secondary);
   display: flex; flex-wrap: wrap; gap: 8px; }
@@ -818,6 +800,21 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 .mw-sec:first-child { margin-top: 0; }
 .mw-empty { color: var(--dsw-alias-label-secondary); font-size: 14px; padding: 40px 20px;
   text-align: center; border: 1px dashed var(--mw-hair); border-radius: 20px; }
+
+/* ---- 右侧两栏：我的作品 / 归档箱。原生 tablist 语义，方向键切换 */
+.mw-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--mw-hair); margin-bottom: 14px; }
+.mw-tab { position: relative; font: inherit; font-size: 14px; font-weight: 600;
+  cursor: pointer; min-height: 44px; padding: 8px 14px; margin-bottom: -1px;
+  box-sizing: border-box; background: none; border: none;
+  color: var(--dsw-alias-label-secondary); }
+.mw-tab:hover { color: var(--dsw-alias-label-primary); }
+/* 选中态不只换颜色：下划线是形状，色觉差异与高对比模式下也认得出。
+   字号/字重/内边距始终不变，切换页签时标签不跳。 */
+.mw-tab[aria-selected='true'] { color: var(--dsw-alias-label-primary); }
+.mw-tab[aria-selected='true']::after { content: ''; position: absolute; inset: auto 0 -1px;
+  border-block-end: 2px solid var(--dsw-alias-brand-primary); }
+.mw-pane { display: block; }
+.mw-pane:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 4px; }
 
 /* ---- 批量导出：卡片左上角的勾选框 + 结果区底部的操作条 */
 /* 命中区 28px：手机上拇指点得到，勾选框本身按字号缩放 */
@@ -889,6 +886,14 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
   margin-top: 6px; color: var(--dsw-alias-label-secondary); }
 .mw-fav { display: flex; flex-direction: column; gap: 6px; }
 .mw-favrow { display: flex; align-items: flex-start; gap: 6px; }
+.mw-favrow .mw-sel { flex: 1 1 auto; min-width: 0; }
+/* 管理面板里的一行：名字在上、动作在下一行；手机上也点得到 */
+.mw-favmgr { border: 1px solid var(--mw-hair); border-radius: 12px;
+  padding: 8px 10px; margin-bottom: 8px; background: var(--dsw-alias-bg-layer-2); }
+.mw-favmgr .name { font-size: 14px; font-weight: 600; word-break: break-word; }
+.mw-favmgr .text { font-size: 12px; color: var(--dsw-alias-label-secondary);
+  margin-top: 2px; word-break: break-word; }
+.mw-favmgr .ops { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .mw-favtext { flex: 1 1 auto; font: inherit; font-size: 12px; line-height: 1.5; text-align: left;
   color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2);
   border: 1px solid transparent; border-radius: 10px; padding: 6px 8px; cursor: pointer;
@@ -933,17 +938,22 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 .mw-sheetgrab { flex: none; width: 40px; height: 4px; border-radius: 999px;
   margin: 10px auto 0; background: var(--mw-edge); }
 
-/* ---- 看图器：唯一固定深色的地方。系统色，不跟随宿主主题，不写色值 */
+/* ---- 看图器：唯一固定深色的地方。系统色，不跟随宿主主题，不写色值。
+   画廊：大图区（并排对比 / 滑动对比 / 只看结果）+ 下方一条可横向滑动的缩略图带；
+   动作竖排贴在右侧。右轨是半透明底、绝对定位、垂直居中，高度封顶在可视区内，
+   大图区留出同样宽的右内边距，所以永远压不到图，首尾也裁不到。 */
 .mw-viewer { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none;
   max-height: none; margin: 0; padding: 0; border: none; color-scheme: dark;
   background: Canvas; color: CanvasText; font-size: 14px; }
 .mw-viewer[open] { display: flex; flex-direction: column; }
 .mw-viewer::backdrop { background: Canvas; overflow: hidden; overscroll-behavior: contain; }
 .mw-viewer:modal { overscroll-behavior: contain; }
-.mw-viewerbody { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.mw-viewerbody { position: relative; flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column; }
+/* 右边 140px 是给竖排工具栏让出来的：工具条贴着右边，图永远落在它左边 */
 .mw-stage { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden;
-  display: flex; align-items: center; justify-content: center; padding: 12px 16px;
-  touch-action: none; cursor: grab; }
+  display: flex; align-items: center; justify-content: center;
+  padding: 12px 140px 12px 16px; touch-action: none; cursor: grab; }
 .mw-stage.dragging { cursor: grabbing; }
 .mw-stage.actual { overflow: auto; }
 .mw-zoom { width: 100%; height: 100%; display: flex; align-items: center;
@@ -954,19 +964,88 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 .mw-viewerimg.actual { max-width: none; max-height: none; border-radius: 0; }
 .mw-stage .mw-imgfallback { background: color-mix(in oklab, CanvasText 8%, Canvas);
   color: GrayText; border-radius: 12px; min-height: 160px; min-width: 240px; }
-.mw-cmprow { flex: 1 1 auto; min-height: 0; display: flex; gap: 12px; padding: 12px 16px;
-  overflow: hidden; }
-.mw-cmpcol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
-.mw-cmpcol .mw-stage { width: 100%; padding: 0; }
-.mw-cmpcap { flex: none; font-size: 12px; color: GrayText; padding-top: 6px; text-align: center; }
+/* 缩略图带：横向一条，不换行；窄屏可左右滑。右内边距同样让开工具栏。 */
+.mw-strip { flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 8px 140px 12px 16px; overflow-x: auto; overflow-y: hidden;
+  overscroll-behavior-x: contain; scroll-snap-type: x proximity;
+  scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
+.mw-vthumb { position: relative; flex: 0 0 auto; width: 64px; height: 64px; padding: 0; cursor: pointer;
+  box-sizing: border-box; border: 2px solid transparent; border-radius: 10px;
+  overflow: hidden; background: ButtonFace; scroll-snap-align: center; }
+.mw-vthumb[aria-current='true'] { border-color: CanvasText; }
+.mw-vthumb:focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
+.mw-vthumb img { width: 100%; height: 100%; object-fit: cover; display: block;
+  user-select: none; -webkit-user-drag: none; }
+.mw-vthumb .mw-imgfallback { position: absolute; inset: 0; min-height: 0; font-size: 10px; }
+/* 工具条：绝对定位贴右侧，竖向一列；半透明底，图从下面经过也看得见。 */
+.mw-viewerbar { position: absolute; inset-inline-end: 12px; z-index: 3;
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  /* 一圈 8px：上下留白与左右一致，居中才真是视觉居中 */
+  width: 120px; box-sizing: border-box; padding: 8px;
+  border: 1px solid color-mix(in oklab, CanvasText 22%, Canvas);
+  border-radius: 16px; background: color-mix(in oklab, Canvas 82%, transparent);
+  overflow-y: auto; overscroll-behavior: contain; -webkit-app-region: no-drag; }
+/* 垂直居中 + 高度封顶：绝对定位又不写固定高度，就必须自己把上下沿收住——
+   只用 top/bottom 拉伸（旧写法）时内容一多就顶出可视区，最上面的页码被切掉。
+   这里 top 50% 再回拉一半，高度封顶「可视区 - 32px」，上下各留 16px。 */
+.mw-vrail-center { inset-block-start: 50%; transform: translateY(-50%);
+  max-height: calc(100% - 32px); }
+/* 页码/张数：右轨的第一件事，贴在轨道顶部。滚动时也钉在顶上，
+   而且滚动内容从它下面经过，所以「第 3 / 6 张」永远完整可读。
+   不写 nowrap、不写 ellipsis：张数多到一行放不下时换行，而不是被切掉。 */
+.mw-vpage { position: sticky; inset-block-start: 0; z-index: 2; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  padding: 2px 4px 6px; font-size: 11px; line-height: 1.3; text-align: center;
+  color: CanvasText; font-variant-numeric: tabular-nums;
+  background: color-mix(in oklab, Canvas 88%, transparent); border-radius: 8px; }
+.mw-vpageshort { display: none; }
+.mw-vbtn { font: inherit; font-size: 12px; cursor: pointer; min-height: 28px; min-width: 28px;
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center;
+  padding: 4px 10px; border-radius: 10px; white-space: nowrap; background: ButtonFace;
+  color: ButtonText; border: 1px solid color-mix(in oklab, CanvasText 30%, Canvas); }
+.mw-vbtn:hover { border-color: color-mix(in oklab, CanvasText 60%, Canvas); }
+.mw-vbtn:disabled { color: GrayText;
+  border-color: color-mix(in oklab, CanvasText 15%, Canvas); }
+.mw-viewer :is(button, a):focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
+.mw-zoomgroup { display: flex; align-items: center; gap: 4px; }
+.mw-zoomgroup .mw-vbtn { min-width: 28px; padding: 4px 6px; }
+.mw-zoomval { flex: 1 1 auto; min-width: 0; font-size: 11px; color: GrayText;
+  text-align: center; font-variant-numeric: tabular-nums; }
+/* 这张图能做的动作竖排在右轨里，不藏在菜单里：下载、实际像素、归档、删除。 */
+.mw-vgroup { display: flex; flex-direction: column; gap: 6px; }
+.mw-vgroup .mw-vbtn { width: 100%; }
+.mw-viewer a.mw-vbtn { display: inline-flex; align-items: center; text-decoration: none; }
+.mw-vbtn.danger { color: #ff9c9c;
+  border-color: color-mix(in oklab, #ff9c9c 55%, Canvas); }
+.mw-vbtn.danger:hover { border-color: #ff9c9c; }
+.mw-viewerhint { font-size: 11px; line-height: 1.4; color: GrayText; }
+/* 三种显示方式（并排对比 / 滑动对比 / 只看结果）是同一组单选：容器带 role="group"，
+   每颗按钮带 aria-pressed。选中态从 ARIA 属性来，样式再叠一层填充 + 内描边 + 加粗，
+   所以黑白打印、色弱、强制配色下都分得出选中，不只靠颜色。 */
+.mw-vcmpgroup { display: flex; flex-direction: column; gap: 6px; }
+.mw-vcmpgroup .mw-vbtn { width: 100%; }
+.mw-vbtn.on, .mw-vbtn[aria-pressed='true'] {
+  background: color-mix(in oklab, CanvasText 18%, Canvas);
+  border-color: color-mix(in oklab, CanvasText 62%, Canvas);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, CanvasText 45%, Canvas);
+  font-weight: 600; }
+/* 没有原图时替代对比按钮的那句话：说清楚为什么不能对比，而不是留个灰按钮。 */
+.mw-vnoRef { flex: none; font-size: 11px; line-height: 1.4; color: GrayText;
+  text-align: center; overflow-wrap: break-word; }
+/* 并排对比：参考图与结果各占一列、等宽，图都 contain，谁也不会被裁。 */
+.mw-cmprow { display: flex; gap: 12px; width: 100%; height: 100%; min-height: 0; }
+.mw-cmpcol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column;
+  min-height: 0; }
+.mw-cmpcol .mw-zoom { flex: 1 1 auto; min-height: 0; height: auto; }
+.mw-cmpcap { flex: none; padding-top: 6px; font-size: 12px; color: GrayText;
+  text-align: center; }
 /* 滑动对比：两层必须落在**同一个矩形**里，否则两张图各算各的比例，
    一分就错位。矩形由结果图的尺寸在 JS 里算好（见 wipeBox），两层都用
    cover 填满它，比例不同时被裁的是参考图，不是对齐。 */
 .mw-wipebox { position: relative; width: 100%; height: 100%; }
 .mw-wipebox img { position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: cover; user-select: none; -webkit-user-drag: none; border-radius: 12px; }
-/* A failed photo renders a message node, which must stay inside the rectangle
-   instead of pushing the box taller. */
+/* 参考图读不出来时留下的是提示节点，它必须留在矩形里，不能把盒子撑高。 */
 .mw-wipebox .mw-imgfallback { position: absolute; inset: 0; min-width: 0; min-height: 0;
   font-size: 12px; text-align: center; }
 .mw-wipeover { position: absolute; inset: 0; display: block; overflow: hidden; }
@@ -979,39 +1058,30 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
   height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; border: 2px solid Canvas;
   background: color-mix(in oklab, CanvasText 92%, Canvas); }
 .mw-divider:focus-visible { outline: 2px solid CanvasText; outline-offset: 3px; }
-/* 标签放在照片下沿、贴左右轨，绝不压在照片上 */
-.mw-captionrow { flex: none; display: flex; align-items: baseline; gap: 12px;
-  padding: 6px 16px 0; font-size: 12px; color: GrayText; }
-.mw-captionrow > :first-child { flex: 1 1 0; min-width: 0; }
-.mw-captionrow > :last-child { flex: 1 1 0; min-width: 0; text-align: right; }
-.mw-viewerbar { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 10px 16px 14px;
-  border-top: 1px solid color-mix(in oklab, CanvasText 18%, Canvas);
-  background: Canvas; -webkit-app-region: no-drag; }
-.mw-vbtn { font: inherit; font-size: 12px; cursor: pointer; min-height: 28px; min-width: 28px;
-  box-sizing: border-box;
-  padding: 4px 10px; border-radius: 10px; white-space: nowrap; background: ButtonFace;
-  color: ButtonText; border: 1px solid color-mix(in oklab, CanvasText 30%, Canvas); }
-.mw-vbtn:hover { border-color: color-mix(in oklab, CanvasText 60%, Canvas); }
-.mw-vbtn:disabled { color: GrayText;
-  border-color: color-mix(in oklab, CanvasText 15%, Canvas); }
-.mw-viewer :is(button, a):focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
-.mw-zoomgroup { display: inline-flex; align-items: center; gap: 2px; }
-.mw-zoomgroup .mw-vbtn { min-width: 28px; padding: 4px 6px; }
-/* 四个字的模式按钮需要比「+/−」宽一点，否则挤在一起 */
-.mw-comparegroup .mw-vbtn { padding: 4px 11px; }
-/* 当前所在的对比方式：填充 + 文案加深，而不是只换个浅灰 */
-.mw-vbtn.on { background: color-mix(in oklab, CanvasText 16%, Canvas);
-  border-color: color-mix(in oklab, CanvasText 55%, Canvas); font-weight: 600; }
-.mw-zoomval { font-size: 12px; color: GrayText; min-width: 44px; text-align: center;
-  font-variant-numeric: tabular-nums; }
-/* 这张图能做的动作全部平铺在这一行，不藏在菜单里：下载、新窗口、实际像素、归档、删除。 */
-.mw-vgroup { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mw-viewer a.mw-vbtn { display: inline-flex; align-items: center; text-decoration: none; }
-.mw-vbtn.danger { color: #ff9c9c;
-  border-color: color-mix(in oklab, #ff9c9c 55%, Canvas); }
-.mw-vbtn.danger:hover { border-color: #ff9c9c; }
-.mw-viewerhint { font-size: 12px; color: GrayText; margin-left: auto; }
+/* 右轨只在窄屏折成图标：文字标签留给读屏，图形给眼睛；按钮上另有 title。 */
+.mw-vglyph { display: none; }
+.mw-vglyph::before { content: attr(data-glyph); font-size: 16px; line-height: 1; }
+@media (max-width: 640px) {
+  .mw-stage { padding: 8px 84px 8px 8px; }
+  .mw-strip { padding: 6px 8px 10px; margin-inline-end: 84px; gap: 6px; }
+  .mw-vthumb { width: 52px; height: 52px; }
+  .mw-viewerbar { width: auto; inset-inline-end: 6px; padding: 4px; gap: 4px;
+    max-height: calc(100% - 16px); }
+  .mw-viewerbar .mw-vbtn { width: 36px; min-width: 36px; min-height: 36px;
+    height: 36px; padding: 0; font-size: 14px; }
+  .mw-viewerbar .mw-zoomgroup .mw-vbtn { width: 28px; min-width: 28px; }
+  .mw-zoomgroup .mw-zoomval, .mw-viewerhint { display: none; }
+  /* 窄屏：对比按钮折成图标（title 里有全文），页码不许藏，缩成「3 / 6」。 */
+  .mw-vpage { font-size: 11px; padding: 0 0 4px; }
+  .mw-vpagefull { display: none; }
+  .mw-vpageshort { display: inline; }
+  /* 并排对比在窄屏竖着放：一列参考图、一列结果，图的宽度才是可用的。 */
+  .mw-cmprow { flex-direction: column; gap: 6px; }
+  .mw-cmpcap { padding-top: 2px; font-size: 11px; }
+  .mw-vlabel { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  .mw-vglyph { display: inline; }
+}
 
 @media (max-width: 900px) {
   /* Stacked into one column, the page scrolls as a whole — so the button pins
@@ -1250,27 +1320,17 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           }
         }, [])
 
-        const [scenario, setScenario] = React.useState('text')
+        // 打开面板默认停在「拿一张图精修」：多数人是手上先有一张图。
+        const [scenario, setScenario] = React.useState('retouch')
         const [caps, setCaps] = React.useState(null)
         const [capsLoading, setCapsLoading] = React.useState(true)
         const [capsError, setCapsError] = React.useState('')
-        const [presets, setPresets] = React.useState([])
-        const [presetsError, setPresetsError] = React.useState('')
 
-        // Three scenarios, three drafts. Switching scenario must never eat what
-        // was already typed in the other one.
-        const [drafts, setDrafts] = React.useState({ text: '', retouch: '', combine: '' })
+        // 两个场景，两份草稿。切换场景不能吃掉另一份里已经写下的字。
+        const [drafts, setDrafts] = React.useState({ text: '', retouch: '' })
+        // 精修只用一张图：再选一次就是换掉现在这张，不是追加。
         const [refs, setRefs] = React.useState([])
-        const [presetId, setPresetId] = React.useState('')
-        // 换背景的四个选项之一（让人物站到照片里、纯色底、证件照底、一句话说个地方）。
-        // 其余处理方式没有选项，这个值就是空。
-        const [variant, setVariant] = React.useState('')
-        // 重做/填回时，记录里的处理方式可能已经被撤掉了：清空它，并在界面上
-        // 说一句，而不是报错或者悄悄换成别的。
-        const [presetDropped, setPresetDropped] = React.useState(false)
-        // 合并模式下缺的参考：三个都能留空，填了才随提交发出去。
-        const [missingDraft, setMissingDraft] = React.useState(EMPTY_MISSING)
-        // 文生图的「按模板填」：默认关＝直发，写什么发什么。
+        // 文生图的「按模板填」：默认关＝写什么发什么。
         const [templateOn, setTemplateOn] = React.useState(false)
         const [templateDraft, setTemplateDraft] = React.useState(EMPTY_TEMPLATE)
         const [avoid, setAvoid] = React.useState('')
@@ -1303,7 +1363,6 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         const toastTimer = React.useRef(0)
         const [pollError, setPollError] = React.useState('')
         const [previewText, setPreviewText] = React.useState('')
-        const [previewBusy, setPreviewBusy] = React.useState(false)
         const [submitting, setSubmitting] = React.useState(false)
         // 重做 fetches the photos of a finished edit back from disk, so it takes
         // a moment: one at a time, and the button says so while it runs.
@@ -1319,29 +1378,32 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         const [confirmDelete, setConfirmDelete] = React.useState(null)
         const [confirmFavorite, setConfirmFavorite] = React.useState(null)
         const [pasteHint, setPasteHint] = React.useState('')
-        // Ship the user's own wording as the whole instruction: no preset line,
-        // no role sentence, no frozen list. On by default, because that is what
-        // "I wrote this, send it" means. Not persisted: a reload is the same.
-        const [verbatim, setVerbatim] = React.useState(true)
         const lastSubmit = React.useRef(null)
 
         const [assistBusy, setAssistBusy] = React.useState(false)
         const [assistOut, setAssistOut] = React.useState(null)
         const [assistError, setAssistError] = React.useState('')
 
-        // Full-screen viewer: { list, index }. The list is captured at open
+        // Full-screen gallery: { list, index }. The list is captured at open
         // time so arrow navigation stays predictable while a new job lands.
         const [viewer, setViewer] = React.useState(null)
         const [viewerActual, setViewerActual] = React.useState(false)
+        // 显示方式：默认就是并排对比（有原图时）；滑动对比把两张叠在一起比，
+        // 只看结果就是一张大图。
         const [viewerMode, setViewerMode] = React.useState('single')
         const [compareLayout, setCompareLayout] = React.useState('side')
+        // 滑动对比的分界线位置，0–100 的百分比。
         const [cut, setCut] = React.useState(50)
         const [zoom, setZoom] = React.useState(1)
         const [pan, setPan] = React.useState({ x: 0, y: 0 })
         const [dragging, setDragging] = React.useState(false)
         const zoomRef = React.useRef(1)
         const stageRef = React.useRef(null)
+        const stripRef = React.useRef(null)
         const wipeRef = React.useRef(null)
+        const fitRef = React.useRef(null)
+        // 「只看结果」是被逼的还是用户自己选的：被逼的那种，换回有原图的图要恢复。
+        const forcedSingleRef = React.useRef(false)
         const dragRef = React.useRef(null)
         const closeViewerRef = React.useRef(null)
         const deleteCancelRef = React.useRef(null)
@@ -1379,49 +1441,61 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           setPan({ x: 0, y: 0 })
         }
 
-        /** How many originals this result can show: own copies first, then the task's. */
-        function refCountFor(item) {
-          if (!item) return 0
-          const files = Array.isArray(item.refFiles) ? item.refFiles.filter(Boolean) : []
-          if (files.length > 0) return files.length
-          const job = recentJobs.find((entry) => entry.id && entry.id === item.queueJobId)
-          return job && Array.isArray(job.refUrls) ? job.refUrls.filter(Boolean).length : 0
-        }
-
         function openViewer(list, index) {
           const item = list[index]
-          const hasRefs = refCountFor(item) > 0
+          // 有原图就直接进对比：用户要的是「改之前 / 改之后」并排看。
+          const hasRefs = refCopyUrlsOf(item).length > 0
           setViewer({ list, index })
           setViewerActual(false)
           resetZoom()
-          // An edited photo is almost always checked against its source, so
-          // open straight into the comparison and let the user switch back.
+          forcedSingleRef.current = false
           setViewerMode(hasRefs ? 'compare' : 'single')
+          setCompareLayout('side')
           setCut(50)
         }
 
-        /** Open straight into one of the two comparison layouts. */
-        function openCompare(list, index, layout) {
-          openViewer(list, index)
-          setViewerMode('compare')
-          setCompareLayout(layout)
+        /**
+         * 换一张时按这张有没有原图调整显示方式：没原图就只能是「只看结果」，
+         * 但那是被逼的——翻回有原图的那张会自己恢复对比，不用再点一次。
+         */
+        function syncModeFor(item) {
+          const hasRefs = refCopyUrlsOf(item).length > 0
+          if (!hasRefs) {
+            if (viewerMode === 'compare') forcedSingleRef.current = true
+            setViewerMode('single')
+            return
+          }
+          if (forcedSingleRef.current) {
+            forcedSingleRef.current = false
+            setViewerMode('compare')
+          }
         }
 
-        function stepViewer(delta) {
-          setViewer((current) => {
-            if (!current || current.list.length === 0) return current
-            const next = (current.index + delta + current.list.length) % current.list.length
-            return { list: current.list, index: next }
-          })
+        /** 画廊里点一张缩略图：换大图，缩放回到 1 倍（否则上一张的放大跟着走）。 */
+        function showViewerIndex(index) {
+          const entry = viewer && viewer.list[index]
+          setViewer((current) => (current ? { list: current.list, index } : current))
+          syncModeFor(entry)
           resetZoom()
         }
 
-        // ---- archive: hidden results, reachable from one entry
-        const [archivedOpen, setArchivedOpen] = React.useState(false)
+        function stepViewer(delta) {
+          if (!viewer || viewer.list.length === 0) return
+          const next = (viewer.index + delta + viewer.list.length) % viewer.list.length
+          syncModeFor(viewer.list[next])
+          setViewer({ list: viewer.list, index: next })
+          resetZoom()
+        }
+
+        // ---- 右侧两栏：我的作品 / 归档箱。默认停在「我的作品」。
+        // 归档只是隐藏，不是删除；切到归档箱才去读它（省一次请求）。
+        const [pane, setPane] = React.useState('works')
         const [archivedItems, setArchivedItems] = React.useState([])
         const [archivedCount, setArchivedCount] = React.useState(0)
         const [archivedBusy, setArchivedBusy] = React.useState(false)
         const [archivedError, setArchivedError] = React.useState('')
+        const worksTabRef = React.useRef(null)
+        const archiveTabRef = React.useRef(null)
 
         // ---- saved prompts
         const [favorites, setFavorites] = React.useState([])
@@ -1433,6 +1507,14 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         // A saved prompt is filed under a name: the list shows the name, so a
         // bare sentence would be the only thing on screen for every row.
         const [favoriteTitle, setFavoriteTitle] = React.useState('')
+        // ---- 管理常用提示词：排序、新增、改名、改内容、删除
+        // 顺序是本机偏好（见 readFavoriteOrder）；其余动作都落回服务端。
+        const [favoriteOrder, setFavoriteOrder] = React.useState(readFavoriteOrder)
+        const [favoritesManageOpen, setFavoritesManageOpen] = React.useState(false)
+        const [favoriteNewTitle, setFavoriteNewTitle] = React.useState('')
+        const [favoriteNewText, setFavoriteNewText] = React.useState('')
+        // 正在改哪一条的哪个字段：{ key, field: 'title' | 'text', value }
+        const [favoriteEdit, setFavoriteEdit] = React.useState(null)
 
         // ---- 配置搬家：导出成一个文件带走，换设备时导入回来
         // The picked file waits here as data until 确认覆盖 is pressed twice, so
@@ -1516,8 +1598,10 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
               method: 'POST',
               body: { title, text, mode: target === 'text' ? 'text2image' : 'image2image' },
             })
-            setFavorites(Array.isArray(data.items) ? data.items : [])
+            const items = Array.isArray(data.items) ? data.items : []
+            setFavorites(items)
             if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
+            if (!data.renamed && !data.duplicate) rememberNewFavorite(items, text)
             setFavoriteTitle('')
             notify(data.renamed ? '已给这条补上名字' : data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
           } catch (err) {
@@ -1534,6 +1618,14 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
             const left = Array.isArray(data.items) ? data.items : []
             setFavorites(left)
             if (!left.some((item) => item.id === favoritePicked)) setFavoritePicked('')
+            // 删掉的这一条不该在本地顺序里留一个空位。
+            const gone = favoriteKeys().filter((key) => !left.some((item) => favoriteKey(item) === key))
+            setFavoriteOrder((current) => {
+              const next = current.filter((key) => gone.indexOf(key) < 0)
+              writeFavoriteOrder(next)
+              return next
+            })
+            notify('已删掉这一条')
           } catch (err) {
             setFavoritesError(err.message)
           } finally {
@@ -1541,10 +1633,222 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           }
         }
 
-        function toggleArchive() {
-          const next = !archivedOpen
-          setArchivedOpen(next)
-          if (next) refreshArchived()
+        // ------------------------------------------------- 管理常用提示词
+        //
+        // 宿主只认三件事：新增（POST /favorites）、删除（POST /favorites/remove）、
+        // 给没名字的条目补名（同一句原话再 POST 一次 /favorites）。所以这里：
+        //   · 排序 → 只存在本机（localStorage），不动服务端；
+        //   · 改名 → 用"同一句原话 + 新名字"再 POST 一次；
+        //   · 改内容 → 服务端没有"改"这个动作，按"先存新的、再删旧的"两步走。
+
+        const favoritesOrdered = React.useMemo(() => {
+          const rank = new Map()
+          favoriteOrder.forEach((key, index) => rank.set(key, index))
+          return favorites.slice().sort((a, b) => {
+            const ra = rank.has(favoriteKey(a)) ? rank.get(favoriteKey(a)) : Number.MAX_SAFE_INTEGER
+            const rb = rank.has(favoriteKey(b)) ? rank.get(favoriteKey(b)) : Number.MAX_SAFE_INTEGER
+            return ra - rb
+          })
+        }, [favorites, favoriteOrder])
+
+        /** 这条常用提示词在本机顺序里的名字：有 id 用 id，旧条目退回名字/原话。 */
+        function favoriteKey(item) {
+          if (!item) return ''
+          return String(item.id || item.title || item.text || '')
+        }
+
+        /** 当前列表的顺序，作为一次移动的起点。 */
+        function favoriteKeys() {
+          return favoritesOrdered.map(favoriteKey).filter(Boolean)
+        }
+
+        /** 上移 / 下移一位：顺序是本机偏好，改完立刻写进本机存储。 */
+        function moveFavorite(key, delta) {
+          const keys = favoriteKeys()
+          const index = keys.indexOf(key)
+          const target = index + delta
+          if (index < 0 || target < 0 || target >= keys.length) return
+          const next = keys.slice()
+          const held = next[index]
+          next[index] = next[target]
+          next[target] = held
+          setFavoriteOrder(next)
+          writeFavoriteOrder(next)
+        }
+
+        /**
+         * 新存的一条排在本机顺序的最前面：否则它会被排到所有"有座次"的条目后面，
+         * 用户刚存的东西反而要翻到最后才找得到。
+         */
+        function rememberNewFavorite(items, text) {
+          if (!favoriteOrder.length) return
+          const created = (Array.isArray(items) ? items : []).find(
+            (entry) => String(entry.text || '') === String(text || ''),
+          )
+          if (!created) return
+          const key = favoriteKey(created)
+          setFavoriteOrder((current) => {
+            const next = [key].concat(current.filter((item) => item !== key))
+            writeFavoriteOrder(next)
+            return next
+          })
+        }
+
+        function openFavoritesManager() {
+          setFavoritesError('')
+          setFavoriteEdit(null)
+          setFavoriteNewTitle('')
+          setFavoriteNewText('')
+          setFavoritesManageOpen(true)
+          loadFavorites()
+        }
+
+        /** 面板里新增一条：名字和内容都要有，存完列表按服务端返回的来。 */
+        async function addFavoriteFromManager() {
+          const title = favoriteNewTitle.trim()
+          const text = favoriteNewText.trim()
+          if (!title) {
+            setFavoritesError('先给这条起个名字')
+            return
+          }
+          if (!text) {
+            setFavoritesError('先把这条提示词写出来')
+            return
+          }
+          setFavoritesBusy(true)
+          setFavoritesError('')
+          try {
+            const data = await call('/favorites', {
+              method: 'POST',
+              body: { title, text, mode: scenario === 'text' ? 'text2image' : 'image2image' },
+            })
+            const items = Array.isArray(data.items) ? data.items : []
+            setFavorites(items)
+            if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
+            if (!data.duplicate) rememberNewFavorite(items, text)
+            setFavoriteNewTitle('')
+            setFavoriteNewText('')
+            notify(data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
+          } catch (err) {
+            setFavoritesError(err.message)
+          } finally {
+            setFavoritesBusy(false)
+          }
+        }
+
+        /**
+         * 改名：先按"同一句原话再存一次"走服务端的补名逻辑。宿主只给没名字的
+         * 条目补名，已经有了名字的这条会原样返回——那时改成"先删旧的、再存新的"，
+         * 内容一个字不动，只把名字换掉。两步都失败就如实说，不假装改成了。
+         */
+        async function renameFavorite(item, value) {
+          const title = String(value || '').trim()
+          if (!title) {
+            setFavoritesError('名字不能空着')
+            return
+          }
+          setFavoritesBusy(true)
+          setFavoritesError('')
+          const mode = item.mode || (scenario === 'text' ? 'text2image' : 'image2image')
+          const text = String(item.text || '')
+          try {
+            const data = await call('/favorites', { method: 'POST', body: { title, text, mode } })
+            const items = Array.isArray(data.items) ? data.items : []
+            setFavorites(items)
+            if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
+            const same = items.find((entry) => String(entry.text || '') === text)
+            if (same && same.title === title) {
+              setFavoriteEdit(null)
+              notify('已改名')
+              return
+            }
+            if (!item.id) {
+              setFavoritesError('服务端没有接受这次改名，请再试一次')
+              return
+            }
+            // 补名没生效：删掉旧的、按新名字存一条一模一样的内容。
+            await call('/favorites/remove', { method: 'POST', body: { id: item.id } })
+            const added = await call('/favorites', { method: 'POST', body: { title, text, mode } })
+            const after = Array.isArray(added.items) ? added.items : items
+            setFavorites(after)
+            setFavoriteEdit(null)
+            if (after.some((entry) => String(entry.text || '') === text && entry.title === title)) {
+              notify('已改名')
+            } else {
+              setFavoritesError('服务端没有接受这次改名，请再试一次')
+            }
+          } catch (err) {
+            setFavoritesError(err.message)
+          } finally {
+            setFavoritesBusy(false)
+          }
+        }
+
+        /**
+         * 改内容：先按新内容存一条，再把旧的删掉。已经存满 10 条时存不下新的，
+         * 这一句如实说明，而不是删了旧的再失败。
+         */
+        async function updateFavoriteText(item, value) {
+          const text = String(value || '').trim()
+          if (!text) {
+            setFavoritesError('内容不能空着')
+            return
+          }
+          if (text === String(item.text || '')) {
+            setFavoriteEdit(null)
+            return
+          }
+          if (favorites.length >= favoriteLimit) {
+            setFavoritesError('已经存满 ' + favoriteLimit + ' 条，改内容前先删一条')
+            return
+          }
+          setFavoritesBusy(true)
+          setFavoritesError('')
+          try {
+            const mode = item.mode || (scenario === 'text' ? 'text2image' : 'image2image')
+            await call('/favorites', {
+              method: 'POST',
+              body: { title: String(item.title || ''), text, mode },
+            })
+            const data = await call('/favorites/remove', { method: 'POST', body: { id: item.id } })
+            setFavorites(Array.isArray(data.items) ? data.items : [])
+            if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
+            setFavoriteEdit(null)
+            notify('已改好这条的内容')
+          } catch (err) {
+            setFavoritesError(err.message)
+          } finally {
+            setFavoritesBusy(false)
+          }
+        }
+
+        const PANES = ['works', 'archive']
+
+        /**
+         * 切页签：选中即加载。归档箱不再是折叠区，切过去就是它那一栏。
+         */
+        function selectPane(id) {
+          if (id === pane) return
+          setPane(id)
+          if (id === 'archive') refreshArchived()
+          // 换栏从顶部看起，不继承上一栏的滚动位置
+          scrollResultsTop()
+        }
+
+        /** 方向键在页签之间移动（Home/End 到两头）；焦点跟着选中项走。 */
+        function onTabKeyDown(event) {
+          const key = event.key
+          if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return
+          event.preventDefault()
+          const at = Math.max(0, PANES.indexOf(pane))
+          const nextIndex = key === 'Home' ? 0
+            : key === 'End' ? PANES.length - 1
+              : key === 'ArrowRight' ? (at + 1) % PANES.length
+                : (at - 1 + PANES.length) % PANES.length
+          const next = PANES[nextIndex]
+          selectPane(next)
+          const ref = next === 'works' ? worksTabRef : archiveTabRef
+          if (ref.current && typeof ref.current.focus === 'function') ref.current.focus()
         }
 
         function applySettingsDraft(data) {
@@ -1769,7 +2073,7 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
               })
             }
             refreshHistory()
-            if (archivedOpen) refreshArchived()
+            if (pane === 'archive') refreshArchived()
             notify(archived ? '已收进归档，主界面不再显示' : '已从归档移回主列表')
             return true
           } catch (err) {
@@ -1861,12 +2165,6 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           syncJobs()
           loadFavorites()
           loadSettings()
-          call('/presets')
-            .then((data) => {
-              setPresets(Array.isArray(data.presets) ? data.presets : [])
-              setPresetsError('')
-            })
-            .catch((err) => setPresetsError('没能读到预设：' + err.message))
         }, [refreshCaps, refreshHistory, syncJobs, loadFavorites, loadSettings])
 
         React.useEffect(() => {
@@ -1898,17 +2196,31 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           }
           el.addEventListener('wheel', onWheel, { passive: false })
           return () => el.removeEventListener('wheel', onWheel)
-        }, [viewer, viewerActual, viewerMode, compareLayout])
+        }, [viewer, viewerActual])
 
-        // Arrows page (or nudge the divider in swipe mode); +/- zoom. Esc is left
-        // to the native <dialog>, which already handles it.
+        // Keep the selected thumbnail inside the strip: arrows and clicks can
+        // move the selection past the visible slice.
+        React.useEffect(() => {
+          const strip = stripRef.current
+          if (!strip || typeof strip.querySelector !== 'function') return
+          const current = strip.querySelector('[aria-current="true"]')
+          if (current && typeof current.scrollIntoView === 'function') {
+            current.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+          }
+        }, [viewer && viewer.index])
+
+        // 左右方向键翻页（滑动对比时微调分界线）；+/- 缩放。Esc 交给原生 <dialog>，不另写一套。
         React.useEffect(() => {
           if (!viewer) return undefined
           const current = viewer.list[Math.min(viewer.index, viewer.list.length - 1)]
           const onKey = (event) => {
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
               const dir = event.key === 'ArrowRight' ? 1 : -1
-              if (viewerMode === 'compare' && compareLayout === 'wipe' && refCountFor(current) > 0) {
+              if (
+                viewerMode === 'compare' &&
+                compareLayout === 'wipe' &&
+                refCopyUrlsOf(current).length > 0
+              ) {
                 event.preventDefault()
                 setCut((value) => Math.min(100, Math.max(0, value + dir * 4)))
               } else if (viewer.list.length > 1) {
@@ -1976,49 +2288,12 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           }
         }, [effectiveSize, multiple, maxEdge])
 
-        const selectedPreset = presets.find((preset) => preset.id === presetId) || null
-        // 处理方式自带的业务选项（目前只有「换背景」有四个）。选中的那一个决定
-        // 下面显示哪个说明框，以及要不要第二张图。
-        const presetChoices = selectedPreset && Array.isArray(selectedPreset.choices)
-          ? selectedPreset.choices
-          : []
-        const activeVariant = presetChoices.length > 0
-          ? (presetChoices.some((choice) => choice.id === variant) ? variant : presetChoices[0].id)
-          : ''
-        // 精修里的第 2 张图什么时候真的用得上：换背景只有选「换成这张照片的
-        // 背景」才算数；没有业务选项的处理方式，看它自己写没写要一张背景/衣服。
-        const wantsExtraRef = Boolean(
-          selectedPreset &&
-            (presetChoices.length > 0
-              ? activeVariant === 'photo' ||
-                // 已经放了两张、又没写描述：这就是「用这张照片当背景」，不必再提
-                // 「这张用不上」——默认的「用一句话说个地方」只是还没被改掉。
-                (presetChoices.some((choice) => choice.id === 'photo') && refs.length > 1)
-              : ['background', 'outfit'].some(
-                  (role) =>
-                    (Array.isArray(selectedPreset.needs) && selectedPreset.needs.indexOf(role) >= 0) ||
-                    (Array.isArray(selectedPreset.optional) && selectedPreset.optional.indexOf(role) >= 0),
-                )),
-        )
-        const unusedExtraRef = scenario === 'retouch' && !verbatim && refs.length > 1 && !wantsExtraRef
-        // 说明框的标签跟着处理方式走：换背景里选「用一句话说个地方」才需要填文字，
-        // 其余处理方式给一个可以留空的说明框。标签与占位都用预设给的原文，界面
-        // 不改写。文字一律走现有的 note 字段。
-        const focusInput = selectedPreset && selectedPreset.focusLabel &&
-          (presetChoices.length === 0 || activeVariant === 'describe')
-          ? {
-              label: selectedPreset.focusLabel,
-              placeholder: selectedPreset.focusPlaceholder || '',
-            }
-          : null
         const templateFilled = Boolean(
           templateDraft.hero.trim() || templateDraft.look.trim() || templateDraft.scene.trim() ||
             templateDraft.text.trim() || templateDraft.mood !== TEMPLATE_MOOD_DEFAULT,
         )
-        const missingFilled = Boolean(
-          missingDraft.person.trim() || missingDraft.place.trim() || missingDraft.action.trim(),
-        )
-        const refLimit = scenario === 'retouch' ? 2 : MAX_COMBINE_REFS
+        // 精修只用一张图：换一次就是换掉这张，所以没有"第 2 张"这回事。
+        const refLimit = 1
         const refCount = scenario === 'text' ? 0 : refs.length
         const expected = estimateSeconds(effectiveSize, refCount, scenario === 'text' ? batch : 1)
         const tooSlow = !queueMode && expected * 1000 > timeoutMs * 0.95
@@ -2053,12 +2328,10 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         const taskLabel = running > 0 ? running + ' 个任务 · ' + runningPercent + '%' : '任务'
         const connTone = capsLoading ? '' : imageOk ? 'ok' : 'bad'
         const connLabel = capsLoading ? '检查中' : imageOk ? '已连接' : '未连接'
-        const keepRefs = !(settingsData && settingsData.settings &&
-          settingsData.settings.keepReferenceCopies === false)
         const jobsAnchor = React.useRef(null)
         const resultsRef = React.useRef(null)
 
-        /** 归档箱很长时用得上：把这一栏滚回顶部。 */
+        /** 换页签时用得上：把这一栏滚回顶部，不继承上一栏的位置。 */
         function scrollResultsTop() {
           const node = resultsRef.current ||
             (typeof document !== 'undefined' && document.querySelector
@@ -2098,184 +2371,93 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           // Edits follow the source photo until the user says otherwise.
           if (id !== 'text' && !ratioTouched.current) setRatio('source')
           if (id === 'text' && ratio === 'source') setRatio('1:1')
-          // 那条「原来的处理方式已经取消」只对刚填回的那一次有意义。
-          setPresetDropped(false)
-          // 处理方式只属于精修：带着它切到别的板块，换背景的选项会跟着混进
-          // 多图的请求里（屏幕上已经看不到它了）。
-          if (id !== 'retouch') {
-            setPresetId('')
-            setVariant('')
-          }
-          const limit = id === 'retouch' ? 2 : MAX_COMBINE_REFS
-          setRefs((current) => {
-            if (current.length <= limit) return current
-            notify('这个方式最多用 ' + limit + ' 张图，超出的已先去掉，可以再重新挑')
-            return current.slice(0, limit)
-          })
         }
 
         /**
-         * 选/取消一个处理方式。换背景的默认选项由宿主给（`defaultVariant`）：
-         * 一张图都没有第二张时，默认是「用一句话说个地方」——先让人能填；
-         * 想用照片就直接加第二张，宿主会按「照片当背景」办。
+         * 精修只用一张图：新来的一张**换掉**现在这张，不是往后追加。
+         * 换掉本身就是正常操作，所以不报错，只用一句轻提示说明发生了什么。
          */
-        function choosePreset(id) {
-          const next = presetId === id ? '' : id
-          setPresetId(next)
+        function replaceRef(ref, replaced) {
+          setRefs([ref])
           setPreviewText('')
-          setPresetDropped(false)
-          const preset = presets.find((item) => item.id === next)
-          const choices = preset && Array.isArray(preset.choices) ? preset.choices : []
-          const preferred = preset && preset.defaultVariant
-          const fallback =
-            preferred && choices.some((choice) => choice.id === preferred) ? preferred : choices[0]?.id
-          // 已经放了两张图、又没写描述时，「换背景」直接取「用这张照片的背景」。
-          const withPhoto = choices.some((choice) => choice.id === 'photo')
-          const pick = withPhoto && refs.length > 1 && fallback === 'describe'
-            ? 'photo'
-            : fallback
-          setVariant(choices.length > 0 ? pick || '' : '')
-          // 换背景要第二张图的时候，它就是新背景，不再让用户自己选。
-          if (choices.length > 0 && refs.length > 1 && refs[1].role !== 'background') {
-            setRefs((current) =>
-              current.map((ref, index) => (index === 1 ? { ...ref, role: 'background' } : ref)),
-            )
-          }
-        }
-
-        function pushRefs(accepted) {
-          if (!accepted || accepted.length === 0) return
-          // 换背景：加了第二张图，默认就从「用一句话说个地方」换成「用这张照片的
-          // 背景」——否则屏幕上会出现「这张用不上」的提示。已经写下的描述不被顶掉。
-          const willHave = Math.min(refs.length + accepted.length, refLimit)
-          if (willHave > 1 && presetChoices.some((choice) => choice.id === 'photo') && activeVariant === 'describe') {
-            setVariant('photo')
-          }
-          setRefs((current) => current.concat(accepted).slice(0, refLimit))
-          setPreviewText('')
+          // 第一次放图时，输出比例跟着原图走（用户自己选过就不再动它）。
+          if (!replaced && !ratioTouched.current) setRatio('source')
         }
 
         async function onPickFiles(event) {
           const files = Array.from(event.target.files || [])
           if (event.target) event.target.value = ''
           if (files.length === 0) return
-          const room = refLimit - refs.length
-          if (room <= 0) {
-            failToast('这个方式最多用 ' + refLimit + ' 张图，先删掉一张再加')
+          const replaced = refs.length > 0
+          const file = files[0]
+          if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+            failToast('这张不是常见图片格式（PNG / JPEG / WebP），换一张试试')
             return
           }
-          const accepted = []
-          const rejected = []
-          let totalBytes = refs.reduce((sum, ref) => sum + (ref.size || 0), 0)
+          if (file.size > MAX_REF_BYTES) {
+            failToast('这张超过 8 MB，先压缩一下再选')
+            return
+          }
+          let dataUrl = ''
+          let dim = { w: 0, h: 0 }
           try {
-            for (const file of files.slice(0, room)) {
-              if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
-                rejected.push(file.name + '（不是常见图片格式）')
-                continue
-              }
-              if (file.size > MAX_REF_BYTES) {
-                rejected.push(file.name + '（超过 8 MB，先压缩一下）')
-                continue
-              }
-              if (totalBytes + file.size > MAX_TOTAL_BYTES) {
-                rejected.push(file.name + '（图片总量太大了）')
-                continue
-              }
-              const dataUrl = await readAsDataUrl(file)
-              totalBytes += file.size
-              const dim = await readImageSize(dataUrl)
-              accepted.push({
-                id: rid(),
-                name: file.name,
-                size: file.size,
-                dataUrl,
-                w: dim.w,
-                h: dim.h,
-                role: refs.length + accepted.length === 0 ? 'subject' : 'background',
-              })
-            }
-            if (files.length > room) rejected.push('超出上限的 ' + (files.length - room) + ' 张')
+            dataUrl = await readAsDataUrl(file)
+            dim = await readImageSize(dataUrl)
           } catch (err) {
             failToast(err.message)
+            return
           }
-          if (accepted.length > 0) {
-            pushRefs(accepted)
-            notify('已加入 ' + accepted.length + ' 张图')
-          }
-          if (rejected.length > 0) failToast('已跳过：' + rejected.join('、'))
+          replaceRef({
+            id: rid(), name: file.name, size: file.size, dataUrl, w: dim.w, h: dim.h,
+          }, replaced)
+          const notes = [replaced ? '已替换为这张图' : '已选好这张图']
+          if (files.length > 1) notes.push('一次只用一张，已用第一张')
+          notify(notes.join('；'))
         }
 
         /**
-         * Pasted images take the exact same road as picked files: same limits,
-         * same place in the list, same role menu, same numbering. The only
-         * difference is that they are redrawn as PNG first, because a webpage
-         * hands over webp/avif (often with transparency) and the service wants
-         * one predictable format.
+         * A pasted picture takes the exact same road as a picked file — one
+         * image, replacing whatever was there — except that it is redrawn as PNG
+         * first, because a webpage hands over webp/avif (often with transparency)
+         * and the service wants one predictable format.
          */
         async function addPastedBlobs(blobs) {
           if (scenario === 'text' || submitting) return
-          const room = refLimit - refs.length
-          if (room <= 0) {
-            failToast('这个方式最多用 ' + refLimit + ' 张图，先删掉一张再贴')
+          if (!blobs || blobs.length === 0) return
+          const replaced = refs.length > 0
+          const blob = blobs[0]
+          if (blob.size > MAX_REF_BYTES) {
+            failToast('这张原图超过 8 MB，先压缩一下')
             return
           }
-          const taken = blobs.slice(0, room)
-          const dropped = blobs.length - taken.length
-          const accepted = []
-          const rejected = []
-          let totalBytes = refs.reduce((sum, ref) => sum + (ref.size || 0), 0)
-          for (let index = 0; index < taken.length; index++) {
-            const blob = taken[index]
-            const label = '第 ' + (index + 1) + ' 张'
-            if (blob.size > MAX_REF_BYTES) {
-              rejected.push(label + '（原图超过 8 MB，先压缩一下）')
-              continue
-            }
-            if (totalBytes + blob.size > MAX_TOTAL_BYTES) {
-              rejected.push(label + '（图片总量太大了）')
-              continue
-            }
-            let png
-            try {
-              png = await bitmapToPng(blob, maxEdge)
-            } catch {
-              rejected.push(label + '（这个格式转不了，可以先存成 PNG 再选文件）')
-              continue
-            }
-            let bytes = dataUrlBytes(png.dataUrl)
-            // A JPEG that was small can become a huge PNG; shrink once instead
-            // of letting the submit fail an hour later.
-            if (bytes > MAX_REF_BYTES) {
-              try {
-                png = await bitmapToPng(blob, Math.round(maxEdge / 2))
-                bytes = dataUrlBytes(png.dataUrl)
-              } catch {
-                /* keep the first attempt and let the check below speak */
-              }
-            }
-            if (bytes > MAX_REF_BYTES) {
-              rejected.push(label + '（转成 PNG 后有 ' + mb(bytes) + '，太大了）')
-              continue
-            }
-            totalBytes += bytes
-            accepted.push({
-              id: rid(),
-              name: '粘贴的图片 ' + (index + 1),
-              size: bytes,
-              dataUrl: png.dataUrl,
-              w: png.w,
-              h: png.h,
-              role: refs.length + accepted.length === 0 ? 'subject' : 'background',
-            })
+          let png
+          try {
+            png = await bitmapToPng(blob, maxEdge)
+          } catch {
+            failToast('这张图转不了格式，可以先存成 PNG 再选文件')
+            return
           }
-          if (accepted.length > 0) pushRefs(accepted)
-          const notes = []
-          if (accepted.length > 0) notes.push('贴入 ' + accepted.length + ' 张图')
-          if (dropped > 0) notes.push('超出的 ' + dropped + ' 张没进来（最多 ' + refLimit + ' 张）')
-          if (rejected.length > 0) notes.push('跳过：' + rejected.join('、'))
-          if (notes.length === 0) return
-          if (accepted.length > 0 && rejected.length === 0 && dropped === 0) notify(notes.join('；'))
-          else failToast(notes.join('；'))
+          let bytes = dataUrlBytes(png.dataUrl)
+          // A JPEG that was small can become a huge PNG; shrink once instead of
+          // letting the submit fail an hour later.
+          if (bytes > MAX_REF_BYTES) {
+            try {
+              png = await bitmapToPng(blob, Math.round(maxEdge / 2))
+              bytes = dataUrlBytes(png.dataUrl)
+            } catch {
+              /* keep the first attempt and let the check below speak */
+            }
+          }
+          if (bytes > MAX_REF_BYTES) {
+            failToast('这张转成 PNG 后有 ' + mb(bytes) + '，太大了')
+            return
+          }
+          replaceRef({
+            id: rid(), name: '粘贴的图片 1', size: bytes, dataUrl: png.dataUrl, w: png.w, h: png.h,
+          }, replaced)
+          const notes = [replaced ? '已替换为这张图' : '已贴入这张图']
+          if (blobs.length > 1) notes.push('一次只用一张，已用第一张')
+          notify(notes.join('；'))
         }
 
         /**
@@ -2356,26 +2538,8 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           await addPastedBlobs(blobs)
         }
 
-        function setRefRole(id, role) {
-          setRefs((current) => current.map((ref) => (ref.id === id ? { ...ref, role } : ref)))
-          setPreviewText('')
-        }
-
         function removeRef(id) {
           setRefs((current) => current.filter((ref) => ref.id !== id))
-          setPreviewText('')
-        }
-
-        function moveRef(index, delta) {
-          setRefs((current) => {
-            const next = current.slice()
-            const target = index + delta
-            if (target < 0 || target >= next.length) return current
-            const tmp = next[index]
-            next[index] = next[target]
-            next[target] = tmp
-            return next
-          })
           setPreviewText('')
         }
 
@@ -2498,49 +2662,23 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
               payload = { kind: 'text', body: { prompt, size: effectiveSize, n: batch, seed } }
             }
           } else {
-            // 改图必须有图可改。只填「缺人物参考」而没有一张图，发出去的是没有底图的编辑，
-            // 服务端会拒；这里直接说清该去哪儿，而不是让人沿一条走不通的路反复试。
+            // 精修要两样东西：一张图，一句想让它怎么变的话。少哪样就说哪样，
+            // 不含糊其辞，也不让人沿一条走不通的路反复试。
             if (refs.length === 0) {
-              setError(
-                scenario === 'retouch'
-                  ? '先选一张要修改的照片'
-                  : '至少放一张图；只想用文字描述，请切到「写一句话出图」',
-              )
+              setError('先选一张图；只想用文字描述，请切到「写一句话出图」')
               return
             }
-            // 精修：既没选处理方式、也没写要求，等于没有任何改动指令，得拦。
-            // 但第二张图被标成「背景/衣服」时，那个用途本身就是指令（和服务端
-            // 同一条规矩）；合并不受这条限制——每张图的用途就是全部内容。
-            const rolesCarryWork = refs.some((ref) => ref.role && ref.role !== 'subject')
-            if (scenario === 'retouch' && !presetId && !editNote.trim() && !rolesCarryWork) {
-              setError('先说想改什么（比如"背景换成海边日落"），或者选一个处理方式')
+            if (!editNote.trim()) {
+              setError('先说想让这张图怎么变，比如"背景换成海边日落"')
               return
             }
-            if (verbatim && !editNote.trim()) {
-              setError('开着「直接发我写的指令」时，这段就是全部内容，不能空着')
-              return
-            }
+            // 最小契约：一张图 + 用户原文 + size + seed。没有预设、没有模板、
+            // 没有用途清单——屏幕上看到的那句话就是发出去的全部。
             payload = {
               kind: 'edit',
               body: {
-                refs: refs.map((ref) => ({ role: ref.role, dataUrl: ref.dataUrl })),
-                // 处理方式只属于精修：换到合并时屏幕上没有它，就不该偷偷带上。
-                presetId: verbatim || scenario !== 'retouch' ? undefined : presetId || undefined,
-                note: editNote.trim() || undefined,
-                // Told explicitly rather than inferred from a missing presetId:
-                // a caller that forgets to strip the preset must not silently
-                // get the template anyway.
-                verbatim: verbatim || undefined,
-                // 换背景的四个选项之一；直发时一个字都不带。
-                variant: verbatim || !activeVariant ? undefined : activeVariant,
-                // 合并模式缺的参考：三个都空就整个字段省掉。
-                missing: verbatim || scenario !== 'combine' || !missingFilled
-                  ? undefined
-                  : {
-                      person: missingDraft.person.trim(),
-                      place: missingDraft.place.trim(),
-                      action: missingDraft.action.trim(),
-                    },
+                prompt: editNote.trim(),
+                refs: refs.map((ref) => ({ dataUrl: ref.dataUrl })),
                 size: effectiveSize,
                 seed,
               },
@@ -2557,39 +2695,23 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           runSubmit(lastSubmit.current)
         }
 
-        async function showPreview() {
-          if (previewBusy) return
+        /**
+         * 「看看会发出去什么」。一直是直发，所以答案就是输入框里的那一段——
+         * 本地就能给，不必再问服务端一次（问出来的只可能是同一句话，
+         * 服务端改了写法反而会和真正发出去的对不上）。
+         */
+        function showPreview() {
           if (refs.length === 0) {
-            setError('先加图片才能预览')
+            setError('先选一张图')
             return
           }
-          setPreviewBusy(true)
-          try {
-            const data = await call('/preview', {
-              method: 'POST',
-              body: {
-                refs: refs.map((ref) => ({ role: ref.role, dataUrl: 'x' })),
-                presetId: verbatim || scenario !== 'retouch' ? undefined : presetId || undefined,
-                note: editNote.trim() || undefined,
-                verbatim: verbatim || undefined,
-                // 预览要和真正发出去的一致，否则「看看我们会怎么告诉模型」
-                // 会漏掉换背景选的是哪一种。
-                variant: verbatim || !activeVariant ? undefined : activeVariant,
-                missing: verbatim || scenario !== 'combine' || !missingFilled
-                  ? undefined
-                  : {
-                      person: missingDraft.person.trim(),
-                      place: missingDraft.place.trim(),
-                      action: missingDraft.action.trim(),
-                    },
-              },
-            })
-            setPreviewText(asSent(data.prompt))
-          } catch (err) {
-            setError(err.message)
-          } finally {
-            setPreviewBusy(false)
+          const said = editNote.trim()
+          if (!said) {
+            setError('先写下想让这张图怎么变')
+            return
           }
+          setError('')
+          setPreviewText(said)
         }
 
         async function runAssist() {
@@ -2598,8 +2720,8 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           setAssistOut(null)
           const isEdit = scenario !== 'text'
           const idea = isEdit ? editNote.trim() : textPrompt.trim()
-          if (!idea && !selectedPreset) {
-            setAssistError(isEdit ? '先写一句你想怎么改' : '先写一句你想画的画面')
+          if (!idea) {
+            setAssistError(isEdit ? '先写一句你想怎么改，助手会帮你写细' : '先写一句你想画的画面')
             return
           }
           setAssistBusy(true)
@@ -2607,12 +2729,7 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
             if (isEdit) {
               const data = await call('/prompt', {
                 method: 'POST',
-                body: {
-                  mode: 'edit-instruction',
-                  idea: idea || (selectedPreset ? selectedPreset.summary : ''),
-                  presetId: presetId || undefined,
-                  roles: refs.map((ref) => ref.role),
-                },
+                body: { mode: 'edit-instruction', idea },
               })
               // Never overwrite what the user typed; offer it for confirmation.
               setAssistOut({ kind: 'edit', text: asSent(data.instruction) })
@@ -2686,118 +2803,52 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           }
         }
 
-        /** The role a photo was given back then, in this panel's own words. */
-        function restoredRole(raw, index) {
-          const wanted = String(raw || '').trim().toLowerCase()
-          const id = REF_ROLE_ALIAS[wanted] || wanted
-          if (REF_ROLE_CHOICES.some((choice) => choice.id === id)) return id
-          // 没记下来、或者记的是旧版本的写法：第 1 张是人物，后面的按背景。
-          return index === 0 ? 'subject' : 'background'
-        }
-
         /** One stored copy, fetched back into the shape the reference list uses. */
-        async function loadRefCopy(url, role) {
+        async function loadRefCopy(url) {
           const res = await fetch(url)
           if (!res.ok) throw new Error('HTTP ' + res.status)
           const blob = await res.blob()
           // The same ceiling a picked file has to pass: what comes back is going
           // to be sent again, and an oversized copy would only be refused an
-          // hour later by the submit. (The 60 MB total can never be reached with
-          // at most two 8 MB photos, so that one is not repeated here.)
+          // hour later by the submit.
           if (blob.size > MAX_REF_BYTES) throw new Error('这张副本超过 8 MB')
           const dataUrl = await readAsDataUrl(blob)
           const dim = await readImageSize(dataUrl)
-          return { id: rid(), name: copyNameOf(url), size: blob.size, dataUrl, w: dim.w, h: dim.h, role }
+          return { id: rid(), name: copyNameOf(url), size: blob.size, dataUrl, w: dim.w, h: dim.h }
         }
 
         /**
-         * Put a recorded 处理方式 back on screen. A preset that this version no
-         * longer offers (the old list had nine, the new one has five) must not
-         * come back as an unselectable ghost or a submit the service refuses —
-         * it is cleared, and one line says so.
-         */
-        function applyRecordedPreset(id, recordedVariant) {
-          const wanted = String(id || '')
-          if (!wanted) {
-            setPresetId('')
-            setVariant('')
-            setPresetDropped(false)
-            return
-          }
-          // 预设列表没读到时无从判断，保留原样，不编一个「已经取消」出来。
-          if (presets.length === 0) {
-            setPresetId(wanted)
-            setVariant(String(recordedVariant || ''))
-            setPresetDropped(false)
-            return
-          }
-          const preset = presets.find((item) => item.id === wanted)
-          if (!preset) {
-            setPresetId('')
-            setVariant('')
-            setPresetDropped(true)
-            return
-          }
-          setPresetId(wanted)
-          const choices = Array.isArray(preset.choices) ? preset.choices : []
-          const recorded = String(recordedVariant || '')
-          // 旧记录没存变体时按现状推：有两张图就是「用这张照片的背景」，否则用
-          // 预设自己的默认（换背景是「用一句话说个地方」）。
-          const guessed = choices.some((choice) => choice.id === 'photo') && refs.length > 1
-            ? 'photo'
-            : preset.defaultVariant
-          setVariant(
-            choices.some((choice) => choice.id === recorded)
-              ? recorded
-              : choices.some((choice) => choice.id === guessed)
-                ? guessed
-                : '',
-          )
-          setPresetDropped(false)
-        }
-
-        /**
-         * Put the photos of a finished edit back into the list. A copy can be
-         * gone by now, so the answer is honest about all, some or none of them.
+         * Put the photo of a finished edit back into the list. 精修 only ever
+         * sends one picture, so only the first copy comes back — and a copy can
+         * be gone by now, so the answer is honest about it.
          */
         async function restoreRefs(item) {
-          // The target scenario is 精修 (see `reuse`), whose own ceiling is two
-          // photos — the same number chooseScenario enforces for it.
-          const limit = 2
           const all = refCopyUrlsOf(item)
-          const wanted = all.slice(0, limit)
+          const wanted = all.slice(0, 1)
           const dropped = all.length - wanted.length
-          const roles = Array.isArray(item.refRoles) ? item.refRoles : []
-          const kept = item.note
-            ? '已把当时的要求、尺寸填回来了；编号不沿用'
-            : '已把尺寸填回来了；当时的要求是预设生成的；编号不沿用'
+          const kept = '已把当时的要求、尺寸填回来了；编号不沿用'
           if (wanted.length === 0) {
-            notify(kept + '；照片需要你重新选一次')
+            notify(kept + '；原来那张图需要你重新选一次')
             return
           }
           notify('正在取回参考图…')
-          // Nothing is cleared up front: the list is replaced only once at least
-          // one copy is in hand, so a result whose copies are all gone cannot
-          // wipe the photos the user already had attached.
-          const restored = []
-          for (let index = 0; index < wanted.length; index += 1) {
-            try {
-              restored.push(await loadRefCopy(wanted[index], restoredRole(roles[index], index)))
-            } catch {
-              // One dead copy must not take the others down with it.
-            }
+          // Nothing is cleared up front: the list is replaced only once a copy is
+          // in hand, so a result whose copies are all gone cannot wipe the photo
+          // the user already had attached.
+          let restored = null
+          try {
+            restored = await loadRefCopy(wanted[0])
+          } catch {
+            restored = null
           }
-          if (restored.length > 0) {
-            setRefs(restored)
+          if (restored) {
+            setRefs([restored])
             setPreviewText('')
           }
-          const missing = wanted.length - restored.length
           const notes = []
-          if (restored.length === 0) notes.push(kept, '照片需要你重新选一次')
-          else if (missing > 0) notes.push('已取回 ' + restored.length + ' 张参考图，还差 ' + missing + ' 张需要你重新选')
-          else if (item.note) notes.push('已把当时的参考图、要求、尺寸填回来了；编号不沿用，这次会重新画')
-          else notes.push('已把参考图、尺寸填回来了；当时的要求是预设生成的；编号不沿用')
-          if (dropped > 0) notes.push('另外 ' + dropped + ' 张没填回来（最多 ' + limit + ' 张）')
+          if (!restored) notes.push(kept, '原来那张图需要你重新选一次')
+          else notes.push('已把当时的参考图、要求、尺寸填回来了；编号不沿用，这次会重新画')
+          if (dropped > 0) notes.push('另外 ' + dropped + ' 张没填回来（精修只用一张图）')
           notify(notes.join('；'))
         }
 
@@ -2816,10 +2867,6 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         }
 
         async function fillReuse(item) {
-          applyRecordedPreset(item.presetId, item.variant)
-          // A result made in the direct-send mode has to come back in it, or its
-          // wording would be wrapped in the template it was written without.
-          setVerbatim(item.verbatim === true)
           if (item.size) {
             // Fill the same table choice back in when it came from the table;
             // anything else goes to the custom field so the size stays exact.
@@ -2847,12 +2894,12 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           if (item.mode === 'image2image') {
             setScenario('retouch')
             if (!ratioTouched.current) setRatio('source')
-            // Prefer the user's own wording: the stored prompt already carries
-            // the preset instruction and would be wrapped again on resubmit.
-            writeDraft('retouch', item.note || '')
-            // The photos are the half of an edit that makes redoing it
-            // possible at all, so they come back too — and the notice says how
-            // many, because a copy may already be gone.
+            // The user's own words: `note` when the record kept them apart from a
+            // composed instruction, `prompt` when the panel sent it as written.
+            writeDraft('retouch', item.note || item.prompt || '')
+            // The photo is the half of an edit that makes redoing it possible at
+            // all, so it comes back too — and the notice says so, because a copy
+            // may already be gone.
             await restoreRefs(item)
           } else {
             setScenario('text')
@@ -2891,31 +2938,12 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 
         async function fillFromJob(job) {
           const request = (job && job.request) || {}
-          const mode = String(request.mode || '')
-          const refCount = Number(request.references) || 0
-          // Only two modes are recorded, and both edit scenarios say
-          // `image2image`: more than two photos can only have come from 合成,
-          // whose own ceiling is five. Everything else is 精修.
-          const target = mode === 'text2image'
-            ? 'text'
-            : mode === 'combine' || refCount > 2
-              ? 'combine'
-              : 'retouch'
+          const target = String(request.mode || '') === 'text2image' ? 'text' : 'retouch'
           setScenario(target)
           setError('')
           notify('')
           setAssistOut(null)
           setPreviewText('')
-          // The switch says whether the stored wording was ever wrapped in a
-          // template, so it comes back with the words themselves.
-          setVerbatim(request.verbatim === true)
-          applyRecordedPreset(request.presetId, request.variant)
-          // 合并模式缺的参考也一起填回来，免得用户再想一遍当时写了什么。
-          setMissingDraft({
-            person: String(request.missing && request.missing.person || ''),
-            place: String(request.missing && request.missing.place || ''),
-            action: String(request.missing && request.missing.action || ''),
-          })
           if (request.size) {
             // The same lookup 重做 does: a table size goes back to the table,
             // anything else into the custom field so the pixels stay exact.
@@ -2942,65 +2970,54 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
             writeDraft('text', request.prompt || '')
           } else {
             if (!ratioTouched.current) setRatio('source')
-            // Prefer the user's own wording: the stored prompt already carries
-            // the preset instruction and would be wrapped again on resubmit.
-            writeDraft(target, request.note || '')
+            // The user's own words: `note` when the record kept them apart from a
+            // composed instruction, `prompt` when the panel sent it as written.
+            writeDraft('retouch', request.note || request.prompt || '')
           }
           setAdvanced(true)
           await refillCopies(job, request, target)
         }
 
         /**
-         * The photos of a failed submit, loaded back into the list. A copy can be
-         * gone by now, so the list is replaced only once at least one is in hand:
-         * an answer of "none" must not wipe what the user already attached.
+         * The photo of a failed submit, loaded back into the list. A copy can be
+         * gone by now, so the list is replaced only once one is in hand: an
+         * answer of "none" must not wipe what the user already attached.
          */
         async function refillCopies(job, request, target) {
-          // 精修 takes two photos, 合成 five — the same ceilings chooseScenario
-          // enforces for them.
-          const limit = target === 'retouch' ? 2 : MAX_COMBINE_REFS
           const notes = [target === 'text'
             ? '已把当时的描述'
-            : request.note ? '已把当时的要求' : '已把当时的预设']
+            : request.note || request.prompt ? '已把当时的要求' : '已把当时的尺寸']
           let restored = 0
           let wanted = 0
           let dropped = 0
           // 文生图 has no reference list at all, so its copies are not touched.
           if (target !== 'text') {
             const all = (Array.isArray(job.refUrls) ? job.refUrls : []).map(copyUrlOf).filter(Boolean)
-            const wantedList = all.slice(0, limit)
+            const wantedList = all.slice(0, 1)
             wanted = wantedList.length
             dropped = all.length - wantedList.length
-            const roles = Array.isArray(request.roles) ? request.roles : []
             if (wanted > 0) {
               notify('正在取回参考图…')
-              const copies = []
-              for (let index = 0; index < wanted; index += 1) {
-                try {
-                  copies.push(await loadRefCopy(wantedList[index], restoredRole(roles[index], index)))
-                } catch {
-                  // One dead copy must not take the others down with it.
-                }
-              }
-              if (copies.length > 0) {
-                setRefs(copies)
+              try {
+                setRefs([await loadRefCopy(wantedList[0])])
                 setPreviewText('')
+                restored = 1
+              } catch {
+                restored = 0
               }
-              restored = copies.length
             }
           }
           if (restored > 0) notes.push('参考图')
           notes.push('尺寸')
           const said = [notes.join('、') + '填回面板']
-          // Photos were part of the request but none came back — either no copy
-          // address survived at all, or every one of them is gone. Either way the
-          // list is not what it was, and the notice says so instead of claiming a
-          // full restore.
+          // A photo was part of the request but none came back — either no copy
+          // address survived at all, or it is gone. Either way the list is not
+          // what it was, and the notice says so instead of claiming a full restore.
           const expected = Number(request.references) || 0
           if (target !== 'text' && restored === 0 && (wanted > 0 || expected > 0)) {
             said.push('参考图没能取回，需要重新选一次')
           }
-          if (dropped > 0) said.push('另外 ' + dropped + ' 张没填回来（最多 ' + limit + ' 张）')
+          if (dropped > 0) said.push('另外 ' + dropped + ' 张没填回来（精修只用一张图）')
           said.push('编号不沿用，改动后点开始即可')
           notify(said.join('；'))
         }
@@ -3011,25 +3028,21 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
             if (!res.ok) throw new Error('HTTP ' + res.status)
             const blob = await res.blob()
             const dataUrl = await readAsDataUrl(blob)
-            const limit = scenario === 'text' ? MAX_COMBINE_REFS : refLimit
-            setRefs((current) =>
-              current
-                .concat([{
-                  id: rid(),
-                  name: item.name,
-                  size: blob.size,
-                  dataUrl,
-                  w: Number((/^(\d+)x(\d+)$/.exec(String(item.size || '')) || [])[1]) || 0,
-                  h: Number((/^(\d+)x(\d+)$/.exec(String(item.size || '')) || [])[2]) || 0,
-                  role: current.length === 0 ? 'subject' : 'background',
-                }])
-                .slice(0, limit),
-            )
+            // 精修只用一张图：换过来就是换掉手上那张。
+            setRefs([{
+              id: rid(),
+              name: item.name,
+              size: blob.size,
+              dataUrl,
+              w: Number((/^(\d+)x(\d+)$/.exec(String(item.size || '')) || [])[1]) || 0,
+              h: Number((/^(\d+)x(\d+)$/.exec(String(item.size || '')) || [])[2]) || 0,
+            }])
+            setPreviewText('')
             if (scenario === 'text') {
               setScenario('retouch')
               if (!ratioTouched.current) setRatio('source')
             }
-            notify('已作为素材加入，可以继续在这张图上改')
+            notify('已换成这张图，可以继续改')
           } catch (err) {
             failToast('加入失败：' + err.message)
           }
@@ -3106,9 +3119,6 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         const fields = []
 
         if (capsError) fields.push(h('div', { key: 'ce', className: 'mw-err' }, capsError))
-        if (presetsError && scenario !== 'text') {
-          fields.push(h('div', { key: 'pe', className: 'mw-err' }, presetsError))
-        }
 
         // ---- scenario ①
         if (scenario === 'text') {
@@ -3174,6 +3184,8 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
               ),
             )
           } else {
+            // 下拉在输入框**上方**：先选一条再落到框里，比先写再往下找更顺手。
+            if (!templateOn) fields.push(favoritesPickerBlock('text'))
             fields.push(
               h(
                 'div',
@@ -3197,9 +3209,8 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                 assistError ? h('div', { className: 'mw-err', style: { marginTop: 8 } }, assistError) : null,
               ),
             )
-            // 常用提示词紧挨着输入框：选一条就填进来，这是最顺手的动作。
             // 模板模式下没有可以「存下来」的那一句（五格各有各的格），不显示。
-            if (!templateOn) fields.push(favoritesBlock('text'))
+            if (!templateOn) fields.push(favoritesSaveBlock('text'))
             fields.push(
               h(
                 'div',
@@ -3215,104 +3226,67 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           }
         }
 
-        // ---- scenario ② / ③
-        if (scenario !== 'text') {
-          const isRetouch = scenario === 'retouch'
+        // ---- scenario ② 拿一张图精修
+        if (scenario === 'retouch') {
           fields.push(
             h(
               'div',
               { key: 'refs', className: 'mw-field' },
-              h(
-                'div',
-                { className: 'mw-label' },
-                isRetouch ? '要修改的照片' : '要合在一起的图片',
-                h('span', { style: { fontWeight: 400 } }, '（' + refs.length + '/' + refLimit + '）'),
-              ),
+              h('div', { className: 'mw-label' }, '要修改的这张图'),
               refs.length === 0
-                ? h(
-                    'button',
-                    { type: 'button', className: 'mw-btn dashed', onClick: () => fileRef.current && fileRef.current.click() },
-                    isRetouch ? '点这里选一张照片' : '点这里选图片（可多选）',
-                  )
+                ? [
+                    h(
+                      'button',
+                      {
+                        key: 'pick', type: 'button', className: 'mw-btn dashed',
+                        onClick: () => fileRef.current && fileRef.current.click(),
+                      },
+                      '先选一张图',
+                    ),
+                    h(
+                      'div',
+                      { key: 'pickhint', className: 'mw-hint' },
+                      '点上面这里选一张，或直接按 Ctrl+V 把截图贴进来。',
+                    ),
+                  ]
                 : h(
                     'div',
                     { className: 'mw-refs' },
-                    refs.map((ref, index) =>
+                    refs.map((ref) =>
                       h(
                         'div',
                         { key: ref.id, className: 'mw-ref' },
                         h(
                           'div',
                           { className: 'thumb' },
-                          h(Img, {
-                            src: ref.dataUrl, alt: '第 ' + (index + 1) + ' 张参考图',
-                            fallback: '第 ' + (index + 1) + ' 张读不出来',
-                          }),
-                          h('span', { className: 'mw-refno' }, '图' + (index + 1)),
+                          h(Img, { src: ref.dataUrl, alt: '要修改的这张图', fallback: '这张图读不出来' }),
+                          h('span', { className: 'mw-refno' }, '这张'),
                         ),
-                        // 精修：第 1 张就是「要修改的这张」，用途由处理方式决定，
-                        // 不再让用户在每张图下面选专业词。直发时连编号以外的
-                        // 说明都不给，写「图1」「图2」即可。
-                        isRetouch
-                          ? index === 0
-                            ? h('div', { className: 'mw-hint', style: { textAlign: 'center' } }, '要修改的这张')
-                            : null
-                          : verbatim
-                            ? null
-                            : h(
-                                'select',
-                                {
-                                  className: 'mw-refrole', value: ref.role,
-                                  title: '这张图用来做什么', 'aria-label': '第 ' + (index + 1) + ' 张用来做什么',
-                                  onChange: (e) => setRefRole(ref.id, e.target.value),
-                                },
-                                REF_ROLE_CHOICES.map((choice) =>
-                                  h('option', { key: choice.id, value: choice.id }, choice.label),
-                                ),
-                              ),
+                        h('div', { className: 'mw-hint', style: { textAlign: 'center' } }, '要修改的这张'),
                         h(
                           'div',
                           { className: 'mw-refops' },
                           h('button', {
-                            type: 'button', className: 'mw-btn tiny', title: '往前挪一位',
-                            'aria-label': '把第 ' + (index + 1) + ' 张往前挪一位',
-                            onClick: () => moveRef(index, -1), disabled: index === 0,
-                          }, '↑'),
-                          h('button', {
-                            type: 'button', className: 'mw-btn tiny', title: '往后挪一位',
-                            'aria-label': '把第 ' + (index + 1) + ' 张往后挪一位',
-                            onClick: () => moveRef(index, 1), disabled: index === refs.length - 1,
-                          }, '↓'),
-                          h('button', {
                             type: 'button', className: 'mw-btn tiny', title: '删掉这张',
-                            'aria-label': '删掉第 ' + (index + 1) + ' 张',
+                            'aria-label': '删掉这张图',
                             onClick: () => removeRef(ref.id),
                           }, '×'),
                         ),
                       ),
                     ),
-                    refs.length < refLimit
-                      ? h('button', {
-                          type: 'button', className: 'mw-btn mw-addref',
-                          onClick: () => fileRef.current && fileRef.current.click(),
-                          title: '再加一张', 'aria-label': '再加一张',
-                        }, '+')
-                      : null,
                   ),
               h('input', {
                 ref: fileRef, type: 'file', accept: 'image/png,image/jpeg,image/webp',
-                multiple: true, style: { display: 'none' }, onChange: onPickFiles,
-                'aria-label': '选择参考图',
+                style: { display: 'none' }, onChange: onPickFiles,
+                'aria-label': '选择要修改的图',
               }),
-              // Pasting is a second door to the same list — same limits, same
-              // roles, same numbering as a picked file.
               h(
                 'div',
                 { className: 'mw-refadd' },
                 h('button', {
                   type: 'button', className: 'mw-btn', disabled: submitting,
                   onClick: () => fileRef.current && fileRef.current.click(),
-                }, '选择文件'),
+                }, refs.length === 0 ? '选择文件' : '换一张'),
                 h('button', {
                   type: 'button', className: 'mw-btn', disabled: submitting,
                   onClick: pasteFromClipboard,
@@ -3320,137 +3294,31 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                 }, '从剪贴板粘贴'),
               ),
               pasteHint ? h('div', { className: 'mw-warn' }, pasteHint) : null,
-              h('div', { className: 'mw-hint' }, '也可以直接按 Ctrl+V 把截图或网页上的图片贴进来。'),
-              isRetouch
-                ? h('div', { className: 'mw-hint' }, '第 1 张是要改的照片。需要第二张时再加，用不用得上由上面的处理方式决定。')
-                : verbatim
-                  ? null
-                  : h('div', { className: 'mw-hint' }, '每张图下面选它用来做什么：人物、背景、衣服、样子。图 1、图 2 就是编号。'),
-              unusedExtraRef
-                ? h('div', { className: 'mw-warn' }, '这张用不上，可以删掉。')
-                : null,
+              h('div', { className: 'mw-hint' }, '只用一张图：再选一次会换掉现在这张，不会多出来一张。'),
             ),
           )
 
-          if (isRetouch && !verbatim) {
-            fields.push(
-              h(
-                'div',
-                { key: 'preset', className: 'mw-field' },
-                h('div', { className: 'mw-label' }, '① 选一个最接近的处理方式（可跳过）'),
-                presetDropped
-                  ? h('div', { className: 'mw-warn' }, '原来的处理方式已经取消，已按普通编辑填回')
-                  : null,
-                presets.length === 0
-                  ? h('div', { className: 'mw-hint' }, '还没读到可选的处理方式，直接在下面写要求也一样。')
-                  : h(
-                      'div',
-                      { className: 'mw-presets', role: 'group', 'aria-label': '处理方式' },
-                      presets.map((preset) =>
-                        h(
-                          'button',
-                          {
-                            key: preset.id, type: 'button', title: preset.summary,
-                            className: 'mw-preset' + (presetId === preset.id ? ' on' : ''),
-                            'aria-pressed': presetId === preset.id,
-                            onClick: () => choosePreset(preset.id),
-                          },
-                          preset.label,
-                          presetId === preset.id ? h('span', { className: 'mw-tick', 'aria-hidden': true }, '✓') : null,
-                        ),
-                      ),
-                    ),
-                selectedPreset
-                  ? h(
-                      'div',
-                      { className: 'mw-note' },
-                      h('div', null, h('b', null, selectedPreset.label), '：' + selectedPreset.summary),
-                      // 宿主下发的说明原样显示，界面不改写别人写的字。
-                      selectedPreset.caution
-                        ? h('div', { style: { marginTop: 4 } }, selectedPreset.caution)
-                        : null,
-                      h(
-                        'div',
-                        { style: { marginTop: 4 } },
-                        '其余部分会写进「保持不变」清单。这是文字上的约定，不是逐块重画，脸型仍可能轻微变化。',
-                      ),
-                    )
-                  : h('div', { className: 'mw-hint' }, '选了处理方式，系统会自动写好「只改这里、其余尽量不动」的说明。'),
-                // 换背景的四个业务选项：选了哪一个，决定下面出不出说明框、
-                // 要不要第二张图。
-                presetChoices.length > 0
-                  ? h(
-                      'div',
-                      { className: 'mw-field', style: { marginTop: 10 } },
-                      h('div', { className: 'mw-label' }, '背景怎么给'),
-                      h(ChoiceGroup, {
-                        label: '背景怎么给', items: presetChoices, value: activeVariant,
-                        disabled: submitting, onPick: (id) => setVariant(id),
-                      }),
-                      activeVariant === 'photo'
-                        ? h('div', { className: 'mw-hint', style: { marginTop: 6 } },
-                            '可以再加第 2 张图当新背景，不加也行，用一句话说个地方也可以。')
-                        : activeVariant === 'describe'
-                          ? h('div', { className: 'mw-hint', style: { marginTop: 6 } },
-                              '下面写一句话说个地方就行，例如「傍晚的海边」。')
-                          : h('div', { className: 'mw-hint', style: { marginTop: 6 } },
-                              '只用第一张底图，不用再加参考图。'),
-                    )
-                  : null,
-              ),
-            )
-          }
+          // 常用提示词的下拉排在输入框**上方**：先选一条，再落到下面的框里。
+          fields.push(favoritesPickerBlock('edit'))
 
           fields.push(
             h(
               'div',
               { key: 'note', className: 'mw-field' },
+              h('div', { className: 'mw-label' }, '想让这张图怎么变'),
               h(
                 'div',
-                { className: 'mw-label' },
-                verbatim
-                  ? '写下完整指令（原样发给模型）'
-                  : focusInput
-                    ? focusInput.label
-                    : isRetouch
-                      ? '② 再补充具体要求（可跳过）'
-                      : '想怎么合（可跳过）',
+                { className: 'mw-hint', style: { marginBottom: 6 } },
+                '写什么就发什么，一个字都不改写，也不会替你补别的话。'
+                  + '用「图1」或 <Picture 1> 指代这张图都认。',
               ),
-              h(
-                'label',
-                { className: 'mw-switch' },
-                h('input', {
-                  type: 'checkbox', checked: verbatim, disabled: submitting,
-                  onChange: (e) => {
-                    setVerbatim(e.target.checked)
-                    // The old preview describes the other mode; leaving it on
-                    // screen would contradict "what you see is what is sent".
-                    setPreviewText('')
-                  },
-                }),
-                h('span', null, '直接发我写的完整指令，不套用模板'),
-              ),
-              verbatim
-                ? h(
-                    'div',
-                    { className: 'mw-hint', style: { marginBottom: 6 } },
-                    '预设、处理选项、「其余保持不变」清单都不会加进去，发出去的就是这一整段。'
-                      + '用「图1」「图2」或 <Picture 1> 指代参考图都认，这句原样发出去，系统不会替你补别的话。',
-                  )
-                : null,
               h('textarea', {
-                className: 'mw-ta', rows: verbatim ? 6 : 3, value: editNote, disabled: submitting,
+                className: 'mw-ta', rows: 6, value: editNote, disabled: submitting,
                 // 同上：存成常用提示词的那句话要和配置文件的上限一致。
                 maxLength: 2000,
-                'aria-label': verbatim ? '完整指令' : focusInput ? focusInput.label : isRetouch ? '再补充具体要求' : '想怎么合',
-                placeholder: verbatim
-                  ? '例如：把图1里的人放到图2的沙滩上，保持原来的光线和肤色'
-                  : focusInput
-                    ? focusInput.placeholder || '想换成什么，写一句就行'
-                    : isRetouch
-                      ? '例如：背景换成海边日落，衣服换成米色针织衫'
-                      : '例如：图1 的人放到图2 的沙滩上，穿图3 的衣服',
-                onChange: (e) => writeDraft(draftTarget, e.target.value),
+                'aria-label': '想让这张图怎么变',
+                placeholder: '例如：背景换成海边日落，保持原来的光线和肤色',
+                onChange: (e) => writeDraft('retouch', e.target.value),
               }),
               h('div', { style: { height: 8 } }),
               h(
@@ -3462,91 +3330,55 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
             ),
           )
 
-          // 调整完这句就该能换一条存过的、或者把这条存起来，所以紧跟输入框。
-          fields.push(favoritesBlock('edit'))
+          // 写完这句就该能存成常用，所以紧跟输入框。
+          fields.push(favoritesSaveBlock('edit'))
 
-          // 合并模式：缺的参考可以用一句话补上，三个都能留空。直发时一个都不显示。
-          if (scenario === 'combine' && !verbatim) {
-            fields.push(
-              h(
-                'div',
-                { key: 'missing', className: 'mw-field' },
-                h('div', { className: 'mw-label' }, '缺的参考，用一句话补上（可留空）'),
-                h('div', { className: 'mw-hint', style: { marginBottom: 6 } },
-                  '手头没有对应的图也没关系，写一句就行；有图又有字时，以图为准。'),
-                MISSING_FIELDS.map((field) =>
-                  h(
-                    'div',
-                    { key: field.key, style: { marginBottom: 8 } },
-                    h('div', { className: 'mw-label' }, field.label),
-                    h('input', {
-                      className: 'mw-in', value: missingDraft[field.key], disabled: submitting,
-                      'aria-label': field.label, placeholder: field.placeholder,
-                      onChange: (e) =>
-                        setMissingDraft((current) => ({ ...current, [field.key]: e.target.value })),
-                    }),
-                  ),
-                ),
-              ),
-            )
-          }
-
+          // 一直是直发，所以"会发出去的那一段"就是上面那句话，本地就能给。
           fields.push(
             h(
               'div',
               { key: 'pv', className: 'mw-field' },
               h(
                 'button',
-                { type: 'button', className: 'mw-disclosure', onClick: showPreview, disabled: previewBusy },
-                previewBusy ? '正在生成…' : '看看我们会怎么告诉模型',
+                { type: 'button', className: 'mw-disclosure', onClick: showPreview },
+                '看看会发出去什么',
               ),
               previewText ? h('div', { className: 'mw-code' }, previewText) : null,
             ),
           )
         }
 
-        function favoritesBlock(target) {
-          const current = target === 'text' ? textPrompt : editNote
-          // 选一条就填进来——这是最常用的动作，所以排在名字输入之前。
-          const picker = favorites.length > 0
+        /**
+         * 常用提示词：上面这块只负责「挑一条填进框里」，下面那块负责「把框里
+         * 这句存起来」。删除不在这里——所有会改动列表的动作都收进管理面板，
+         * 免得左栏既当选择器又当编辑器。
+         */
+        function favoritesPickerBlock(target) {
+          const picked = favoritesOrdered.find((item) => favoriteKey(item) === favoritePicked)
+          const picker = favoritesOrdered.length > 0
             ? h(
                 'div',
                 { className: 'mw-favrow' },
                 h(
                   'select',
                   {
-                    className: 'mw-sel', value: favoritePicked,
+                    className: 'mw-sel', value: picked ? favoritePicked : '',
                     'aria-label': '常用提示词',
-                    title: '选一条，就填进上面的输入框',
+                    title: '选一条，就填进下面的输入框',
                     disabled: favoritesBusy || submitting,
                     onChange: (e) => {
-                      const picked = String(e.target.value)
-                      setFavoritePicked(picked)
-                      const item = favorites.find((entry) => entry.id === picked)
+                      const key = String(e.target.value)
+                      setFavoritePicked(key)
+                      const item = favoritesOrdered.find((entry) => favoriteKey(entry) === key)
                       if (!item) return
-                      writeDraft(target === 'text' ? 'text' : draftTarget, item.text)
+                      writeDraft(target === 'text' ? 'text' : 'retouch', item.text)
                       notify('已填入常用提示词')
                     },
                   },
                   h('option', { value: '' }, '选一条常用提示词…'),
-                  favorites.map((item) =>
-                    h('option', { key: item.id, value: item.id }, item.title || '未命名'),
+                  favoritesOrdered.map((item) =>
+                    h('option', { key: favoriteKey(item), value: favoriteKey(item) }, item.title || '未命名'),
                   ),
-                ),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'mw-btn tiny',
-                    disabled: favoritesBusy || !favoritePicked,
-                    title: favoritePicked ? '删掉选中的这条' : '先在上面选一条',
-                    'aria-label': '删掉选中的常用提示词',
-                    onClick: () => {
-                      const item = favorites.find((entry) => entry.id === favoritePicked)
-                      if (item) setConfirmFavorite(item)
-                    },
-                  },
-                  '删掉',
                 ),
               )
             : null
@@ -3558,42 +3390,25 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
               { className: 'mw-label' },
               '常用提示词',
               h('span', { style: { fontWeight: 400 } }, '（' + favorites.length + '/' + favoriteLimit + '）'),
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny', style: { marginLeft: 'auto' },
+                  disabled: favoritesBusy || submitting,
+                  title: '排序、新增、改名、改内容、删除',
+                  'aria-label': '管理常用提示词',
+                  onClick: openFavoritesManager,
+                },
+                '管理常用提示词',
+              ),
             ),
             picker,
-            // 名字是存下来的依据：列表只显示名字，不显示原话。
-            // 40 是后端的上限，在这里先截住，免得点下去才收到 400。
-            h('input', {
-              className: 'mw-in',
-              style: { marginTop: favorites.length > 0 ? 6 : 0 },
-              value: favoriteTitle,
-              maxLength: 40,
-              disabled: favoritesBusy || submitting,
-              placeholder: '给这条起个名字，比如：换背景',
-              'aria-label': '给这条常用提示词起个名字',
-              onChange: (e) => setFavoriteTitle(String(e.target.value).slice(0, 40)),
-            }),
-            h('div', { style: { height: 6 } }),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'mw-btn',
-                style: { width: '100%', marginBottom: favorites.length ? 8 : 0 },
-                disabled: favoritesBusy || submitting || !current.trim() ||
-                  !favoriteTitle.trim() || favorites.length >= favoriteLimit,
-                title: current.trim() ? '把上面这句存起来，下次点一下就能填回来' : '先写一句再存',
-                onClick: () => saveFavorite(target),
-              },
-              favorites.length >= favoriteLimit
-                ? '已存满 ' + favoriteLimit + ' 条，先删一条'
-                : '把上面这句存为常用',
-            ),
             // Only above a list: with nothing listed, the error takes the empty
             // state's place below and offers a retry there.
-            favoritesError && favorites.length > 0
+            favoritesError && favoritesOrdered.length > 0
               ? h('div', { className: 'mw-err', style: { marginTop: 6 } }, favoritesError)
               : null,
-            favorites.length === 0
+            favoritesOrdered.length === 0
               ? favoritesError
                 ? h(
                     'div',
@@ -3613,7 +3428,225 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           )
         }
 
+        /** 把输入框里这句存成常用：名字是存下来的依据，列表只显示名字。 */
+        function favoritesSaveBlock(target) {
+          const current = target === 'text' ? textPrompt : editNote
+          return h(
+            'div',
+            { key: 'favsave', className: 'mw-field' },
+            // 40 是后端的上限，在这里先截住，免得点下去才收到 400。
+            h('input', {
+              className: 'mw-in',
+              value: favoriteTitle,
+              maxLength: 40,
+              disabled: favoritesBusy || submitting,
+              placeholder: '给这条起个名字，比如：换背景',
+              'aria-label': '给这条常用提示词起个名字',
+              onChange: (e) => setFavoriteTitle(String(e.target.value).slice(0, 40)),
+            }),
+            h('div', { style: { height: 6 } }),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'mw-btn',
+                style: { width: '100%' },
+                disabled: favoritesBusy || submitting || !current.trim() ||
+                  !favoriteTitle.trim() || favorites.length >= favoriteLimit,
+                title: current.trim() ? '把上面这句存起来，下次点一下就能填回来' : '先写一句再存',
+                onClick: () => saveFavorite(target),
+              },
+              favorites.length >= favoriteLimit
+                ? '已存满 ' + favoriteLimit + ' 条，先删一条'
+                : '把上面这句存为常用',
+            ),
+          )
+        }
 
+        /**
+         * 管理常用提示词：排序（上移/下移，只存本机）、新增、改名、改内容、删除。
+         * 删除仍然先问一句，而且写清删的是哪一条。
+         */
+        function favoritesManagerDialog() {
+          // 关着的时候不建这一层：面板里的东西只在你打开时才存在。
+          if (!favoritesManageOpen) return null
+          const full = favorites.length >= favoriteLimit
+          const rows = favoritesOrdered.map((item, index) => {
+            const key = favoriteKey(item)
+            const editing = favoriteEdit && favoriteEdit.key === key ? favoriteEdit.field : ''
+            return h(
+              'div',
+              { key: key || 'row-' + index, className: 'mw-favmgr' },
+              h('div', { className: 'name' }, item.title || '未命名'),
+              item.text ? h('div', { className: 'text' }, item.text) : null,
+              editing === 'title'
+                ? h(
+                    'div',
+                    { style: { marginTop: 8 } },
+                    h('input', {
+                      className: 'mw-in', value: favoriteEdit.value, maxLength: 40,
+                      disabled: favoritesBusy,
+                      'aria-label': '改这条的名字',
+                      onChange: (e) => setFavoriteEdit({ key, field: 'title', value: String(e.target.value).slice(0, 40) }),
+                    }),
+                    h(
+                      'div',
+                      { style: { marginTop: 6, display: 'flex', gap: 6 } },
+                      h('button', {
+                        type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
+                        'aria-label': '保存名字',
+                        onClick: () => renameFavorite(item, favoriteEdit.value),
+                      }, '保存名字'),
+                      h('button', {
+                        type: 'button', className: 'mw-btn tiny',
+                        onClick: () => setFavoriteEdit(null),
+                      }, '不改了'),
+                    ),
+                  )
+                : null,
+              editing === 'text'
+                ? h(
+                    'div',
+                    { style: { marginTop: 8 } },
+                    h('textarea', {
+                      className: 'mw-ta', rows: 3, value: favoriteEdit.value, maxLength: 2000,
+                      disabled: favoritesBusy,
+                      'aria-label': '改这条的内容',
+                      onChange: (e) => setFavoriteEdit({ key, field: 'text', value: String(e.target.value).slice(0, 2000) }),
+                    }),
+                    h(
+                      'div',
+                      { style: { marginTop: 6, display: 'flex', gap: 6 } },
+                      h('button', {
+                        type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
+                        'aria-label': '保存内容',
+                        onClick: () => updateFavoriteText(item, favoriteEdit.value),
+                      }, '保存内容'),
+                      h('button', {
+                        type: 'button', className: 'mw-btn tiny',
+                        onClick: () => setFavoriteEdit(null),
+                      }, '不改了'),
+                    ),
+                  )
+                : null,
+              h(
+                'div',
+                { className: 'ops' },
+                h('button', {
+                  type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy || index === 0,
+                  'aria-label': '把「' + (item.title || '未命名') + '」上移',
+                  title: '往前挪一位',
+                  onClick: () => moveFavorite(key, -1),
+                }, '上移'),
+                h('button', {
+                  type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy || index === favoritesOrdered.length - 1,
+                  'aria-label': '把「' + (item.title || '未命名') + '」下移',
+                  title: '往后挪一位',
+                  onClick: () => moveFavorite(key, 1),
+                }, '下移'),
+                h('button', {
+                  type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
+                  onClick: () => setFavoriteEdit({ key, field: 'title', value: item.title || '' }),
+                }, '重命名'),
+                h('button', {
+                  type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
+                  onClick: () => setFavoriteEdit({ key, field: 'text', value: item.text || '' }),
+                }, '改内容'),
+                h('button', {
+                  type: 'button', className: 'mw-btn tiny danger', disabled: favoritesBusy,
+                  'aria-label': '删掉「' + (item.title || '未命名') + '」',
+                  onClick: () => setConfirmFavorite(item),
+                }, '删除'),
+              ),
+            )
+          })
+          return h(
+            Modal,
+            {
+              open: favoritesManageOpen,
+              className: 'mw-dlg',
+              labelledBy: 'glow-fav-manage-title',
+              onClose: () => {
+                setFavoritesManageOpen(false)
+                setFavoriteEdit(null)
+              },
+            },
+            h(
+              'div',
+              { className: 'mw-dlghead' },
+              h('h1', { className: 'mw-dlgtitle', id: 'glow-fav-manage-title' }, '管理常用提示词'),
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny', style: { marginLeft: 'auto' },
+                  onClick: () => {
+                    setFavoritesManageOpen(false)
+                    setFavoriteEdit(null)
+                  },
+                },
+                '关闭',
+              ),
+            ),
+            h(
+              'div',
+              { className: 'mw-dlgbody' },
+              favoritesError ? h('div', { className: 'mw-err' }, favoritesError) : null,
+              h(
+                'div',
+                { className: 'mw-hint', style: { marginTop: 0, marginBottom: 10 } },
+                '顺序就是左栏下拉里的顺序，用「上移」「下移」调；这个顺序只记在这台电脑上。',
+              ),
+              rows.length > 0
+                ? rows
+                : h('div', { className: 'mw-hint' }, '还没有常用提示词，可以在下面立刻存一条。'),
+              h(
+                'div',
+                { className: 'mw-field', style: { marginTop: 14 } },
+                h('div', { className: 'mw-label' }, '新增一条'),
+                h('input', {
+                  className: 'mw-in', value: favoriteNewTitle, maxLength: 40,
+                  disabled: favoritesBusy || full,
+                  placeholder: '名字，比如：换背景',
+                  'aria-label': '新常用提示词的名字',
+                  onChange: (e) => setFavoriteNewTitle(String(e.target.value).slice(0, 40)),
+                }),
+                h('div', { style: { height: 6 } }),
+                h('textarea', {
+                  className: 'mw-ta', rows: 3, value: favoriteNewText, maxLength: 2000,
+                  disabled: favoritesBusy || full,
+                  placeholder: '内容，比如：背景换成海边日落，保持原来的光线',
+                  'aria-label': '新常用提示词的内容',
+                  onChange: (e) => setFavoriteNewText(String(e.target.value).slice(0, 2000)),
+                }),
+                h('div', { style: { height: 6 } }),
+                h(
+                  'button',
+                  {
+                    type: 'button', className: 'mw-btn', style: { width: '100%' },
+                    disabled: favoritesBusy || full,
+                    onClick: addFavoriteFromManager,
+                  },
+                  full ? '已存满 ' + favoriteLimit + ' 条，先删一条' : '保存这条',
+                ),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'mw-dlgfoot' },
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn primary',
+                  onClick: () => {
+                    setFavoritesManageOpen(false)
+                    setFavoriteEdit(null)
+                  },
+                },
+                '完成',
+              ),
+            ),
+          )
+        }
         // ---- 输出尺寸：默认只是一行摘要，点开才是弹层
         fields.push(
           h(
@@ -4527,7 +4560,6 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         }
 
         function renderCard(item, list, index) {
-          const refCountOf = Array.isArray(item.refFiles) ? item.refFiles.filter(Boolean).length : 0
           const picked = Boolean(batchPicked[item.name])
           return h(
             'div',
@@ -4554,12 +4586,16 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                 'aria-label': batchOn ? '点一下选中或取消' : '放大查看这张图片',
                 onClick: () => (batchOn ? pickItem(item) : openViewer(list, index)),
               },
-              h(Img, {
-                className: 'mw-thumbimg', src: item.fileUrl,
-                alt: item.prompt || '生成的图片', loading: 'lazy',
-                style: { aspectRatio: parseAspect(item.size) },
-                fallback: '这张图打不开了',
-              }),
+              h(
+                // 统一方框：两栏共用这一个容器类，卡片高度因此一样齐。
+                'span',
+                { className: 'mw-thumb' },
+                h(Img, {
+                  className: 'mw-thumbimg', src: item.fileUrl,
+                  alt: item.prompt || '生成的图片', loading: 'lazy',
+                  fallback: '这张图打不开了',
+                }),
+              ),
             ),
             h(
               'div',
@@ -4579,24 +4615,6 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                   title: '把当时的要求、参考图、尺寸填回去（编号不沿用）',
                   onClick: () => reuse(item),
                 }, '按这张的参数重做'),
-                refCountOf > 0
-                  ? h(
-                      React.Fragment,
-                      null,
-                      // Two ways of comparing, both one click away: the layout is a
-                      // choice of entry, not a sub-setting hiding behind 对比原图.
-                      h('button', {
-                        type: 'button', className: 'mw-btn tiny',
-                        title: '原图和结果左右并排',
-                        onClick: () => openCompare(list, index, 'side'),
-                      }, '并排对比'),
-                      h('button', {
-                        type: 'button', className: 'mw-btn tiny',
-                        title: '原图和结果叠在一起，拖分界线看差别',
-                        onClick: () => openCompare(list, index, 'wipe'),
-                      }, '滑动对比'),
-                    )
-                  : null,
                 h('button', {
                   type: 'button', className: 'mw-btn tiny', disabled: submitting,
                   title: '当成素材，继续在这张上改',
@@ -4692,45 +4710,40 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
               ),
             )
 
-        // 归档箱展开且条目很多时，右下角浮出两个按钮：一键回顶、一键收起。
-        // 只在「长到需要滚」的时候出现，短列表不打扰。
-        const ARCHIVE_FLOAT_FROM = 8
-        const archiveFloat = archivedOpen && archivedItems.length >= ARCHIVE_FLOAT_FROM
-          ? h(
-              'div',
-              { className: 'mw-floatbar' },
-              h(
-                'button',
-                {
-                  type: 'button', className: 'mw-btn',
-                  title: '回到这一栏的顶部',
-                  onClick: () => {
-                    scrollResultsTop()
-                    notify('回到顶部')
-                  },
-                },
-                '↑ 回到顶部',
-              ),
-              h(
-                'button',
-                {
-                  type: 'button', className: 'mw-btn',
-                  title: '把归档箱收起来',
-                  onClick: () => {
-                    setArchivedOpen(false)
-                    scrollResultsTop()
-                    notify('已收起归档箱')
-                  },
-                },
-                '收起归档',
-              ),
-            )
-          : null
-        const resultsPane = h(
-          'section',
-          { className: 'mw-results', ref: resultsRef },
-          pollError ? h('div', { className: 'mw-err' }, pollError + '（可以点右上角齿轮里的「重新检查服务」，或刷新页面）') : null,
-          h('div', { ref: jobsAnchor }, jobsBox),
+        // ---- 右侧两栏：页签决定看到哪一栏，树上只挂当前这一栏。
+        const worksEmpty = results.length === 0 && historyOnly.length === 0
+        const tabsNode = h(
+          'div',
+          {
+            className: 'mw-tabs', role: 'tablist', 'aria-label': '作品',
+            onKeyDown: onTabKeyDown,
+          },
+          h(
+            'button',
+            {
+              type: 'button', role: 'tab', id: 'glow-tab-works', className: 'mw-tab',
+              'aria-selected': pane === 'works', tabIndex: pane === 'works' ? 0 : -1,
+              ref: worksTabRef, onClick: () => selectPane('works'),
+            },
+            '我的作品',
+          ),
+          h(
+            'button',
+            {
+              type: 'button', role: 'tab', id: 'glow-tab-archive', className: 'mw-tab',
+              'aria-selected': pane === 'archive', tabIndex: pane === 'archive' ? 0 : -1,
+              ref: archiveTabRef, onClick: () => selectPane('archive'),
+            },
+            '归档箱（' + archivedCount + '）',
+          ),
+        )
+
+        const worksPane = h(
+          'div',
+          {
+            className: 'mw-pane', role: 'tabpanel', id: 'glow-pane-works',
+            'aria-labelledby': 'glow-tab-works',
+          },
           h(
             'div',
             { className: 'mw-sec' },
@@ -4747,68 +4760,88 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
             ),
           ),
           results.length === 0
-            ? h(
-                'div',
-                { className: 'mw-empty' },
-                activeJobs.length > 0
-                  ? '正在做，好了会自动出现在这里。'
-                  : '还没有结果。左边选一个方式，再点最下面的按钮。',
-              )
-            : h('div', { className: gridClass }, results.map((item, index) => renderCard(item, results, index))),
-          h(
-            'div',
-            { className: 'mw-sec' },
-            '以前做的',
-            h('span', { className: 'mw-hint', style: { fontWeight: 400 } }, '最近 ' + history.length + ' 张'),
-          ),
-          historyOnly.length === 0
             ? historyError
+              // 读失败不等于没有作品：上面那条错误已经说清楚了，不再补一句空态
+              ? null
+              : h(
+                  'div',
+                  { className: 'mw-empty' },
+                  activeJobs.length > 0
+                    ? '正在做，好了会自动出现在这里。'
+                    : worksEmpty
+                      ? '还没有作品。左边选一个方式，再点最下面的按钮。'
+                      : '还没有结果。左边选一个方式，再点最下面的按钮。',
+                )
+            : h('div', { className: gridClass }, results.map((item, index) => renderCard(item, results, index))),
+          results.length > 0 || historyOnly.length > 0
+            ? historyOnly.length === 0
+              ? h('div', { className: 'mw-hint' }, '还没有历史记录。')
+              : h('div', { className: gridClass }, historyOnly.map((item, index) => renderCard(item, historyOnly, index)))
+            : null,
+          batchBar,
+        )
+
+        const archivePane = h(
+          'div',
+          {
+            className: 'mw-pane', role: 'tabpanel', id: 'glow-pane-archive',
+            'aria-labelledby': 'glow-tab-archive',
+          },
+          archivedBusy
+            ? h('div', { className: 'mw-hint' }, '读取中…')
+            : archivedError
               ? h(
                   'div',
                   { className: 'mw-err', role: 'alert' },
-                  historyError,
+                  archivedError,
                   h(
                     'button',
                     {
                       type: 'button', className: 'mw-btn tiny', style: { marginLeft: 8 },
-                      onClick: () => refreshHistory(),
+                      onClick: () => refreshArchived(),
                     },
                     '重试',
                   ),
                 )
-              : h('div', { className: 'mw-hint' }, '还没有历史记录。')
-            : h('div', { className: gridClass }, historyOnly.map((item, index) => renderCard(item, historyOnly, index))),
-          h(
-            'div',
-            { className: 'mw-sec' },
-            h(
-              'button',
-              {
-                type: 'button', className: 'mw-disclosure', onClick: toggleArchive,
-                'aria-expanded': archivedOpen,
-              },
-              archivedOpen ? '收起归档箱' : '归档箱（' + archivedCount + '）',
-            ),
-            archivedCount > 0 && !archivedOpen
-              ? h('span', { className: 'mw-hint', style: { fontWeight: 400 } }, '收进来的不占上面列表')
-              : null,
-          ),
-          archivedOpen
-            ? archivedBusy
-              ? h('div', { className: 'mw-hint' }, '读取中…')
-              : archivedError
-                ? h('div', { className: 'mw-err' }, archivedError)
-                : archivedItems.length === 0
-                  ? h('div', { className: 'mw-hint' }, '归档箱是空的。点任意结果上的「归档」可以把它们收进来。')
-                  : h(
-                      'div',
-                      { className: gridClass },
-                      archivedItems.map((item, index) => renderCard(item, archivedItems, index)),
-                    )
+              : archivedItems.length === 0
+                ? h(
+                    'div',
+                    { className: 'mw-empty' },
+                    '归档箱是空的。点任意作品上的「归档」可以把它们收进来。',
+                  )
+                : h(
+                    'div',
+                    { className: gridClass },
+                    archivedItems.map((item, index) => renderCard(item, archivedItems, index)),
+                  ),
+        )
+
+        const resultsPane = h(
+          'section',
+          { className: 'mw-results', ref: resultsRef },
+          pollError ? h('div', { className: 'mw-err' }, pollError + '（可以点右上角齿轮里的「重新检查服务」，或刷新页面）') : null,
+          // 作品列表读失败时，两栏都看得见这一条：只藏在「我的作品」里，切到归档箱就
+          // 会以为一切正常，而页签上的条数其实已经过期了。
+          historyError
+            ? h(
+                'div',
+                { className: 'mw-err', role: 'alert' },
+                historyError,
+                h(
+                  'button',
+                  {
+                    type: 'button', className: 'mw-btn tiny', style: { marginLeft: 8 },
+                    onClick: () => refreshHistory(),
+                  },
+                  '重试',
+                ),
+              )
             : null,
+          h('div', { ref: jobsAnchor }, jobsBox),
+          tabsNode,
+          pane === 'works' ? worksPane : archivePane,
           caps && caps.outputDir ? h('div', { className: 'mw-sec' }, '图片存在这里') : null,
           caps && caps.outputDir ? h('div', { className: 'mw-path mw-mono' }, caps.outputDir) : null,
-          batchBar,
         )
 
         const footer = h(
@@ -4868,33 +4901,25 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           ? viewer.list[Math.min(viewer.index, viewer.list.length - 1)]
           : null
 
-        // Reference images for the viewer: the result's own copies first, then
-        // the task's copies, then a spoken explanation — never a hidden button.
+        // ---- 对比：这张图带的原图（自己的副本优先，其次是任务目录里的）。
         const viewedRefs = React.useMemo(() => {
           if (!viewed) return []
-          const files = Array.isArray(viewed.refFiles) ? viewed.refFiles.filter(Boolean) : []
-          if (files.length > 0) return files.map((name) => ({ key: name, src: fileUrl(name) }))
-          const job = recentJobs.find((entry) => entry.id && entry.id === viewed.queueJobId)
-          const urls = job && Array.isArray(job.refUrls) ? job.refUrls.filter(Boolean) : []
-          return urls.map((url, index) => ({
+          return refCopyUrlsOf(viewed).map((url, index) => ({
             key: (viewed.name || '') + ':' + index,
-            src: /^(https?:|data:|\/)/.test(url) ? url : fileUrl(url),
+            src: url,
           }))
-        }, [viewed, recentJobs])
+        }, [viewed])
 
         const canCompare = viewedRefs.length > 0
-        // Three originals already fill the row; more would make each one tiny.
+        // 对比真的在显示：选了对比但这张没有原图时，退回只看结果。
+        const comparing = viewerMode === 'compare' && canCompare
+        // 三张参考图已经把一列挤满，再多每张就太小了。
         const refShown = viewedRefs.slice(0, 3)
 
         /**
-         * The wipe needs one rectangle both photos fill. Its shape comes from the
-         * result, because that is the picture being judged: a retouch should be
-         * seen whole, and a reference that does not share its framing loses its
-         * edges instead of pushing the two out of line.
-         *
-         * The shape is taken from the decoded file whenever it has loaded. The
-         * recorded `size` is only what we asked the service for, and a queue that
-         * answers with a different shape would otherwise make us crop the result.
+         * 滑动对比要一个两层都能填满的矩形。形状取**结果图**的，因为被判断的
+         * 是这张：修图应该整张看到，比例不一样的原图宁可被裁掉两边，也不能
+         * 把两张挤歪。形状优先用解码后的真实尺寸，记录的 size 只是我们要求的。
          */
         const [wipeNatural, setWipeNatural] = React.useState(null)
         React.useEffect(() => setWipeNatural(null), [viewed])
@@ -4906,28 +4931,26 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           const match = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(String((viewed && viewed.size) || ''))
           if (!match) return null
           const w = Number(match[1])
-          const h = Number(match[2])
-          return w > 0 && h > 0 ? w / h : null
+          const hgt = Number(match[2])
+          return w > 0 && hgt > 0 ? w / hgt : null
         }, [viewed, wipeNatural])
 
         const [wipeArea, setWipeArea] = React.useState({ w: 0, h: 0 })
-        const fitRef = React.useRef(null)
         React.useEffect(() => {
           const el = fitRef.current
           if (!el) return undefined
           const measure = () => {
-            // offsetWidth/Height, not getBoundingClientRect: the element carries
-            // the zoom transform, and a transformed rect would make the box grow
-            // again every time the user zooms in.
+            // 用 offsetWidth/Height，不用 getBoundingClientRect：这个元素带着缩放
+            // 变换，被变换过的矩形会让盒子每放大一次就再撑大一圈。
             const w = el.offsetWidth
-            const h = el.offsetHeight
+            const hgt = el.offsetHeight
             setWipeArea((prev) =>
-              Math.abs(prev.w - w) < 0.5 && Math.abs(prev.h - h) < 0.5 ? prev : { w, h },
+              Math.abs(prev.w - w) < 0.5 && Math.abs(prev.h - hgt) < 0.5 ? prev : { w, h: hgt },
             )
           }
           measure()
-          // The dialog is shown by a child effect, so the first measurement can
-          // land while it is still display:none. One more frame is enough.
+          // 对话框是子组件 effect 里才 showModal 的，第一次量的时候它可能还是
+          // display:none。再等一帧就够。
           const raf = typeof requestAnimationFrame === 'function'
             ? requestAnimationFrame(measure)
             : 0
@@ -4944,24 +4967,21 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           }
         }, [viewer, viewerMode, compareLayout, viewerActual])
 
-        /** Fit the result's aspect into the measured area, never cropping it. */
+        /** 把结果的宽高比放进量到的区域里，绝不裁结果本身。 */
         const wipeBox = React.useMemo(() => {
-          const { w, h } = wipeArea
-          if (!w || !h) return null
-          if (!wipeAspect) return { width: w, height: h }
+          const { w, h: areaH } = wipeArea
+          if (!w || !areaH) return null
+          if (!wipeAspect) return { width: w, height: areaH }
           const byWidth = { width: w, height: w / wipeAspect }
-          return byWidth.height <= h ? byWidth : { width: h * wipeAspect, height: h }
+          return byWidth.height <= areaH ? byWidth : { width: areaH * wipeAspect, height: areaH }
         }, [wipeArea, wipeAspect])
 
-
-        // Three different reasons, three different sentences.
+        // 没有原图时说清楚为什么，而不是留一组灰按钮。
         const noRefReason = !viewed
           ? ''
           : viewed.mode === 'text2image'
-            ? '这是「写一句话出图」画的，本来就没有原图。'
-            : !keepRefs
-              ? '设置里的「保留参考图副本」关着，所以当时没存原图副本。'
-              : '原图的副本已经不在了，可能被清理或删掉过。'
+            ? '这张没有原图：它是用一句话画出来的，本来就没有。'
+            : '这张没有原图：当时没留下原图副本。'
 
         function zoomBy(factor) {
           const next = Math.min(5, Math.max(1, Math.round(zoomRef.current * factor * 100) / 100))
@@ -4976,14 +4996,17 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 
         function onStagePointerDown(event) {
           if (event.button !== 0 || viewerActual) return
-          const isWipe = viewerMode === 'compare' && compareLayout === 'wipe' && canCompare
-          const rect = wipeRef.current ? wipeRef.current.getBoundingClientRect() : null
-          const nearDivider = isWipe && rect
+          const isWipe = comparing && compareLayout === 'wipe'
+          const rect = isWipe && wipeRef.current &&
+            typeof wipeRef.current.getBoundingClientRect === 'function'
+            ? wipeRef.current.getBoundingClientRect()
+            : null
+          const nearDivider = rect
             ? Math.abs(event.clientX - (rect.left + (rect.width * cut) / 100)) <= 26
             : false
           let kind = 'pan'
-          // WIPE: the divider wins on the line itself, and at 1× there is
-          // nothing to pan, so the whole photo drags the divider instead.
+          // 滑动对比：压在分界线上就拖分界线；1× 时没有可平移的余量，
+          // 整张照片拖动也是挪分界线。其余情况 1× 拖动是翻页，放大后是平移。
           if (isWipe && (nearDivider || zoom <= 1)) kind = 'cut'
           else if (!isWipe && zoom <= 1) kind = 'swipe'
           if (kind === 'pan' && zoom <= 1) return
@@ -5027,6 +5050,181 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
           }
         }
 
+        // ---- 画廊：大图区 + 下方可横向滑动的缩略图带；动作竖排贴在右侧
+        function viewerLabel(text) {
+          return h('span', { className: 'mw-vlabel' }, text)
+        }
+
+        function viewerGlyph(glyph) {
+          return h('span', { className: 'mw-vglyph', 'aria-hidden': true, 'data-glyph': glyph })
+        }
+
+        /** 一颗工具栏按钮：文字给读屏与桌面，图形只在窄屏顶上来（都写在 title 里）。 */
+        function viewerLabelButton(label, glyph, props) {
+          return h(
+            'button',
+            Object.assign({ type: 'button' }, props),
+            viewerLabel(label),
+            viewerGlyph(glyph),
+          )
+        }
+
+        /** 三种方式共用一套手势：拖动分界线、平移、双击复位。 */
+        const stageProps = {
+          ref: stageRef,
+          onPointerDown: onStagePointerDown,
+          onPointerMove: onStagePointerMove,
+          onPointerUp: onStagePointerUp,
+          onPointerCancel: onStagePointerUp,
+          onDoubleClick: resetZoom,
+        }
+
+        const resultTitle = viewed
+          ? (viewed.name || '') + (viewed.size ? ' · ' + prettySize(viewed.size) : '')
+          : ''
+
+        /** 并排对比：参考图（最多三张）与结果并排，两列等宽，都 contain。 */
+        function sideStageOf(item) {
+          return h(
+            'div',
+            Object.assign(
+              { className: 'mw-stage' + (dragging ? ' dragging' : '') },
+              stageProps,
+            ),
+            h(
+              'div',
+              { className: 'mw-cmprow' },
+              refShown.map((ref, index) =>
+                h(
+                  'div',
+                  { key: ref.key, className: 'mw-cmpcol' },
+                  h(
+                    'div',
+                    { className: 'mw-zoom', style: zoomStyle },
+                    h(Img, {
+                      className: 'mw-viewerimg',
+                      src: ref.src,
+                      alt: '参考图 ' + (index + 1),
+                      fallback: '这张参考图读不出来',
+                    }),
+                  ),
+                  h('div', { className: 'mw-cmpcap' }, '参考图 ' + (index + 1)),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'mw-cmpcol' },
+                h(
+                  'div',
+                  { className: 'mw-zoom', style: zoomStyle },
+                  h(Img, {
+                    className: 'mw-viewerimg',
+                    src: item.fileUrl,
+                    alt: '生成结果',
+                    title: resultTitle,
+                    fallback: '这张图打不开了，可以试试下载或刷新',
+                  }),
+                ),
+                h('div', { className: 'mw-cmpcap' }, '生成结果'),
+              ),
+            ),
+          )
+        }
+
+        /**
+         * 滑动对比：结果在下、原图在上，两层填同一个矩形（按结果的比例），
+         * 分界线一拖就露出下面的结果。
+         */
+        function wipeStageOf(item, refs) {
+          return h(
+            'div',
+            Object.assign(
+              { className: 'mw-stage' + (dragging ? ' dragging' : '') },
+              stageProps,
+            ),
+            h(
+              'div',
+              { className: 'mw-zoom', ref: fitRef, style: zoomStyle },
+              h(
+                'div',
+                {
+                  className: 'mw-wipebox',
+                  ref: wipeRef,
+                  style: wipeBox
+                    ? { width: wipeBox.width + 'px', height: wipeBox.height + 'px' }
+                    : undefined,
+                },
+                h(Img, {
+                  src: item.fileUrl,
+                  alt: '生成结果',
+                  fallback: '结果图没打开',
+                  onLoad: (event) => {
+                    const el = event.currentTarget
+                    if (!el || !el.naturalWidth) return
+                    setWipeNatural((prev) =>
+                      prev && prev.w === el.naturalWidth && prev.h === el.naturalHeight
+                        ? prev
+                        : { w: el.naturalWidth, h: el.naturalHeight },
+                    )
+                  },
+                }),
+                h(
+                  'span',
+                  {
+                    className: 'mw-wipeover',
+                    style: { clipPath: 'inset(0 ' + (100 - cut) + '% 0 0)' },
+                  },
+                  h(Img, {
+                    src: refs[0].src, alt: '原图', fallback: '原图读不出来了',
+                  }),
+                ),
+                // 分界线画在照片上，不是图片下面的一条滑块。
+                h('div', {
+                  className: 'mw-divider',
+                  style: { left: cut + '%' },
+                  role: 'slider', tabIndex: 0,
+                  'aria-label': '对比分界线，左右方向键微调',
+                  'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': cut,
+                }),
+              ),
+            ),
+          )
+        }
+
+        /** 只看结果：一张大图，按实际像素看只在这种方式下才有意义。 */
+        function singleStageOf(item) {
+          return h(
+            'div',
+            Object.assign(
+              {
+                className: 'mw-stage' + (viewerActual ? ' actual' : '') +
+                  (dragging ? ' dragging' : ''),
+              },
+              stageProps,
+            ),
+            h(
+              'div',
+              { className: 'mw-zoom', style: viewerActual ? undefined : zoomStyle },
+              h(Img, {
+                className: 'mw-viewerimg' + (viewerActual ? ' actual' : ''),
+                src: item.fileUrl,
+                alt: item.prompt || '图片',
+                title: resultTitle,
+                fallback: '这张图打不开了，可以试试下载或刷新',
+              }),
+            ),
+          )
+        }
+
+        /** 点一下切换显示方式：并排 / 滑动 / 只看结果。 */
+        const onMode = (mode, layout) => () => {
+          // 用户自己选了「只看结果」就不是被逼的，换图时别再自作主张切回来。
+          if (mode === 'single') forcedSingleRef.current = false
+          setViewerMode(mode)
+          if (layout) setCompareLayout(layout)
+          resetZoom()
+        }
+
         const viewerNode =
           viewer && viewed
             ? h(
@@ -5041,294 +5239,162 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                 h(
                   'div',
                   { className: 'mw-viewerbody' },
-                  viewerMode === 'compare' && canCompare
+                  comparing
                     ? compareLayout === 'side'
+                      ? sideStageOf(viewed)
+                      : wipeStageOf(viewed, viewedRefs)
+                    : singleStageOf(viewed),
+                  h(
+                    'div',
+                    { className: 'mw-strip', role: 'group', 'aria-label': '全部图片', ref: stripRef },
+                    viewer.list.map((entry, index) =>
+                      h(
+                        'button',
+                        {
+                          key: entry.name, type: 'button', className: 'mw-vthumb',
+                          'aria-label': '第 ' + (index + 1) + ' 张：' + (entry.name || ''),
+                          'aria-current': index === viewer.index ? 'true' : undefined,
+                          title: '第 ' + (index + 1) + ' 张：' + (entry.name || ''),
+                          onClick: () => showViewerIndex(index),
+                        },
+                        h(Img, { src: entry.fileUrl, alt: '', fallback: '打不开' }),
+                      ),
+                    ),
+                  ),
+                  h(
+                    'div',
+                    {
+                      className: 'mw-viewerbar mw-vrail mw-vrail-center',
+                      role: 'group', 'aria-label': '看图与操作',
+                    },
+                    // 页码是第一件事，完整写出来；窄屏缩成「3 / 6」，但不删。
+                    h(
+                      'div',
+                      {
+                        className: 'mw-vpage',
+                        title: '第 ' + (viewer.index + 1) + ' / ' + viewer.list.length + ' 张',
+                      },
+                      h(
+                        'span',
+                        { className: 'mw-vpagefull' },
+                        '第 ' + (viewer.index + 1) + ' / ' + viewer.list.length + ' 张',
+                      ),
+                      h(
+                        'span',
+                        { className: 'mw-vpageshort' },
+                        (viewer.index + 1) + ' / ' + viewer.list.length,
+                      ),
+                    ),
+                    viewerLabelButton('关闭', '✕', {
+                      className: 'mw-vbtn', ref: closeViewerRef,
+                      title: '关闭（Esc）', onClick: () => setViewer(null),
+                    }),
+                    viewer.list.length > 1
+                      ? viewerLabelButton('上一张', '‹', {
+                          className: 'mw-vbtn',
+                          title: '上一张（← 键）', onClick: () => stepViewer(-1),
+                        })
+                      : null,
+                    viewer.list.length > 1
+                      ? viewerLabelButton('下一张', '›', {
+                          className: 'mw-vbtn',
+                          title: '下一张（→ 键）', onClick: () => stepViewer(1),
+                        })
+                      : null,
+                    // 显示方式：并排对比 / 滑动对比 / 只看结果。没有原图就不摆这一组，
+                    // 换成一句话说明为什么，而不是留三个灰按钮。
+                    canCompare
                       ? h(
                           'div',
-                          { className: 'mw-cmprow', ref: stageRef },
-                          refShown.map((ref, index) =>
-                            h(
-                              'div',
-                              { key: ref.key, className: 'mw-cmpcol' },
-                              h(
-                                'div',
-                                {
-                                  className: 'mw-stage',
-                                  onPointerDown: onStagePointerDown,
-                                  onPointerMove: onStagePointerMove,
-                                  onPointerUp: onStagePointerUp,
-                                  onPointerCancel: onStagePointerUp,
-                                  onDoubleClick: resetZoom,
-                                },
-                                h(
-                                  'div',
-                                  { className: 'mw-zoom', style: zoomStyle },
-                                  h(Img, {
-                                    className: 'mw-viewerimg',
-                                    src: ref.src,
-                                    alt: '参考图 ' + (index + 1),
-                                    fallback: '这张参考图读不出来',
-                                  }),
-                                ),
-                              ),
-                              h('div', { className: 'mw-cmpcap' }, '参考图 ' + (index + 1)),
-                            ),
-                          ),
-                          h(
-                            'div',
-                            { className: 'mw-cmpcol' },
-                            h(
-                              'div',
-                              {
-                                className: 'mw-stage',
-                                onPointerDown: onStagePointerDown,
-                                onPointerMove: onStagePointerMove,
-                                onPointerUp: onStagePointerUp,
-                                onPointerCancel: onStagePointerUp,
-                                onDoubleClick: resetZoom,
-                              },
-                              h(
-                                'div',
-                                { className: 'mw-zoom', style: zoomStyle },
-                                h(Img, {
-                                  className: 'mw-viewerimg',
-                                  src: viewed.fileUrl,
-                                  alt: '生成结果',
-                                  fallback: '这张图打不开了',
-                                }),
-                              ),
-                            ),
-                            h('div', { className: 'mw-cmpcap' }, '生成结果'),
-                          ),
-                        )
-                      : h(
-                          'div',
-                          {
-                            className: 'mw-stage' + (dragging ? ' dragging' : ''),
-                            ref: stageRef,
-                            onPointerDown: onStagePointerDown,
-                            onPointerMove: onStagePointerMove,
-                            onPointerUp: onStagePointerUp,
-                            onPointerCancel: onStagePointerUp,
-                            onDoubleClick: resetZoom,
-                          },
-                          h(
-                            'div',
-                            { className: 'mw-zoom', ref: fitRef, style: zoomStyle },
-                            h(
-                              'div',
-                              {
-                                className: 'mw-wipebox',
-                                ref: wipeRef,
-                                style: wipeBox
-                                  ? { width: wipeBox.width + 'px', height: wipeBox.height + 'px' }
-                                  : undefined,
-                              },
-                              // Result underneath: it fills the rectangle exactly,
-                              // so the picture being judged is never cropped.
-                              h(Img, {
-                                src: viewed.fileUrl, alt: '生成结果', fallback: '结果图没打开',
-                                onLoad: (event) => {
-                                  const el = event.currentTarget
-                                  if (!el || !el.naturalWidth) return
-                                  setWipeNatural((prev) =>
-                                    prev && prev.w === el.naturalWidth && prev.h === el.naturalHeight
-                                      ? prev
-                                      : { w: el.naturalWidth, h: el.naturalHeight },
-                                  )
-                                },
-                              }),
-                              // Reference on top, revealing only the left part. Both
-                              // layers are the same size and use the same fit, which
-                              // is what keeps them on one scale.
-                              h(
-                                'span',
-                                {
-                                  className: 'mw-wipeover',
-                                  style: { clipPath: 'inset(0 ' + (100 - cut) + '% 0 0)' },
-                                },
-                                h(Img, {
-                                  src: viewedRefs[0].src, alt: '参考图', fallback: '原图读不出来了',
-                                }),
-                              ),
-                              // The divider is drawn on the photo, not under it.
-                              h('div', {
-                                className: 'mw-divider',
-                                style: { left: cut + '%' },
-                                role: 'slider', tabIndex: 0,
-                                'aria-label': '对比分界线，左右方向键微调',
-                                'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': cut,
-                              }),
-                            ),
-                          ),
-                        )
-                    : h(
-                        'div',
-                        {
-                          className: 'mw-stage' + (viewerActual ? ' actual' : '') +
-                            (dragging ? ' dragging' : ''),
-                          ref: stageRef,
-                          onPointerDown: onStagePointerDown,
-                          onPointerMove: onStagePointerMove,
-                          onPointerUp: onStagePointerUp,
-                          onPointerCancel: onStagePointerUp,
-                          onDoubleClick: resetZoom,
-                        },
-                        h(
-                          'div',
-                          { className: 'mw-zoom', style: viewerActual ? undefined : zoomStyle },
-                          h(Img, {
-                            className: 'mw-viewerimg' + (viewerActual ? ' actual' : ''),
-                            src: viewed.fileUrl,
-                            alt: viewed.prompt || '图片',
-                            fallback: '这张图打不开了，可以试试下载或刷新',
+                          { className: 'mw-vcmpgroup', role: 'group', 'aria-label': '显示方式' },
+                          viewerLabelButton('并排对比', '▥', {
+                            className: 'mw-vbtn' + (comparing && compareLayout === 'side' ? ' on' : ''),
+                            'aria-pressed': comparing && compareLayout === 'side',
+                            title: '并排对比：原图和结果左右各一张（默认）',
+                            onClick: onMode('compare', 'side'),
                           }),
-                        ),
-                      ),
-                  viewerMode === 'compare' && canCompare && compareLayout === 'side'
-                    ? null
-                    : h(
-                        'div',
-                        { className: 'mw-captionrow' },
-                        h('span', null, viewerMode === 'compare' && canCompare ? '原图（参考）' : noRefReason || '生成结果'),
-                        h(
-                          'span',
-                          null,
-                          viewerMode === 'compare' && canCompare ? '生成结果' : prettySize(viewed.size),
-                        ),
-                      ),
-                ),
-                h(
-                  'div',
-                  { className: 'mw-viewerbar' },
-                  h(
-                    'button',
-                    {
-                      type: 'button', className: 'mw-vbtn', ref: closeViewerRef,
-                      onClick: () => setViewer(null),
-                    },
-                    '关闭',
-                  ),
-                  viewer.list.length > 1
-                    ? h('button', {
-                        type: 'button', className: 'mw-vbtn', onClick: () => stepViewer(-1),
-                      }, '← 上一张')
-                    : null,
-                  viewer.list.length > 1
-                    ? h('button', {
-                        type: 'button', className: 'mw-vbtn', onClick: () => stepViewer(1),
-                      }, '下一张 →')
-                    : null,
-                  canCompare
-                    ? h(
-                        'div',
-                        { className: 'mw-zoomgroup mw-comparegroup', role: 'group', 'aria-label': '对比方式' },
-                        // 并排与滑动并列在一级，不藏在「对比」的下一步里。
-                        h('button', {
-                          type: 'button',
-                          className: 'mw-vbtn' + (viewerMode === 'compare' && compareLayout === 'side' ? ' on' : ''),
-                          'aria-pressed': viewerMode === 'compare' && compareLayout === 'side',
-                          title: '原图和结果左右并排',
-                          onClick: () => {
-                            setViewerMode('compare')
-                            setCompareLayout('side')
-                            resetZoom()
-                          },
-                        }, '并排对比'),
-                        h('button', {
-                          type: 'button',
-                          className: 'mw-vbtn' + (viewerMode === 'compare' && compareLayout === 'wipe' ? ' on' : ''),
-                          'aria-pressed': viewerMode === 'compare' && compareLayout === 'wipe',
-                          title: '原图和结果叠在一起，拖分界线看差别',
-                          onClick: () => {
-                            setViewerMode('compare')
-                            setCompareLayout('wipe')
-                            resetZoom()
-                          },
-                        }, '滑动对比'),
-                        h('button', {
-                          type: 'button',
-                          className: 'mw-vbtn' + (viewerMode === 'single' ? ' on' : ''),
-                          'aria-pressed': viewerMode === 'single',
-                          title: '只看生成结果',
-                          onClick: () => {
-                            setViewerMode('single')
-                            resetZoom()
-                          },
-                        }, '只看结果'),
-                      )
-                    : null,
-                  h(
-                    'div',
-                    { className: 'mw-zoomgroup', role: 'group', 'aria-label': '缩放' },
-                    h('button', {
-                      type: 'button', className: 'mw-vbtn', disabled: zoom <= 1 || viewerActual,
-                      'aria-label': '缩小', title: '缩小（- 键）',
-                      onClick: () => zoomBy(1 / 1.25),
-                    }, '−'),
-                    h('span', { className: 'mw-zoomval' }, Math.round(zoom * 100) + '%'),
-                    h('button', {
-                      type: 'button', className: 'mw-vbtn', disabled: zoom >= 5 || viewerActual,
-                      'aria-label': '放大', title: '放大（+ 键）',
-                      onClick: () => zoomBy(1.25),
-                    }, '+'),
-                  ),
-                  // 动作全部平铺，不折进菜单：多一次点击才找得到的东西，
-                  // 在大图里等于不存在。这一行在窄窗口会换行，不会挤掉。
-                  h(
-                    'div',
-                    { className: 'mw-vgroup', role: 'group', 'aria-label': '这张图' },
-                    h('a', { className: 'mw-vbtn', href: viewed.fileUrl, download: viewed.name }, '下载'),
-                    h(
-                      'a',
-                      { className: 'mw-vbtn', href: viewed.fileUrl, target: '_blank', rel: 'noreferrer' },
-                      '在新窗口打开',
-                    ),
-                    !canCompare || viewerMode === 'single'
-                      ? h('button', {
-                          type: 'button', className: 'mw-vbtn',
-                          // The label itself carries the state (「按实际像素看」↔「适应屏幕」),
-                          // so there is no aria-pressed here: a toggle whose label
-                          // changes must not also claim pressed/not-pressed, or a
-                          // screen reader announces both and contradicts itself.
-                          onClick: () => {
-                            setViewerActual(!viewerActual)
-                            resetZoom()
-                          },
-                        }, viewerActual ? '适应屏幕' : '按实际像素看')
-                      : null,
-                    // 归档只是隐藏：要撤销就去归档箱把那张打开，再点这里。
-                    // 文案只在服务端确认成功之后才翻，失败不会说反话。
-                    h('button', {
-                      type: 'button', className: 'mw-vbtn',
-                      // Same rule as the pixel toggle above: the word changes
-                      // (「归档」↔「移出归档」), so no aria-pressed alongside it.
-                      onClick: async () => {
-                        const next = !viewed.archived
-                        const done = await setArchived(viewed.name, next)
-                        if (!done) return
-                        setViewer((current) =>
-                          current
-                            ? {
-                                list: current.list.map((entry) =>
-                                  entry.name === viewed.name ? { ...entry, archived: next } : entry,
-                                ),
-                                index: current.index,
-                              }
-                            : current,
+                          viewerLabelButton('滑动对比', '◐', {
+                            className: 'mw-vbtn' + (comparing && compareLayout === 'wipe' ? ' on' : ''),
+                            'aria-pressed': comparing && compareLayout === 'wipe',
+                            title: '滑动对比：原图盖在结果上，拖分界线看差别',
+                            onClick: onMode('compare', 'wipe'),
+                          }),
+                          viewerLabelButton('只看结果', '▢', {
+                            className: 'mw-vbtn' + (viewerMode === 'single' ? ' on' : ''),
+                            'aria-pressed': viewerMode === 'single',
+                            title: '只看结果：一张大图，可以按实际像素看',
+                            onClick: onMode('single'),
+                          }),
                         )
-                      },
-                    }, viewed.archived ? '移出归档' : '归档'),
-                    // 删除仍然先弹二次确认：大图里误触的代价更大，不提供一键删。
-                    h('button', {
-                      type: 'button', className: 'mw-vbtn danger',
-                      onClick: () => askDelete(viewed),
-                    }, '删除'),
-                  ),
-                  h(
-                    'span',
-                    { className: 'mw-viewerhint' },
-                    '滚轮或 + / − 缩放 · 双击复位 · 拖动平移',
+                      : h('div', { className: 'mw-vnoRef' }, noRefReason),
+                    h(
+                      'div',
+                      { className: 'mw-zoomgroup', role: 'group', 'aria-label': '缩放' },
+                      h('button', {
+                        type: 'button', className: 'mw-vbtn', disabled: zoom <= 1 || viewerActual,
+                        'aria-label': '缩小', title: '缩小（- 键）',
+                        onClick: () => zoomBy(1 / 1.25),
+                      }, '−'),
+                      h('span', { className: 'mw-zoomval' }, Math.round(zoom * 100) + '%'),
+                      h('button', {
+                        type: 'button', className: 'mw-vbtn', disabled: zoom >= 5 || viewerActual,
+                        'aria-label': '放大', title: '放大（+ 键）',
+                        onClick: () => zoomBy(1.25),
+                      }, '+'),
+                    ),
+                    h(
+                      'div',
+                      { className: 'mw-vgroup', role: 'group', 'aria-label': '这张图能做的事' },
+                      h(
+                        'a',
+                        {
+                          className: 'mw-vbtn', href: viewed.fileUrl, download: viewed.name,
+                          title: '下载这张图',
+                        },
+                        viewerLabel('下载'),
+                        viewerGlyph('↓'),
+                      ),
+                      viewerLabelButton(viewerActual ? '适应屏幕' : '按实际像素看', viewerActual ? '全图' : '1:1', {
+                        className: 'mw-vbtn',
+                        // 对比时看的是「两张放一起」，切成 1:1 会各自溢出，所以先禁用；
+                        // 切回「只看结果」就恢复。
+                        disabled: comparing,
+                        title: comparing
+                          ? '对比时看整张；切到「只看结果」才能按实际像素看'
+                          : viewerActual ? '回到整张图' : '按实际像素看（1:1）',
+                        onClick: () => {
+                          setViewerActual(!viewerActual)
+                          resetZoom()
+                        },
+                      }),
+                      viewerLabelButton(viewed.archived ? '移出归档' : '归档', viewed.archived ? '移' : '归', {
+                        className: 'mw-vbtn',
+                        title: viewed.archived
+                          ? '移回我的作品'
+                          : '收进归档，我的作品里不再显示（不会删除）',
+                        onClick: async () => {
+                          const next = !viewed.archived
+                          const done = await setArchived(viewed.name, next)
+                          if (!done) return
+                          setViewer((current) =>
+                            current
+                              ? {
+                                  list: current.list.map((entry) =>
+                                    entry.name === viewed.name ? { ...entry, archived: next } : entry,
+                                  ),
+                                  index: current.index,
+                                }
+                              : current,
+                          )
+                        },
+                      }),
+                      viewerLabelButton('删除', '删', {
+                        className: 'mw-vbtn danger',
+                        title: '删除这张图（会先问一句）',
+                        onClick: () => askDelete(viewed),
+                      }),
+                    ),
+                    h('span', { className: 'mw-viewerhint' }, '滚轮或 + / − 缩放 · 双击复位 · 拖动平移'),
                   ),
                 ),
               )
@@ -5643,18 +5709,19 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
                 { className: 'mw-fields' },
                 h('div', { className: 'mw-step' }, '① 先选做什么'),
                 scenarioPicker,
-                h('div', { className: 'mw-step' }, scenario === 'text' ? '② 写一句描述' : '② 放图片、说怎么改'),
+                h('div', { className: 'mw-step' }, scenario === 'text' ? '② 写一句描述' : '② 放一张图、说怎么改'),
                 fields.filter(Boolean),
                 assistBox,
               ),
               footer,
             ),
             // 提示条贴在结果区底部，不压住左下角的「生成图片」大按钮
-            h('div', { className: 'mw-right' }, resultsPane, archiveFloat, toastNode),
+            h('div', { className: 'mw-right' }, resultsPane, toastNode),
           ),
           sizeSheet,
           deleteDialog,
           favoriteDeleteDialog,
+          favoritesManagerDialog(),
           configConfirmDialog,
           settingsDialog(),
           viewerNode,
@@ -6053,3 +6120,5 @@ border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
     }
   },
 })
+
+

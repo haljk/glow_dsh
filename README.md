@@ -21,11 +21,11 @@
 
 ```powershell
 cd dsh
-npm run verify        # 语法检查 + 全部回归脚本，1361 项，约 25 秒
+npm run verify        # 语法检查 + 全部回归脚本，1200 项，约 25 秒
 ```
 
 装进 DSH：在「插件」页面用「添加插件」选 **`dsh/` 子目录**（不是仓库根目录），刷新页面后左侧出现「阁楼」。
-配置、三种出图场景、已知限制见 [dsh/README.md](dsh/README.md) 与 [dsh/DESIGN.md](dsh/DESIGN.md)。
+配置、两种出图场景、已知限制见 [dsh/README.md](dsh/README.md) 与 [dsh/DESIGN.md](dsh/DESIGN.md)。
 
 > 改完代码怎么生效：**改了 `dsh/index.js` 必须重启 DSH**（Host 半边只在启动时加载，刷新页面不会重载）；
 > 只改 `dsh/client.js` 刷新页面即可。只刷新不重启会留下「界面是新的、后端是旧的」半新状态。

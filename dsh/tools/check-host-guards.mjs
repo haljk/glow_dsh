@@ -9,10 +9,10 @@
  *   3. 一张图只入库一次 — a batch collected twice (the picture is saved, then the
  *      run breaks before the task is recorded as finished) reuses what is already
  *      on disk instead of downloading and writing the same picture again.
- *   4. 参考图的用途跟着结果走 — the role each reference was given is written into
- *      the sidecar and comes back with the gallery row, so "redo with these
- *      settings" can put the photos back with the job they had. A result without
- *      references has no such field at all.
+ *   4. 精修是一张图加一句原话 — the sentence the user wrote is what the service
+ *      receives, the sidecar keeps that same sentence, and the archive / history
+ *      / job views never grow a preset, a switch, a role or a missing-photo
+ *      field back.
  *   5. 提交阶段有总预算 — a task that cannot reach the queue fails in about 30 秒
  *      instead of six minutes, says why, and keeps its request so the very same
  *      body can be sent again with one click, under the same Idempotency-Key.
@@ -20,6 +20,9 @@
  *      download name, /config/import replaces both settings.json and
  *      favorites.json on disk, and a file that is refused leaves both files
  *      exactly as they were. No half-imported machine.
+ *   7. 只剩两个场景 — /presets is gone (a 404, not an empty list), 精修 takes
+ *      exactly one picture and refuses two, and an empty instruction is refused
+ *      with words the user can act on.
  *
  * A fake image service, a throwaway HOME and a throwaway output directory are
  * used throughout, so nothing here touches the user's real settings, gallery or
@@ -91,6 +94,9 @@ const result2Count = () => downloadLog.filter((url) => /\/result-2\.png$/.test(u
  */
 const submits = []
 
+/** 写作助手那一路：每次请求的正文都记下来，看宿主到底把哪套规则发了出去。 */
+const chatCalls = []
+
 const service = http.createServer((req, res) => {
   const chunks = []
   req.on('data', (chunk) => chunks.push(chunk))
@@ -98,6 +104,18 @@ const service = http.createServer((req, res) => {
     const url = req.url || ''
     if (req.method === 'POST') {
       submits.push({ path: url, key: String(req.headers['idempotency-key'] || '') })
+    }
+
+    if (req.method === 'POST' && /\/v1\/chat\/completions$/.test(url)) {
+      chatCalls.push({ url, body: Buffer.concat(chunks).toString('utf8') })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: '把围巾换成红色针织款，其余部分保持原样。' } }],
+          usage: { total_tokens: 12 },
+        }),
+      )
+      return
     }
 
     if (req.method === 'GET' && /\/result(-2)?\.png$/.test(url)) {
@@ -649,46 +667,49 @@ check('存满 10 条后再存被拒绝', response.status === 409, `${response.st
 check('存满时说明先删一条', String(response.json?.error || '').includes('先删掉一条'), response.text)
 check('被拒绝的第十一条没有写进文件', favoritesRaw() === rawWhenFull, 'favorites.json 被改写了')
 
-// ====================================== 6) 参考图的用途跟着结果一起记下
+// ====================================== 6) 精修：一张图、一句原话、从头到尾
 
-// "按这张的参数重做" has to put the photos back with the job each one had, so
-// the row keeps the roles in the order the references were attached.
-const ROLE_REFS = [
-  { dataUrl: PNG, role: 'subject' },
-  { dataUrl: PNG, role: 'background' },
-]
-const ROLE_PROMPT = '把背景换成雨夜街景'
+// 精修现在只收一张图、只发用户原文。这一节走真实链路：提交 → 队列 / 直连 → 落库
+// → 画廊 / 历史 / 归档，每一处都得还是那句原话，也不能再冒出旧字段。
+const ONE_REF = [{ dataUrl: PNG, role: 'subject' }]
+const EDIT_TEXT = '把背景换成雨夜街景'
 
-const queuedEdit = await call('/edit', { prompt: ROLE_PROMPT, refs: ROLE_REFS })
-check('队列模式下编辑任务被受理', queuedEdit.status === 200 && Boolean(queuedEdit.json?.job?.id), queuedEdit.text)
+const queuedEdit = await call('/edit', { note: EDIT_TEXT, refs: ONE_REF })
+check('队列模式下精修被受理', queuedEdit.status === 200 && Boolean(queuedEdit.json?.job?.id), queuedEdit.text)
+check(
+  '受理的任务里那句原话没被加工',
+  queuedEdit.json?.job?.request?.prompt === EDIT_TEXT,
+  JSON.stringify(queuedEdit.json?.job?.request),
+)
 const queuedEditJob = await waitFor(async () => {
   const job = await findJob(queuedEdit.json?.job?.id)
   return job && job.status === 'done' ? job : null
 }, 20000)
-check('队列模式下的编辑任务完成', Boolean(queuedEditJob), JSON.stringify(queuedEditJob && queuedEditJob.status))
+check('队列模式下的精修完成', Boolean(queuedEditJob), JSON.stringify(queuedEditJob && queuedEditJob.status))
 
 const queuedEditMeta = sidecarOf(queuedEditJob?.items?.[0]?.name)
-check('队列落库的旁车写下了参考图用途', Array.isArray(queuedEditMeta?.refRoles), JSON.stringify(queuedEditMeta))
+check('队列落库的旁车写下的就是用户原话', queuedEditMeta?.prompt === EDIT_TEXT, JSON.stringify(queuedEditMeta))
 check(
-  '队列落库的用途与顺序和提交时一致',
-  JSON.stringify(queuedEditMeta?.refRoles) === JSON.stringify(['subject', 'background']),
-  JSON.stringify(queuedEditMeta?.refRoles),
+  '旁车里不再有预设 / 直发开关 / 用途 / 缺图这些旧字段',
+  Boolean(queuedEditMeta) &&
+    !('refRoles' in queuedEditMeta) &&
+    !('presetId' in queuedEditMeta) &&
+    !('verbatim' in queuedEditMeta) &&
+    !('missing' in queuedEditMeta) &&
+    !('note' in queuedEditMeta),
+  Object.keys(queuedEditMeta || {}).join(','),
 )
 check(
-  '用途张数与参考图张数一致',
-  queuedEditMeta?.refRoles?.length === 2 && queuedEditMeta?.refFiles?.length === 2,
-  JSON.stringify({ roles: queuedEditMeta?.refRoles, files: queuedEditMeta?.refFiles }),
+  '旁车记下了参考图副本（对比图要用）',
+  Array.isArray(queuedEditMeta?.refFiles) && queuedEditMeta.refFiles.length === 1,
+  JSON.stringify(queuedEditMeta?.refFiles),
 )
-check(
-  '队列那条确实走的是队列落库',
-  queuedEditMeta?.queueJobId === EDIT_TASK_ID,
-  JSON.stringify(queuedEditMeta?.queueJobId),
-)
+check('队列那条确实走的是队列落库', queuedEditMeta?.queueJobId === EDIT_TASK_ID, JSON.stringify(queuedEditMeta?.queueJobId))
 
-// A text-to-image row has no references, so it must not grow the field at all.
+// 文生图那一侧从来没有参考图，不能被这条改动捎带上字段。
 const textRows = [...rowsByIndex(TASK_ID).values()].flat()
 check(
-  '文生图结果的旁车里没有用途字段',
+  '文生图结果的旁车里没有参考图用途字段',
   textRows.length > 0 && textRows.every((meta) => !('refRoles' in meta)),
   JSON.stringify(textRows.map((meta) => meta.name)),
 )
@@ -699,14 +720,10 @@ const legacyRaw = fs.readFileSync(legacySidecar, 'utf8')
 response = await call('/history')
 const historyItems = Array.isArray(response.json?.items) ? response.json.items : []
 const historyEdit = historyItems.find((item) => item.name === queuedEditMeta?.name)
-check(
-  '/history 的编辑条目也带上了用途',
-  JSON.stringify(historyEdit?.refRoles) === JSON.stringify(['subject', 'background']),
-  JSON.stringify(historyEdit),
-)
+check('/history 的精修条目也是那句原话', historyEdit?.prompt === EDIT_TEXT, JSON.stringify(historyEdit))
 const historyText = historyItems.find((item) => item.name === textRows[0]?.name)
 check(
-  '/history 的文生图条目不补用途字段',
+  '/history 的文生图条目不补参考图字段',
   Boolean(historyText) && !('refRoles' in historyText),
   JSON.stringify(historyText),
 )
@@ -718,8 +735,7 @@ check(
 )
 check('读历史没有改写旧图的旁车', fs.readFileSync(legacySidecar, 'utf8') === legacyRaw, '旧旁车被改写了')
 
-// The direct call is the other way a row is written, and it must remember the
-// same list; the panel may be set to either mode.
+// 直连模式是另一条写库的路，它也必须记住同一句话。
 response = await call('/settings', { imageApiMode: 'sync' })
 check(
   '切到直连模式',
@@ -727,24 +743,21 @@ check(
   `${response.status} ${response.text}`,
 )
 
-const directEdit = await call('/edit', { prompt: ROLE_PROMPT, refs: ROLE_REFS })
-check('直连模式下编辑任务被受理', directEdit.status === 200 && Boolean(directEdit.json?.job?.id), directEdit.text)
+const directEdit = await call('/edit', { note: EDIT_TEXT, refs: ONE_REF })
+check('直连模式下精修被受理', directEdit.status === 200 && Boolean(directEdit.json?.job?.id), directEdit.text)
+check(
+  '直连受理时也是那句原话',
+  directEdit.json?.job?.request?.prompt === EDIT_TEXT,
+  JSON.stringify(directEdit.json?.job?.request),
+)
 const directEditJob = await waitFor(async () => {
   const job = await findJob(directEdit.json?.job?.id)
   return job && job.status === 'done' ? job : null
 }, 20000)
-check('直连模式下的编辑任务完成', Boolean(directEditJob), JSON.stringify(directEditJob && directEditJob.status))
+check('直连模式下的精修完成', Boolean(directEditJob), JSON.stringify(directEditJob && directEditJob.status))
 const directEditMeta = sidecarOf(directEditJob?.items?.[0]?.name)
-check(
-  '直连落库的旁车写下了同样的用途',
-  JSON.stringify(directEditMeta?.refRoles) === JSON.stringify(['subject', 'background']),
-  JSON.stringify(directEditMeta?.refRoles),
-)
-check(
-  '直连那条确实走的是直连接口落库',
-  directEditMeta?.queueJobId === '',
-  JSON.stringify(directEditMeta?.queueJobId),
-)
+check('直连落库的旁车也是原话', directEditMeta?.prompt === EDIT_TEXT, JSON.stringify(directEditMeta))
+check('直连那条确实走的是直连接口落库', directEditMeta?.queueJobId === '', JSON.stringify(directEditMeta?.queueJobId))
 
 response = await call('/jobs')
 const recent = Array.isArray(response.json?.recent) ? response.json.recent : []
@@ -754,20 +767,28 @@ check(
   `${response.status} ${response.text.slice(0, 200)}`,
 )
 check(
-  '刚做完的两条编辑任务都在最近列表里',
+  '刚做完的两条精修任务都在最近列表里',
   recent.some((job) => job.id === queuedEdit.json?.job?.id) && recent.some((job) => job.id === directEdit.json?.job?.id),
   JSON.stringify(recent.map((job) => job.id)),
 )
 
 response = await call(`/jobs/${encodeURIComponent(directEdit.json?.job?.id || '')}`)
 check(
-  '单张任务查询不因这个字段报错',
+  '单张任务查询不因这次改动报错',
   response.status === 200 && response.json?.job?.id === directEdit.json?.job?.id,
   `${response.status} ${response.text.slice(0, 200)}`,
 )
+check(
+  '任务视图里的 request 只剩回填要用的字段',
+  ['mode', 'prompt', 'size', 'batch'].every((key) => key in (response.json?.job?.request || {})) &&
+    !('presetId' in (response.json?.job?.request || {})) &&
+    !('roles' in (response.json?.job?.request || {})) &&
+    !('verbatim' in (response.json?.job?.request || {})) &&
+    !('missing' in (response.json?.job?.request || {})),
+  JSON.stringify(response.json?.job?.request),
+)
 
-// Archiving rewrites one sidecar in place, so it is the per-item read-and-write
-// that could quietly drop the new field.
+// 归档是就地改写一条旁车，最容易把字段悄悄丢掉。
 const archivable = directEditMeta?.name
 response = await call('/archive', { name: archivable, archived: true })
 check(
@@ -775,15 +796,11 @@ check(
   response.status === 200 && response.json?.archived === true,
   `${response.status} ${response.text}`,
 )
-check(
-  '归档后用途没有丢',
-  JSON.stringify(sidecarOf(archivable)?.refRoles) === JSON.stringify(['subject', 'background']),
-  JSON.stringify(sidecarOf(archivable)),
-)
+check('归档后原话没有丢', sidecarOf(archivable)?.prompt === EDIT_TEXT, JSON.stringify(sidecarOf(archivable)))
 response = await call('/archive', { name: archivable, archived: false })
 check(
-  '取消归档后用途还在',
-  response.status === 200 && JSON.stringify(sidecarOf(archivable)?.refRoles) === JSON.stringify(['subject', 'background']),
+  '取消归档后原话还在',
+  response.status === 200 && sidecarOf(archivable)?.prompt === EDIT_TEXT,
   JSON.stringify(sidecarOf(archivable)),
 )
 
@@ -888,9 +905,9 @@ check(
 )
 const recentWhileFailed = (await call('/jobs')).json?.recent || []
 
-// The durable record is what survives a restart. It has to carry the user's own
-// wording and the roles, or "填回面板" after a restart reopens an empty box; and
-// it must never claim to be retryable — the submit body is gone.
+// The durable record is what survives a restart. It has to carry the sentence
+// that went out, or "填回面板" after a restart reopens an empty box; and it must
+// never claim to be retryable — the submit body is gone.
 const taskRecordPath = path.join(home, '.glow', 'tasks', `${failedId}.json`)
 // The record is written off the request path, so give it a moment to land.
 await waitFor(() => (fs.existsSync(taskRecordPath) ? true : null), 4000)
@@ -902,22 +919,28 @@ try {
 }
 check('失败任务在磁盘上留了记录', Boolean(taskRecord), taskRecordPath)
 check(
-  '磁盘记录存了用户原话与用途（重启后也能填回）',
+  '磁盘记录存了这次发出去的那句话（重启后也能填回）',
+  Boolean(taskRecord) && taskRecord.prompt === FAILED_PROMPT,
+  JSON.stringify(taskRecord && { prompt: taskRecord.prompt }),
+)
+check(
+  '磁盘记录里不再有预设 / 直发开关 / 用途 / 缺图字段',
   Boolean(taskRecord) &&
-    typeof taskRecord.note === 'string' &&
-    Array.isArray(taskRecord.roles) &&
-    'verbatim' in taskRecord,
-  JSON.stringify(taskRecord && { note: taskRecord.note, roles: taskRecord.roles, verbatim: taskRecord.verbatim }),
+    !('presetId' in taskRecord) &&
+    !('verbatim' in taskRecord) &&
+    !('roles' in taskRecord) &&
+    !('missing' in taskRecord) &&
+    !('variant' in taskRecord),
+  Object.keys(taskRecord || {}).join(','),
 )
 
-// A text prompt has no wording or roles of its own, so the case that matters is
-// an edit that never made it to the queue: its record must carry both, or a
+// A text prompt has no wording of its own, so the case that matters is an edit
+// that never made it to the queue: its record must carry the sentence, or a
 // restart reopens the requirement box empty.
 const FAILED_EDIT_NOTE = '把背景换成海边'
 const submitEdit = await call('/edit', {
   refs: [{ role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],
   note: FAILED_EDIT_NOTE,
-  presetId: 'bg-replace',
   size: '896x1216',
 })
 check('编辑任务在连不上时也照常受理', submitEdit.status === 200 && Boolean(submitEdit.json?.job?.id), submitEdit.text)
@@ -928,10 +951,8 @@ const failedEditJob = await waitFor(async () => {
 }, 35000)
 check('编辑任务同样在预算内失败', Boolean(failedEditJob), JSON.stringify(failedEditJob && failedEditJob.status))
 check(
-  '失败编辑的视图里带着要求与用途',
-  Boolean(failedEditJob) &&
-    failedEditJob.request?.note === FAILED_EDIT_NOTE &&
-    JSON.stringify(failedEditJob.request?.roles) === JSON.stringify(['subject']),
+  '失败编辑的视图里带着那句原话',
+  Boolean(failedEditJob) && failedEditJob.request?.prompt === FAILED_EDIT_NOTE,
   JSON.stringify(failedEditJob && failedEditJob.request),
 )
 const failedEditRecordPath = path.join(home, '.glow', 'tasks', `${failedEditId}.json`)
@@ -943,12 +964,9 @@ try {
   failedEditRecord = null
 }
 check(
-  '失败编辑的磁盘记录存下了原话与用途',
-  Boolean(failedEditRecord) &&
-    failedEditRecord.note === FAILED_EDIT_NOTE &&
-    JSON.stringify(failedEditRecord.roles) === JSON.stringify(['subject']) &&
-    failedEditRecord.verbatim === false,
-  JSON.stringify(failedEditRecord && { note: failedEditRecord.note, roles: failedEditRecord.roles }),
+  '失败编辑的磁盘记录存下了那句原话',
+  Boolean(failedEditRecord) && failedEditRecord.prompt === FAILED_EDIT_NOTE,
+  JSON.stringify(failedEditRecord && { prompt: failedEditRecord.prompt }),
 )
 check(
   '失败的记录留在最近列表里',
@@ -1040,144 +1058,130 @@ response = await call('/jobs/retry', { id: jobId })
 check('重试已完成的任务返回 409', response.status === 409, `${response.status} ${response.text}`)
 check('409 说明可以填回面板再提交', String(response.json?.error || '').includes('填回面板'), response.text)
 
-// ==================================== 8) 五个预设与五格模板要走完整条链路
+// =========================== 8) 只剩两个场景：精修的新契约 + 五格模板
 
 /**
- * The panel draws its buttons and its one input box straight from /presets, so
- * the route has to carry the business fields, not just an id. And a retired
- * preset id — an old work being redone — must not turn into a 500.
+ * /presets 这个端点已经没有了：产品只剩文生图与精修，没有「处理方式」可以选。
+ * 它必须真的不在了，而不是返回一个空列表——客户端按 404 判断。
  */
-const presetResponse = await call('/presets')
-const presetRows = Array.isArray(presetResponse.json?.presets) ? presetResponse.json.presets : []
-check('预设收敛成五个', presetRows.length === 5, JSON.stringify(presetRows.map((row) => row.id)))
+const noPresets = await call('/presets')
+check('/presets 已经不在了', noPresets.status === 404, `${noPresets.status} ${noPresets.text}`)
 check(
-  '五个预设就是这五件事',
-  JSON.stringify(presetRows.map((row) => row.id)) ===
-    JSON.stringify(['bg-replace', 'outfit-replace', 'clean-up', 'restore', 'to-real']),
-  JSON.stringify(presetRows.map((row) => row.id)),
-)
-check(
-  '每个预设都带输入框标题与提示语',
-  presetRows.every((row) => Boolean(row.focusLabel) && Boolean(row.focusPlaceholder)),
-  JSON.stringify(presetRows.map((row) => row.focusLabel)),
-)
-check(
-  '每个预设都带说明、注意事项与引用图要求',
-  presetRows.every(
-    (row) => Boolean(row.summary) && Boolean(row.caution) && Array.isArray(row.needs) && Array.isArray(row.optional),
-  ),
-  JSON.stringify(presetRows.map((row) => row.summary)),
-)
-const bgRow = presetRows.find((row) => row.id === 'bg-replace') || {}
-check(
-  '换背景的四个选项原样给到界面',
-  JSON.stringify((bgRow.choices || []).map((choice) => choice.id)) ===
-    JSON.stringify(['describe', 'photo', 'solid', 'id-photo']),
-  JSON.stringify(bgRow.choices),
-)
-check(
-  '换背景的每个选项都有中文标签',
-  (bgRow.choices || []).length === 4 && (bgRow.choices || []).every((choice) => /[\u4e00-\u9fa5]/.test(choice.label)),
-  JSON.stringify((bgRow.choices || []).map((choice) => choice.label)),
-)
-check(
-  '界面拿不到拼提示词用的内部文字',
-  Boolean(bgRow.id) && !('variants' in bgRow) && !('action' in bgRow) && !('instruction' in bgRow),
-  Object.keys(bgRow).join(','),
+  '找不到时说的是未知端点',
+  String(noPresets.json?.error || '').includes('未知的 GET 端点'),
+  noPresets.text,
 )
 
-// 旧的预设 id：映射到新预设，或按普通编辑处理，两种都不能 500
-response = await call('/preview', {
-  refs: [{ role: 'subject' }],
-  presetId: 'cutout-white',
-  note: '换个干净底',
-})
-check('旧的抠图预设仍能预览', response.status === 200, `${response.status} ${response.text}`)
-check(
-  '旧的抠图预设映射到纯色底',
-  String(response.json?.prompt || '').includes('单色背景'),
-  String(response.json?.prompt).slice(0, 80),
-)
-response = await call('/preview', { refs: [{ role: 'subject' }], presetId: 'id-photo', note: '换个证件照底' })
-check(
-  '旧的证件照预设映射到证件照底',
-  response.status === 200 && String(response.json?.prompt || '').includes('证件照'),
-  String(response.json?.prompt).slice(0, 80),
-)
-response = await call('/preview', { refs: [{ role: 'subject' }], presetId: 'expression', note: '笑得自然一点' })
-check('撤掉的旧预设预览不报错', response.status === 200, `${response.status} ${response.text}`)
-check('撤掉的旧预设按普通编辑处理', response.json?.presetId === '', JSON.stringify(response.json?.presetId))
-
-// 多图：两张图各有用途、那句说明留空，是正常请求——照片的用途本身就是指令。
-// 反例：只有一张「主体」图、既没处理方式也没说明，那才是真的没内容可做。
-const combineBare = await call('/edit', {
+// 精修只收一张图：两张必须被拒，而且拒得能看懂。
+const twoRefs = await call('/edit', {
   refs: [
     { role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` },
     { role: 'scene', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` },
   ],
+  note: '把两张图合在一起',
   size: '1024x1024',
 })
-check('多图说明留空也受理', combineBare.status === 200 && Boolean(combineBare.json?.job?.id), combineBare.text)
+check('两张参考图被拒绝', twoRefs.status === 400, `${twoRefs.status} ${twoRefs.text}`)
 check(
-  '多图留空时按用途拼出职责句',
-  String(combineBare.json?.job?.request?.prompt || '').includes('构图与机位参考'),
-  String(combineBare.json?.job?.request?.prompt).slice(0, 160),
-)
-const subjectOnly = await call('/edit', {
-  refs: [{ role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],
-  size: '1024x1024',
-})
-check('只有主体图、又没说明时才拒', subjectOnly.status === 400, `${subjectOnly.status} ${subjectOnly.text}`)
-check(
-  '拒绝时给出的正是「请说明想改什么」',
-  String(subjectOnly.json?.error || '').includes('请说明想改什么'),
-  subjectOnly.text,
+  '拒绝时说清精修一次只处理一张图',
+  String(twoRefs.json?.error || '').includes('精修一次只处理一张图'),
+  twoRefs.text,
 )
 
-const retiredEdit = await call('/edit', {
-  refs: [{ role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],
-  presetId: 'hair-change',
-  note: '把刘海剪短一点',
+// 没写要改什么也必须被拒——精修不存在「什么都不用说」的路径。
+const emptyNote = await call('/edit', {
+  refs: [{ dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],
+  note: '   ',
+  size: '1024x1024',
+})
+check('空指令被拒绝', emptyNote.status === 400, `${emptyNote.status} ${emptyNote.text}`)
+check(
+  '空指令的提示是「先写下想让这张图怎么变」',
+  String(emptyNote.json?.error || '').includes('先写下想让这张图怎么变'),
+  emptyNote.text,
+)
+
+// 单图成功路径：请求里的 prompt 与用户写的一字不差，附带字段也没多出来。
+const singleEdit = await call('/edit', {
+  refs: [{ dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` }],
+  note: '把围巾换成红色针织款',
   size: '896x1216',
 })
-check('撤掉的旧预设提交也照常受理', retiredEdit.status === 200 && Boolean(retiredEdit.json?.job?.id), retiredEdit.text)
+check('单张图能正常提交', singleEdit.status === 200 && Boolean(singleEdit.json?.job?.id), singleEdit.text)
 check(
-  '旧预设提交时按普通编辑记参数',
-  retiredEdit.json?.job?.request?.presetId === '' && retiredEdit.json?.job?.request?.note === '把刘海剪短一点',
-  JSON.stringify(retiredEdit.json?.job?.request),
+  '提交的提示词就是用户原话',
+  singleEdit.json?.job?.request?.prompt === '把围巾换成红色针织款',
+  JSON.stringify(singleEdit.json?.job?.request),
 )
 check(
-  '旧预设拼出的提示词里没有预设主句',
-  String(retiredEdit.json?.job?.request?.prompt || '').includes('另外，把刘海剪短一点'),
-  String(retiredEdit.json?.job?.request?.prompt).slice(-80),
+  '请求里不再带预设 / 直发开关 / 用途 / 缺图字段',
+  Boolean(singleEdit.json?.job?.request) &&
+    !('presetId' in singleEdit.json.job.request) &&
+    !('verbatim' in singleEdit.json.job.request) &&
+    !('roles' in singleEdit.json.job.request) &&
+    !('missing' in singleEdit.json.job.request) &&
+    !('variant' in singleEdit.json.job.request),
+  JSON.stringify(singleEdit.json?.job?.request),
 )
 
-// 变体与「缺的那张图用文字顶上」都要记进任务，否则重做时用户还得重新想一遍
-const variantEdit = await call('/edit', {
-  refs: [
-    { role: 'subject', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` },
-    { role: 'background', dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}` },
-  ],
+// 写作助手的精修那一路：客户端不再有处理方式可传，宿主也只剩一套规则。
+// 故意把旧的 presetId / roles 一起塞进去，证明它们已经不影响任何东西。
+response = await call('/prompt', {
+  mode: 'edit-instruction',
+  idea: '围巾想换成红色针织的',
   presetId: 'bg-replace',
-  variant: 'solid',
-  missing: { action: '双手插兜站着', place: '', person: '' },
-  size: '896x1216',
+  roles: ['subject', 'background'],
 })
-check('选了哪种底也记进任务', variantEdit.json?.job?.request?.variant === 'solid', variantEdit.text)
 check(
-  '缺参考图的文字也记进任务',
-  variantEdit.json?.job?.request?.missing?.action === '双手插兜站着',
-  JSON.stringify(variantEdit.json?.job?.request?.missing),
+  '写作助手受理精修指令',
+  response.status === 200 && response.json?.mode === 'edit-instruction',
+  `${response.status} ${response.text}`,
 )
 check(
-  '空着的文字不进记录',
-  variantEdit.json?.job?.request?.missing && !('place' in variantEdit.json.job.request.missing),
-  JSON.stringify(variantEdit.json?.job?.request?.missing),
+  '助手返回的是模型写的那句话',
+  response.json?.instruction === '把围巾换成红色针织款，其余部分保持原样。',
+  JSON.stringify(response.json?.instruction),
 )
+const chat = chatCalls.at(-1) || {}
+const chatSystem = String((JSON.parse(chat.body || '{}').messages || [])[0]?.content || '')
+const chatUser = String((JSON.parse(chat.body || '{}').messages || [])[1]?.content || '')
+check('助手只发了一轮系统规则', chatSystem.includes('图片修饰指令撰写助手'), chatSystem.slice(0, 60))
 check(
-  '选的底真的进了提示词',
-  String(variantEdit.json?.job?.request?.prompt || '').includes('单色背景'),
-  String(variantEdit.json?.job?.request?.prompt).slice(0, 80),
+  '这套规则里没有预设、没有转真实世界、没有锁五官比例',
+  !/预设|转真实世界|五官比例/.test(chatSystem),
+  chatSystem,
+)
+check('这套规则按只有一张图来讲', chatSystem.includes('<Picture 1>') && !chatSystem.includes('<Picture 2>'), chatSystem)
+check('用户那句话被原样带进对话', chatUser.includes('围巾想换成红色针织的'), chatUser)
+check(
+  '对话里不再出现处理方式与每张图的用途',
+  !/处理类型|用途：|图2（/.test(chatUser),
+  chatUser,
+)
+
+// 预览与提交同源：预览显示的就是将发出去的那句原话。
+response = await call('/preview', { refs: [{ role: 'subject' }], note: '把围巾换成红色针织款' })
+check(
+  '预览回显的就是用户原文',
+  response.status === 200 && response.json?.prompt === '把围巾换成红色针织款',
+  response.text,
+)
+check('预览标记成图生图', response.json?.mode === 'image2image', String(response.json?.mode))
+check(
+  '预览也不再带预设字段',
+  response.status === 200 && !('presetId' in (response.json || {})) && !('roles' in (response.json || {})),
+  JSON.stringify(response.json),
+)
+response = await call('/preview', { refs: [{ role: 'subject' }, { role: 'scene' }], note: '合在一起' })
+check('预览也拒绝两张图', response.status === 400, `${response.status} ${response.text}`)
+response = await call('/preview', { refs: [{ role: 'subject' }], note: '' })
+check('预览也拒绝空指令', response.status === 400, `${response.status} ${response.text}`)
+response = await call('/preview', { refs: [] })
+check('一张图都没有时返回 400', response.status === 400, `${response.status} ${response.text}`)
+check(
+  '文案说清没有图就走文生图',
+  String(response.json?.error || '').includes('写一句话出图'),
+  response.text,
 )
 
 // 五格模板：给了模板就由宿主拼提示词，prompt 也在时以模板为准
@@ -1225,27 +1229,6 @@ check('模板优先时也不报错', response.status === 200, `${response.status
 
 response = await call('/generate', { size: '1024x1024' })
 check('既没提示词也没模板时仍然拒绝', response.status === 400, `${response.status} ${response.text}`)
-
-// 缺参考图走文字兜底：这条路必须通到 HTTP 接口，而不是只在函数里成立
-response = await call('/preview', {
-  refs: [{ role: 'subject' }],
-  missing: { place: '雨夜街口' },
-})
-check('缺背景图时预览不报错', response.status === 200, `${response.status} ${response.text}`)
-check('缺背景图时预览带上了场景文字', String(response.json?.prompt || '').includes('场景按文字描述：雨夜街口'), response.text)
-response = await call('/preview', {
-  refs: [{ role: 'background' }],
-  missing: { person: '三十岁左右的短发女性' },
-})
-check('缺主体图时预览不报错', response.status === 200, `${response.status} ${response.text}`)
-check('缺主体图时预览带上了人物文字', String(response.json?.prompt || '').includes('人物按文字描述'), response.text)
-response = await call('/preview', { refs: [] })
-check('一张图都没有时返回 400', response.status === 400, `${response.status} ${response.text}`)
-check(
-  '文案说清没有图就走文生图',
-  String(response.json?.error || '').includes('写一句话出图'),
-  response.text,
-)
 
 // ================================================== 6) 配置搬家是整体替换
 

@@ -1,7 +1,7 @@
 /**
  * Glow（阁楼） — Host half.
  *
- * One implementation, two roles: the browser half calls these operations over
+ * One implementation, two halves: the browser half calls these operations over
  * `webServer` routes (`/api/glow/...`), so the workbench owns no
  * duplicated logic in the Client.
  *
@@ -295,7 +295,7 @@ const CONFIG_URL_LABELS = {
 
 /**
  * A value as an error message shows it: `true` without quotes, a string with
- * them, `空` when the key is missing — so "收到 true" and "收到 \"1\"" say the
+ * them, `空` when the key is absent — so "收到 true" and "收到 \"1\"" say the
  * thing the file actually holds instead of what `Number()` made of it.
  */
 function configValueText(value) {
@@ -363,7 +363,7 @@ function graphemePrefix(text, max) {
  * `label` is how an error names the entry it is about — "第 3 条常用提示词" for a
  * file, nothing for the panel's own button. `fromFile` changes one sentence:
  * "先给这条起个名字" is an instruction to someone holding a keyboard, which is
- * useless when the missing name came in a file.
+ * useless when the name arrived in a file with no title.
  */
 function readFavoriteDraft(raw, options = {}) {
   const where = options.label ? `${options.label}：` : ''
@@ -522,565 +522,52 @@ function applyConfigImport(payload, options = {}) {
   return { settings, items, favorites: { count: items.length, truncated: dropped } }
 }
 
-/**
- * How one reference image is meant to be used. `label` is what the user reads;
- * the composed prompt still uses the `<Picture n>` token the service requires.
- */
-const ROLES = [
-  { id: 'subject', label: '主体（要保留的人或物）' },
-  { id: 'background', label: '背景' },
-  { id: 'outfit', label: '服装' },
-  { id: 'style', label: '色调与画风' },
-  { id: 'scene', label: '构图与机位' },
-  { id: 'detail', label: '局部细节' },
-]
+// ------------------------------------------------------------- prompt rules
+//
+// 两种场景各一套：文生图用 PROMPT_RULES，精修（「帮我写成精准的修改要求」）用
+// EDIT_RULES。精修永远直发，所以这里没有「处理方式」这一层，也就没有为任何
+// 场景预备的句式。
+//
+// 提示词助手的系统规则（文生图那一侧）。
+const PROMPT_RULES = [
+  '你是一位图像生成提示词工程师，服务于 MiniMax H3-Image 模型。',
+  '该模型是 6 步引导蒸馏模型：没有 CFG 负向分支，负向提示词会被完全忽略。',
+  '硬性规则：',
+  '1. 只输出提示词正文，不要解释、不要标题、不要编号、不要用引号把整段包起来。',
+  '2. 必须写到可观察的视觉事实：主体数量与材质、环境与背景、光线方向与质感、色调、构图与镜头、画面风格。',
+  '3. 禁止空话（"高质量""杰作""8K 超清"），替换为具体描述，例如"柔和的侧逆光在釉面留下高光""浅景深虚化背景"。',
+  '4. 所有排除要求必须改写为正向视觉陈述：不说"不要杂乱"，而说"背景干净，纯白色无缝背景，主体四周留白"；不得出现"不要/避免/没有/no/without/avoid"这类否定句式。',
+  '5. 需要在画面中出现文字时，用双引号原样写出文字内容，并说明位置与字体风格。',
+].join('\n')
 
 /**
- * The subject sentence protects the same things the preset may not change, so
- * it takes `mayChange` too — otherwise "keep the expression" would sit right
- * next to a preset whose job is to change the expression.
+ * 精修只有这一套规则，「帮我写成精准的修改要求」永远用它。
  *
- * `avoid` adds the half that the local model needs most on a reference photo:
- * what it must *not* take from that photo. Without it the reference's own
- * background and lettering leak into the result.
+ * 这里不留场景标签（换背景、换衣服、去杂物、老照片修复、转真实世界都不做了），
+ * 也不交代"锁住五官比例"这类具体部位——精修什么都可能改，能写清的只有
+ * "改哪里、其余保持原样"。
  */
-const SUBJECT_ITEMS = [
-  ['identity', '身份、面部特征与五官比例'],
-  ['skin', '肤色'],
-  ['hair', '发型'],
-  ['expression', '表情'],
-  ['pose', '姿态'],
-  ['camera', '镜头角度'],
-]
-
-function buildSubjectSentence(n, mayChange, avoid) {
-  const skip = new Set(Array.isArray(mayChange) ? mayChange : [])
-  const kept = SUBJECT_ITEMS.filter(([id]) => !skip.has(id)).map(([, label]) => label)
-  const head =
-    kept.length === 0 ? `以 <Picture ${n}> 为主体` : `以 <Picture ${n}> 为主体，完整保留其${kept.join('、')}`
-  if (!avoid) return `${head}。`
-  return `${head}；只取这些，不取该图的${avoid}。`
-}
-
-/**
- * One narrow job per picture, always written as "only this, not that": when a
- * reference is described by what it provides alone, its model, background and
- * lettering come along with it.
- */
-const ROLE_SENTENCE = {
-  subject: (n, mayChange, avoid) => buildSubjectSentence(n, mayChange, avoid),
-  background: (n) => `背景替换为 <Picture ${n}> 的场景，只取其中的场景、陈设与光线方向，不取其中的人物、文字与构图。`,
-  outfit: (n) => `服装换成 <Picture ${n}> 里的这一件，只取版型、材质与褶皱，不取该图的模特、脸部与背景。`,
-  style: (n) => `色调与画风参考 <Picture ${n}>，只取它的配色与光感，不取它的具体内容与人物。`,
-  scene: (n) => `构图与机位参考 <Picture ${n}>，只取它的取景角度与画面比例，不取它的场景内容与人物。`,
-  detail: (n) => `局部细节参考 <Picture ${n}>，只取它的材质纹理，不取它的场景与人物。`,
-}
-
-/**
- * Aspects an edit protects by default. A preset declares which of them it is
- * allowed to change (`mayChange`), and the protection sentence is generated
- * from the remainder — a blanket "lighting stays the same" would otherwise
- * contradict a preset whose whole job is to change the light.
- */
-const PRESERVE_ITEMS = [
-  ['identity', '人物身份与面部特征'],
-  ['skin', '肤色与体型'],
-  ['expression', '表情与视线'],
-  ['hair', '发型'],
-  ['pose', '姿态与手部'],
-  ['outfit', '服装其余部分'],
-  ['camera', '镜头角度与焦段'],
-  ['lighting', '光照方向与强度'],
-  ['sharpness', '画面清晰度与噪点'],
-  ['palette', '整体色调'],
-  ['background', '背景内容'],
-  ['composition', '主体在画面中的位置与构图'],
-]
-
-const PRESERVE_OBJECTS_ID = 'objects'
-const PRESERVE_OBJECTS_TEXT = '画面中的物体数量与位置保持不变'
-
-/**
- * The keep list states what is still true after the edit, never "no X": on this
- * service a bare negative tends to summon the thing it names, so "objects keep
- * their count and place" replaces "do not add or remove anything".
- *
- * `alsoSaid` drops what an earlier sentence already covered — the subject line
- * names the face and the hair, and repeating them here only dilutes both.
- */
-function buildPreserveClause(mayChange, alsoSaid) {
-  const skip = new Set(Array.isArray(mayChange) ? mayChange : [])
-  for (const id of Array.isArray(alsoSaid) ? alsoSaid : []) skip.add(id)
-  const kept = PRESERVE_ITEMS.filter(([id]) => !skip.has(id)).map(([, label]) => label)
-  const clauses = []
-  if (kept.length > 0) clauses.push(`画面其余部分保持不变：${kept.join('、')}`)
-  if (!skip.has(PRESERVE_OBJECTS_ID)) clauses.push(PRESERVE_OBJECTS_TEXT)
-  if (clauses.length === 0) return ''
-  return `除上述改动外，${clauses.join('；')}。`
-}
-
-/** Human labels for what a preset is allowed to change, for the panel. */
-function describeChanges(mayChange) {
-  const skip = new Set(Array.isArray(mayChange) ? mayChange : [])
-  const labels = PRESERVE_ITEMS.filter(([id]) => skip.has(id)).map(([, label]) => label)
-  if (skip.has(PRESERVE_OBJECTS_ID)) labels.push('画面中的物体')
-  return labels
-}
-
-/**
- * The four ways a background swap can be asked for. They live next to the
- * preset so the panel and the prompt builder can never disagree about an id.
- */
-const BG_CHOICES = [
-  { id: 'describe', label: '用一句话说个地方' },
-  { id: 'photo', label: '换成这张照片的背景' },
-  { id: 'solid', label: '换成纯色底' },
-  { id: 'id-photo', label: '证件照用的纯色底' },
-]
-
-/**
- * Names a background swap used to have. The new preset answers the same
- * request, so an old picture can still be redone instead of failing outright.
- */
-const LEGACY_PRESET_MAP = {
-  'cutout-white': { presetId: 'bg-replace', variant: 'solid' },
-  'id-photo': { presetId: 'bg-replace', variant: 'id-photo' },
-}
-
-/**
- * Scenario presets. A non-technical user cannot reliably hand-write the
- * "change only this, keep everything else" instruction that photo retouching
- * needs, so each preset carries the exact wording plus its own caveat.
- *
- * Every text field here is business language on purpose: the user picks a
- * situation, not a model parameter. `mayChange` is the only technical field the
- * panel receives, and only as its human-readable `changes`.
- */
-// 提示词助手的系统规则。放在模块顶层，测试可以直接断言两套规则的分工。
-  const PROMPT_RULES = [
-    '你是一位图像生成提示词工程师，服务于 MiniMax H3-Image 模型。',
-    '该模型是 6 步引导蒸馏模型：没有 CFG 负向分支，负向提示词会被完全忽略。',
-    '硬性规则：',
-    '1. 只输出提示词正文，不要解释、不要标题、不要编号、不要用引号把整段包起来。',
-    '2. 必须写到可观察的视觉事实：主体数量与材质、环境与背景、光线方向与质感、色调、构图与镜头、画面风格。',
-    '3. 禁止空话（"高质量""杰作""8K 超清"），替换为具体描述，例如"柔和的侧逆光在釉面留下高光""浅景深虚化背景"。',
-    '4. 所有排除要求必须改写为正向视觉陈述：不说"不要杂乱"，而说"背景干净，纯白色无缝背景，主体四周留白"；不得出现"不要/避免/没有/no/without/avoid"这类否定句式。',
-    '5. 需要在画面中出现文字时，用双引号原样写出文字内容，并说明位置与字体风格。',
-  ].join('\n')
-
-  const EDIT_RULES = [
-    '你是一位图片修饰指令撰写助手，服务于一个图像编辑模型。',
-    '用户不是专业人士，会给出模糊的要求；你的任务是把要求写成一条精确、可执行的编辑指令。',
-    '硬性规则：',
-    '1. 只输出指令正文，不要解释、不要分点、不要用引号包裹。',
-    '2. 必须明确指出"只改哪里"，并用一句话锁定"其余全部不变"：人物身份与面部特征、五官比例、肤色、体型、表情、发型、姿态、镜头角度、光照方向、清晰度、构图。',
-    '3. 参考图按顺序用 <Picture 1>、<Picture 2> 指代，写清每张图被引用作什么用途。',
-    '4. 不得出现否定句式（不要/避免/没有/no/without/avoid）；需要排除的东西改写为正向描述。',
-    '5. 不得编造用户没提供的参考图编号，也不得超出用户给定的图片数量。',
-    '6. 长度控制在 40–120 字。',
-  ].join('\n')
-
-  /**
-   * 「转真实世界」是整幅重画，不是局部修饰：这一档如果还让模型"锁定五官比例"，
-   * 那段补充句会原样拼进提示词，把重画又拉回动画脸。所以换一套规则。
-   */
-  const EDIT_REDRAW_RULES = [
-    '你是一位图片重绘指令撰写助手，服务于一个图像编辑模型。',
-    '这次的活是「整幅重画成真实照片」，不是给原图上色，也不是局部修图。',
-    '硬性规则：',
-    '1. 只输出指令正文，不要解释、不要分点、不要用引号包裹。',
-    '2. 只取原图可辨识的身份特征（发型轮廓、脸型气质、服饰款式），不得要求"保留五官比例、肤色、体型"——动画的比例放进真实照片会变形。',
-    '3. 明确写出人物按真实人类重画：五官按真人尺寸与骨骼，身材按真人比例，眼睛不过分放大。',
-    '4. 需要真实质感时用具体物理词（毛孔、细小绒毛、油光、肤色不均、发丝分离、布料纤维），不要用"超写实""电影级"这类空话。',
-    '5. 参考图按顺序用 <Picture 1>、<Picture 2> 指代。',
-    '6. 不得出现否定句式（不要/避免/没有/no/without/avoid）；要排除的东西改写成正向描述。',
-    '7. 不得编造用户没提供的参考图编号。',
-    '8. 长度控制在 80–200 字。',
-  ].join('\n')
-
-/**
- * 助手用哪一套规则，由处理方式决定：「转真实世界」是整幅重画，锁五官比例那段话
- * 会把它拉回动画脸。放在模块顶层，测试才能钉住「按标记取哪一套」。
- */
-function assistRules(preset) {
-  return preset && preset.redraw ? EDIT_REDRAW_RULES : EDIT_RULES
-}
-const PRESETS = [
-  {
-    id: 'bg-replace',
-    label: '换背景',
-    summary: '保留人物，只换后面的场景',
-    scene: 'retouch',
-    // The new background may come from a second photo *or* from the user's own
-    // words ("换到海边日落"), so only the subject is truly required.
-    needs: ['subject'],
-    optional: ['background'],
-    focusLabel: '换成什么背景',
-    focusPlaceholder: '用一句话说个地方，例如：海边日落、家里白墙、老城区咖啡馆靠窗位',
-    choices: BG_CHOICES,
-    defaultVariant: 'describe',
-    // A new background brings its own light and colour, so those are excluded
-    // from the kept list instead of fighting the instruction.
-    mayChange: ['background', 'lighting', 'palette'],
-    subjectAvoid: '旧背景与画面文字',
-    variants: {
-      photo: {
-        action: '把人物从原背景中干净地分离出来，背景换成另一张照片里的场景。',
-        fallback: [
-          '人物与地面或台面的接触处有收紧的深色接触阴影，阴影方向与新背景的光源一致。',
-          '人物受光方向与新背景的光线方向一致。',
-          '画面中若有玻璃、金属或水面，上面有与人物位置对应的倒影。',
-        ],
-      },
-      describe: {
-        action: '把人物从原背景中干净地分离出来，换成一句话里描述的新场景。',
-        fallback: [
-          '人物与地面或台面的接触处有收紧的深色接触阴影，阴影方向与新背景的光源一致。',
-          '人物受光方向与新背景的光线方向一致。',
-          '画面中若有玻璃、金属或水面，上面有与人物位置对应的倒影。',
-        ],
-      },
-      solid: {
-        action: '把人物从原背景中干净地分离出来，换成纯净的单色背景。',
-        // A flat colour has nothing to cast a shadow on and nothing to reflect,
-        // so neither sentence is added here.
-        fallback: ['人物受光方向与新背景的光线方向一致。', '背景四周留白均匀，人物边缘干净利落。'],
-      },
-      'id-photo': {
-        action: '把人物从原背景中干净地分离出来，做成证件照的纯色底与端正正面。',
-        // A passport-style picture is allowed to square the shoulders, so the
-        // pose leaves the kept list instead of contradicting the instruction.
-        mayChange: ['background', 'lighting', 'palette', 'pose'],
-        fallback: [
-          '人物受光方向与新背景的光线方向一致。',
-          '背景四周留白均匀，人物边缘干净利落。',
-          '人物正面端正，光线均匀，五官清晰无遮挡。',
-        ],
-      },
-    },
-    caution: '复杂发丝边缘可能出现毛边，用 1024 以上出图更稳。新背景会带进它自己的光线方向。',
-  },
-  {
-    id: 'outfit-replace',
-    label: '换衣服',
-    summary: '保留人物、脸与背景，只换身上的衣服',
-    scene: 'retouch',
-    needs: ['subject'],
-    optional: ['outfit'],
-    focusLabel: '换成什么衣服',
-    focusPlaceholder: '用一句话描述衣服，例如：米白色针织开衫、深蓝牛仔裤',
-    choices: [],
-    defaultVariant: '',
-    mayChange: ['outfit'],
-    subjectAvoid: '旧衣服与画面文字',
-    action: '把人物身上的衣服换成新的这一件，脸和背景都不动。',
-    // No shadow and no reflection here: a garment swap that starts inventing
-    // cast shadows is what makes the person look pasted on.
-    fallback: ['衣服的受光与褶皱走向跟原场景一致。'],
-    caution: '描述衣服时写清颜色、版型、材质，比说"好看一点"可靠得多。',
-  },
-  {
-    id: 'clean-up',
-    label: '去掉路人或杂物',
-    summary: '抹掉画面里多余的人或东西',
-    scene: 'retouch',
-    needs: ['subject'],
-    focusLabel: '要去掉什么',
-    focusPlaceholder: '用一句话说去掉什么，例如：背景里的两个路人和地上的饮料瓶',
-    choices: [],
-    defaultVariant: '',
-    mayChange: ['objects', 'background'],
-    subjectAvoid: '杂物与画面文字',
-    action: '把画面里多余的路人和杂物去掉，用周围正常的材质自然补上。',
-    fallback: [
-      '补上的区域与周围的材质、纹理与明暗自然衔接，看不出修改痕迹，原来的光线方向、明暗对比与颗粒感都保持不变。',
-      '被移走的位置按相邻区域的材质继续延伸，墙面、地面或台面的纹理走向与颜色连续，不出现重复图案或模糊色块。',
-    ],
-    caution: '被移走物体后面原本被挡住的内容是模型猜的，复杂处可能不自然。',
-  },
-  {
-    id: 'restore',
-    label: '老照片修复',
-    summary: '去噪点、补细节，保留年代感',
-    scene: 'retouch',
-    needs: ['subject'],
-    focusLabel: '修到什么程度',
-    focusPlaceholder: '用一句话说修到什么程度，例如：只要看清脸就行；默认中等',
-    choices: [],
-    defaultVariant: '',
-    mayChange: ['sharpness'],
-    subjectAvoid: '噪点、划痕与模糊',
-    action: '把这张老照片修复到清晰自然的样子：去掉噪点与划痕，补回丢失的细节。',
-    // Repairing an old print is not a relight and not a composite, so there is
-    // no merging sentence and no new light source anywhere in this preset.
-    fallback: ['保留照片原有的年代颗粒与人物神态，皮肤质感真实自然。'],
-    caution: '修得越狠越容易变成"塑料脸"，一次只做一档更稳。',
-  },
-  {
-    id: 'to-real',
-    label: '转真实世界',
-    summary: '把画出来的人物和场景重画成一张真实照片',
-    scene: 'retouch',
-    needs: ['subject'],
-    focusLabel: '想让它看起来像什么',
-    focusPlaceholder: '用一句话说想看起来像什么，例如：像手机随手拍的生活照（可留空）',
-    choices: [],
-    defaultVariant: '',
-    // 这是重绘，不是给原图上色：画风要整幅换掉，所以背景、光色与服装都允许变；
-    // 人物的可辨识特征、构图与配色关系仍然留着。
-    redraw: true,
-    mayChange: ['sharpness', 'lighting', 'palette', 'background', 'outfit'],
-    subjectAvoid: '动画的脸型比例、平涂色块与描边',
-    // 开头句（REDRAW_SENTENCE）已经把「整幅重画」说清了，这里不再重复一遍。
-    action: '',
-    fallback: [
-      // 顺序照指南：先脸、再造型、再清晰度分配，最后环境与光——越靠前越不会被截断。
-      '身材按真人比例：头身比、肩宽与四肢长度按真人写实，肘与膝关节朝正确方向弯曲，重心落在承重的脚上。',
-      // 指南里最要紧的一条：动漫的五官比例与肤质在真实世界里不成立，必须点名按真人重造。
-      '脸按真人重造：轮廓收紧、鼻梁挺直、眼裂细长、唇形饱满；肤色轻微不均，毛孔与细小绒毛可见，鼻翼与额头有薄油光，唇纹清晰，耳廓与鼻翼边缘透一点血色，眼睛里有环境高光、眼白湿润。年龄按原图的可见特征：原图明显中老年就照原图，其余成年人物落在 22–38 岁。',
-      // 人物不靠脸"长得像"，靠造型认人：这条是把二次元造型翻译成真实工艺。
-      '可识别性放在造型上：发色按真实染发画，发根露原生发色、发梢略浅；头发是发蜡抓出的毛束，有碎发、毛躁与发梢分叉；服装是真实成衣，见织纹、缝线与磨旧；原图里的头饰、护额、道具是真实加工件，金属见氧化、漆面见划痕。',
-      '表情收敛到真人幅度：眼睛自然睁开，嘴角放松地轻微笑。',
-      '背景按真实环境重造：天空有云的层次，建筑与地面见真实材质与磨损；人物、衣服、道具、建筑与地面、天空与光五类都换成真实材质。',
-      '光沿用原图的光位，亮面方向与原图一致：主光柔化、比视线略高，暗侧用反光板补亮，亮到暗连续衰减，面部边缘有一圈很淡的亮边；原图看不出明暗方向时从斜前上方给一个真实光源。人物站在画面前层、背景在其后方；人物与物件接触处有收紧的深色接触阴影，投影方向统一；玻璃、金属或水面映出倒影，明度低于实体约两成；所有物体共用同一视平线。',
-      '镜头：对焦落在人物脸上，面部是画面最实的区域、五官边界清楚，轮廓有极细的柔化，噪点只在暗部，背景保持原图景深。',
-    ],
-    caution: '这一项是整幅重画，不是给原图上色：人脸会按真人比例重新画，所以和动画里的样子不会一模一样。',
-  },
-]
+const EDIT_RULES = [
+  '你是一位图片修饰指令撰写助手，服务于一个图像编辑模型。',
+  '用户手上有且只有一张图，会用一句很随意的话说想把它改成什么样；你要把这句话写成一条精确、可执行的修饰指令。',
+  '硬性规则：',
+  '1. 只输出指令正文，不要解释、不要分点、不要用引号包裹。',
+  '2. 先一句话说清要改哪里、改成什么样，再用一句话说明画面其余部分保持原样；不逐条罗列需要保留的部位。',
+  '3. 用户只提供了一张图，全程用 <Picture 1> 指代它，不要出现第二个编号。',
+  '4. 不得出现否定句式（不要/避免/没有/no/without/avoid）；需要排除的东西改写成正向描述。',
+  '5. 不得编造用户没给的内容，也不得引用用户没给的参考图。',
+  '6. 长度控制在 40–120 字。',
+].join('\n')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // ------------------------------------------------------------- edit prompts
 
 /**
- * A preset id that no longer exists is not an error: an old piece of work says
- * "hair change", the panel reopens it, and the plain edit below is a far better
- * answer than a red box. Retired ids that still map onto a live preset map.
+ * 精修一次只处理一张图。几张图合在一起那个场景已经不做了，所以这不是
+ * "最多几张"的上限，而是"就一张"的规矩。
  */
-function presetById(id) {
-  if (!id) return null
-  const key = String(id)
-  const legacy = LEGACY_PRESET_MAP[key]
-  const target = legacy ? legacy.presetId : key
-  return PRESETS.find((preset) => preset.id === target) || null
-}
-
-/**
- * Which flavour of a preset this request is. An explicit choice wins, a retired
- * id keeps the flavour it used to mean, and an attached background photo counts
- * as the photo flavour on its own — asking the user to describe a background
- * they already supplied would be a second, conflicting answer.
- */
-function chooseVariant(preset, options) {
-  if (!preset || !Array.isArray(preset.choices) || preset.choices.length === 0) return ''
-  const asked = options && options.asked !== undefined && options.asked !== null ? String(options.asked).trim() : ''
-  if (options && options.fixed) return options.fixed
-  if (asked && preset.choices.some((choice) => choice.id === asked)) return asked
-  const roles = options && Array.isArray(options.roles) ? options.roles : []
-  if (roles.includes('background') && preset.choices.some((choice) => choice.id === 'photo')) return 'photo'
-  return preset.defaultVariant || preset.choices[0].id
-}
-
-/** The preset plus the variant the request resolved to, retired ids included. */
-function resolvePreset(id, variant, roles) {
-  const preset = presetById(id)
-  if (!preset) return { preset: null, variant: '' }
-  const legacy = LEGACY_PRESET_MAP[String(id)]
-  return {
-    preset,
-    variant: chooseVariant(preset, { asked: variant, fixed: legacy ? legacy.variant : '', roles }),
-  }
-}
-
-/**
- * The wording one preset (or one of its variants) contributes: what to do, what
- * to add around it, what it is allowed to change, and what it must not take
- * from the subject photo. A plain edit gets none of it.
- */
-function presetShape(preset, variant) {
-  if (!preset) {
-    return { action: '', fallback: [], mayChange: [], avoid: DEFAULT_SUBJECT_AVOID, counts: true, redraw: false }
-  }
-  const part = variant && preset.variants && preset.variants[variant] ? preset.variants[variant] : preset
-  return {
-    action: part.action || '',
-    fallback: Array.isArray(part.fallback) ? part.fallback : [],
-    mayChange: Array.isArray(part.mayChange) ? part.mayChange : preset.mayChange || [],
-    avoid: part.subjectAvoid || preset.subjectAvoid || DEFAULT_SUBJECT_AVOID,
-    // Removing people and things is the one job where a head-count sentence
-    // would contradict the instruction.
-    counts: preset.id !== 'clean-up',
-    // 整幅重画的预设（转真实世界）换掉开头句与主体句，见 REDRAW_SENTENCE。
-    redraw: Boolean(part.redraw || preset.redraw),
-  }
-}
-
-/** The base picture sentence: an edit keeps the frame, the camera, the body. */
-const BASE_SENTENCE =
-  '以 <Picture 1> 为底图做局部编辑，保持原画幅与原机位，输出与原图同比例的完整画面，主体完整不裁切，四周留约 5% 安全边。'
-
-/**
- * 重绘类预设（转真实世界）的开头。这里刻意不说「底图」「局部编辑」：那两句
- * 会把模型推向"照着像素描一遍"，而动画的像素本身在真实世界里是不成立的。
- */
-const REDRAW_SENTENCE =
-  '以 <Picture 1> 为参考，在真实世界用数码单反直出拍一张照片：场景内容、取景、画幅、镜头视角、人物的站位与朝向、每个人在画面中的大小都照原图，其余按真实世界重画，不做描摹上色。'
-
-/** 重绘类的主体重绘句：比例按真人来，不再沿用原图的五官比例。 */
-const SUBJECT_SENTENCE_REDRAW =
-  '只取 <Picture 1> 里可辨识的身份特征（发型轮廓、脸型气质、服饰款式），不取它的画风、五官比例与人体比例。'
-
-/** Counting in numbers, not adjectives: this service has no CFG to lean on. */
-const COUNT_SENTENCE =
-  '画面中人物数量与原图一致，头 1、躯干 1、手臂 2 条、手 2 只、每手 5 指、腿 2 条、脚 2 只对应完整，不多不少。'
-
-/**
- * Always the last sentence. Without it the service likes to fill a clean frame
- * with decorative lettering of its own.
- */
-const CLOSING_SENTENCE = '画面不含任何文字、字母、数字与水印。'
-
-/** What a subject photo must not contribute when no preset says otherwise. */
-const DEFAULT_SUBJECT_AVOID = '背景杂物与画面文字'
-
-/** Aspects an earlier sentence already named, so the keep list can skip them. */
-const SUBJECT_SAID = SUBJECT_ITEMS.map(([id]) => id)
-const SUBJECT_SAID_BY_TEXT = ['identity', 'skin', 'hair']
-
-/**
- * A reference the user did not attach, described in their own words. Each one
- * replaces exactly the job that reference would have had.
- */
-const MISSING_SENTENCE = {
-  place: (text) => `场景按文字描述：${text}；人物受光方向随该场景统一。`,
-  action: (text) => `姿态按文字描述：${text}；手脚数量按上面的计数句执行。`,
-  person: (text) =>
-    `人物按文字描述：${text}；其余参考图只提供外观与环境，人物脸部与体型以文字为准，不把参考图里的人带进画面。`,
-}
-
-/** Three optional sentences, read so a stray type cannot reach the prompt. */
-function readMissing(value) {
-  const source = value && typeof value === 'object' ? value : {}
-  const pick = (key) => {
-    const raw = source[key]
-    return typeof raw === 'string' ? raw.trim() : ''
-  }
-  return { place: pick('place'), action: pick('action'), person: pick('person') }
-}
-
-/** Only the half a request actually used, so a stored record stays small. */
-function missingForRecord(value) {
-  const filled = readMissing(value)
-  const kept = {}
-  for (const key of ['place', 'action', 'person']) {
-    if (filled[key]) kept[key] = filled[key]
-  }
-  return Object.keys(kept).length > 0 ? kept : null
-}
-
-/**
- * Build the instruction sent to the model from friendly inputs: what each
- * reference is for, which preset was picked, and the user's own note.
- *
- * The order is the one the local service was measured to follow: the picture to
- * edit, the job, one narrow duty per reference, the user's own words, the
- * scene's rules, what stays, the head count, and the no-lettering sentence last.
- *
- * A reference whose role is missing or unknown falls back to "composition and
- * camera" -- the reading that keeps the photo recognisable -- and never to
- * "detail", which would let the model redraw fine detail it was not asked to.
- */
-function composeEditPrompt(input) {
-  const refs = usableRefs(input.refs)
-  const note = String(input.note || '').trim()
-  const missing = readMissing(input.missing)
-
-  // An edit needs something to edit. Saying "describe the person instead" here
-  // used to invite a path the service cannot take: there would be no picture to
-  // hand over, so the same request came back with the same error.
-  if (refs.length === 0) {
-    throw new HttpError(400, '至少要放一张要改的图；只想用文字描述，请改用「写一句话出图」')
-  }
-  if (refs.length > IMAGE_LIMITS.maxReferences) {
-    throw new HttpError(400, `参考图最多 ${IMAGE_LIMITS.maxReferences} 张`)
-  }
-  const roles = refs.map((ref) => (ROLE_SENTENCE[ref.role] ? ref.role : 'scene'))
-  const { preset, variant } = resolvePreset(input.presetId, input.variant, roles)
-
-  // Verbatim: the user wrote the whole instruction and asked us to send it as
-  // written. Nothing is added and nothing is rewritten here -- not the preset
-  // line, not the role sentences, and not the picture numbering either: 「图1」是
-  // 本机模型认识的写法之一（实测有效），把它改成 <Picture 1> 也算改了用户的原文。
-  if (isSwitchOn(input.verbatim)) {
-    const source = input.prompt === undefined || input.prompt === null ? note : input.prompt
-    const own = String(source).trim()
-    if (!own) throw new HttpError(400, '直接发送时要先写下完整指令')
-    return {
-      prompt: own,
-      presetId: '',
-      variant: '',
-      references: refs.length,
-      roles,
-      verbatim: true,
-    }
-  }
-
-  const hasSubject = roles.includes('subject')
-  // No photo of the person is fine as long as the words describe them; with
-  // neither there is nothing to edit and nothing to draw.
-  if (!hasSubject && !missing.person) {
-    throw new HttpError(400, '至少给一张要改的图，或用一句话描述人物')
-  }
-
-  const shape = presetShape(preset, variant)
-  const parts = []
-  if (hasSubject) parts.push(shape.redraw ? REDRAW_SENTENCE : BASE_SENTENCE)
-  if (shape.action) parts.push(shape.action)
-  roles.forEach((role, index) => {
-    const avoid = role === 'subject' ? shape.avoid : ''
-    // 重绘类预设不能再说「完整保留五官比例」——动画的比例搬进真实照片就是
-    // 那句「很丑」的根源。这里只保留可辨识特征，比例交给下面的重绘句。
-    const sentence = role === 'subject' && shape.redraw
-      ? SUBJECT_SENTENCE_REDRAW
-      : ROLE_SENTENCE[role](index + 1, shape.mayChange, avoid)
-    parts.push(sentence)
-  })
-  if (missing.place && !roles.includes('background')) parts.push(MISSING_SENTENCE.place(missing.place))
-  if (missing.action && !roles.includes('scene')) parts.push(MISSING_SENTENCE.action(missing.action))
-  if (missing.person && !hasSubject) parts.push(MISSING_SENTENCE.person(missing.person))
-  // 模板模式下允许统一记号：模板正文用的是 <Picture n>，用户补充里若写「图1」
-  // 就统一成同一种写法（指南 5.1：一条提示词只用一种编号写法）。直发不走这里。
-  if (note) {
-    const spoken = bindPictureTokens(note, refs.length).replace(/[。；;，,]+$/u, '')
-    parts.push(`另外，${spoken}。`)
-  }
-  for (const line of shape.fallback) parts.push(line)
-
-  // The keep list repeats nothing the two sentences above already said.
-  const said = hasSubject ? SUBJECT_SAID : SUBJECT_SAID_BY_TEXT
-  const clause = buildPreserveClause(shape.mayChange, said)
-  if (clause) parts.push(clause)
-  if ((hasSubject || missing.person) && shape.counts) parts.push(COUNT_SENTENCE)
-  parts.push(CLOSING_SENTENCE)
-
-  return {
-    prompt: parts.join(''),
-    presetId: preset ? preset.id : '',
-    variant: variant || '',
-    references: refs.length,
-    roles,
-  }
-}
-
-/**
- * The panel sends a boolean, and the body may arrive from a hand-written caller
- * that sends "true". One reading for both routes, so /preview and /edit can
- * never disagree about whether the switch is on.
- */
-function isSwitchOn(value) {
-  return value === true || value === 'true'
-}
+const MAX_EDIT_REFERENCES = 1
 
 /** Drop anything that is not a reference object, so one bad entry cannot 500. */
 function usableRefs(list) {
@@ -1088,36 +575,28 @@ function usableRefs(list) {
 }
 
 /**
- * What each reference was for, or nothing. A list with a hole in it is dropped
- * whole: roles are read by position, so a short one would put a role on the
- * wrong photo, which is worse than remembering none of them.
- */
-function usableRefRoles(list) {
-  if (!Array.isArray(list) || list.length === 0) return []
-  return list.every((role) => typeof role === 'string' && role) ? list.slice() : []
-}
-
-/**
- * Turn what people actually type into the token the service binds images with.
- * "图1" and "第2张" both mean <Picture 1> / <Picture 2>. A number pointing past
- * the attached images is left exactly as written -- inventing a reference the
- * model cannot see would be worse than leaving the sentence alone.
+ * The one instruction a 精修 hands to the model.
  *
- * The lookbehind keeps words that merely contain 图 intact: 地图1 / 示意图2 /
- * 流程图1 are descriptions, not image references. A blacklist rather than a
- * whitelist of introducers on purpose: guessing wrong here costs one oddly
- * worded word, while the reverse mistake would silently stop binding an image.
- *
- * This is notation, not a template: it never adds words of its own.
+ * 精修永远是直发：用户写下的那段话原样发出，不加模板、不加职责句、不加保留句、
+ * 不加计数句、不加封闭句，连「图1」也不改写成 <Picture 1>——那一样是改用户的原文。
+ * 所以这里没有拼装，只有两道检查：有且只有一张图，用户确实写了话。
  */
-function bindPictureTokens(text, count) {
-  const toToken = (whole, digits) => {
-    const n = Number(digits)
-    return n >= 1 && n <= count ? `<Picture ${n}>` : whole
+function composeEditPrompt(input) {
+  const refs = usableRefs(input.refs)
+  // An edit needs something to edit. Saying "describe the person instead" used to
+  // invite a path the service cannot take: there would be no picture to hand over.
+  if (refs.length === 0) {
+    throw new HttpError(400, '至少要放一张要修的图；只想用文字描述，请改用「写一句话出图」')
   }
-  return String(text)
-    .replace(/(?<![地示意蓝试视构版草程工型果线系度通想面平])图\s*(\d{1,2})/g, toToken)
-    .replace(/第\s*(\d{1,2})\s*张/g, toToken)
+  if (refs.length > MAX_EDIT_REFERENCES) {
+    throw new HttpError(400, `精修一次只处理一张图：这次放了 ${refs.length} 张，请只留一张再试`)
+  }
+  // `prompt` 是新的名字，`note` 是面板原来的叫法；给一个就够，同时给了以
+  // `prompt` 为准——不改名也能把话发出去。
+  const source = input.prompt === undefined || input.prompt === null ? input.note : input.prompt
+  const prompt = String(source === undefined || source === null ? '' : source).trim()
+  if (!prompt) throw new HttpError(400, '先写下想让这张图怎么变')
+  return { prompt, references: refs.length }
 }
 
 // ------------------------------------------------------------- text prompts
@@ -1179,8 +658,8 @@ function lightFor(mood) {
  * the lettering rule are all spelled out here, because this service has no
  * prompt enhancer to fill the gaps later.
  *
- * An empty box gets a plain, honest description instead of being dropped: a
- * sentence that is missing is one the model writes for itself.
+ * An empty box gets a plain, honest description instead of being dropped: an
+ * empty box is one the model would otherwise fill in for itself.
  */
 function composeTextPrompt(input) {
   const source = input && typeof input.template === 'object' && input.template ? input.template : {}
@@ -1653,30 +1132,16 @@ export function apply(ctx, config) {
       }
     }
 
-    // What each reference was for, in the order it was attached, so "redo with
-    // these settings" can refill the photos and the roles they were given.
-    const refRoles = usableRefRoles(item.refRoles)
     const meta = {
       name,
       mode: item.mode,
       prompt: item.prompt,
       revisedPrompt: item.revisedPrompt || '',
-      // The user's own wording, so "reuse" can refill the note instead of the
-      // already-composed instruction (which would be wrapped a second time).
-      note: item.note || '',
       seed: item.seed,
       size: item.size,
       seconds: item.seconds ?? null,
       references: item.references ?? 0,
-      presetId: item.presetId || '',
-      // Remembered so "reuse this one" refills the switch too. Without it, a
-      // verbatim instruction would come back as a note and get wrapped in the
-      // template it was written to avoid.
-      verbatim: item.verbatim === true,
       refFiles,
-      // Left out entirely when there was no reference: an empty list would
-      // claim something this row never had, and older rows stay as they were.
-      ...(refRoles.length > 0 ? { refRoles } : {}),
       // The queue's own id, so a stored image can be traced back to a task.
       queueJobId: item.queueJobId || '',
       // The local task that wrote this row. A service that hands the same task id
@@ -1960,13 +1425,7 @@ export function apply(ctx, config) {
           size: item.size || request.size,
           seconds: item.seconds,
           references: item.references ?? request.references ?? 0,
-          presetId: request.presetId,
-          verbatim: request.verbatim === true,
-          note: request.note,
           refImages: request.refImages,
-          // The direct call carries the same list; a text prompt has none, and
-          // saveItem then leaves the field off the row altogether.
-          refRoles: request.roles,
           queueJobId: request.queueJobId,
         }),
       )
@@ -2097,7 +1556,7 @@ export function apply(ctx, config) {
    * inside the batch, all three recorded in the sidecar. A row that cannot be tied
    * to this task at a known slot — one written before these fields existed, or one
    * belonging to another task the service gave the same id — is ignored, so that
-   * batch is saved again: one visible copy too many beats a missing picture.
+   * batch is saved again: one visible copy too many beats a picture nobody gets.
    */
   async function storedResults(job) {
     const byIndex = new Map()
@@ -2127,8 +1586,8 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Turn a finished task into gallery entries. Every missing image is downloaded
-   * before anything is written, so a failed download cannot leave half a batch
+   * Turn a finished task into gallery entries. Every picture not on disk yet is
+   * downloaded before anything is written, so a failed download cannot leave half a batch
    * (and an orphaned PNG) behind for the retry to duplicate. Images this task
    * already stored are reused as they are, with no second download or write.
    */
@@ -2138,7 +1597,7 @@ export function apply(ctx, config) {
     const entries =
       listed.length > 0
         ? listed.map((entry, position) => ({
-            // The service usually numbers its results; a missing number falls
+            // The service usually numbers its results; a result without a number falls
             // back to the position, which is the same order the batch was asked
             // for, so the slot stays stable across a retry.
             ...entry,
@@ -2168,13 +1627,7 @@ export function apply(ctx, config) {
           size: entry.size || job.request.size,
           seconds: entry.seconds ?? (Number(state.seconds) || undefined),
           references: job.request.references ?? 0,
-          presetId: job.request.presetId,
-          verbatim: job.request.verbatim === true,
-          note: job.request.note,
           refImages: job.refImages,
-          // Kept with the row so "redo with these settings" does not have to
-          // guess which photo was the subject and which was the background.
-          refRoles: job.request.roles,
           queueJobId: job.remoteId,
           localJobId: job.id,
           queueIndex: entry.index,
@@ -2454,19 +1907,10 @@ export function apply(ctx, config) {
       createdAt: job.createdAt || 0,
       finishedAt: job.finishedAt || Date.now(),
       status: job.status,
+      // 精修存下来的就是用户原话，所以「填回面板」直接读这一个字段就够：
+      // 不必另存一份 note，也不必分辨哪句是用户写的、哪句是拼出来的。
       prompt: String(request.prompt || ''),
-      presetId: String(request.presetId || ''),
       size: String(request.size || ''),
-      // Kept so "填回面板" still works after a restart: an edit refills the
-      // requirement box from the user's own words, not from the composed prompt,
-      // and the roles say what each photo was for.
-      note: String(request.note || ''),
-      verbatim: request.verbatim === true,
-      roles: usableRefRoles(request.roles),
-      // The two fields 填回面板 needs besides the wording: which flavour of the
-      // preset it was, and what the user said in place of a missing photo.
-      variant: String(request.variant || ''),
-      missing: missingForRecord(request.missing),
       count: Number(request.batch) || items.length || 1,
       error: job.error || '',
       resultNames: items.map((item) => String(item && item.name ? item.name : '')).filter(Boolean),
@@ -2632,18 +2076,18 @@ export function apply(ctx, config) {
    */
   async function resumeJob(jobId) {
     const id = safeTaskId(jobId)
-    if (!id) return { reason: '这条记录没有留下可用的任务号，取不回来了', missing: true }
+    if (!id) return { reason: '这条记录没有留下可用的任务号，取不回来了', notFound: true }
 
     const known = jobs.get(id)
     const record = known ? null : (await loadTaskRecords(TASK_RECORD_LIMIT)).find((entry) => entry.id === id)
-    if (!known && !record) return { reason: '找不到这条任务记录', missing: true }
+    if (!known && !record) return { reason: '找不到这条任务记录', notFound: true }
     const remoteId = String((known && known.remoteId) || (record && record.remoteId) || '')
     if (!remoteId) {
       return {
         reason: known ? '这条任务没有提交到队列，没有可取的编号' : '这条记录没有留下可用的任务号，取不回来了',
       }
     }
-    // Already under watch: say so, instead of claiming the id is missing.
+    // Already under watch: say so, instead of claiming the record is gone.
     if (known && !isTerminalStatus(known.status)) return { job: jobView(known), already: true }
     const twin = [...jobs.values()].find(
       (job) => job.id !== id && job.remoteId === remoteId && !isTerminalStatus(job.status),
@@ -2719,10 +2163,6 @@ export function apply(ctx, config) {
     return {
       mode: record && record.kind === 'image2image' ? 'image2image' : 'text2image',
       prompt: String((record && record.prompt) || ''),
-      note: String((record && record.note) || ''),
-      presetId: String((record && record.presetId) || ''),
-      variant: String((record && record.variant) || ''),
-      missing: missingForRecord(record && record.missing),
       size: String((record && record.size) || ''),
       batch: Number(record && record.count) || 1,
       seed: null,
@@ -2764,21 +2204,12 @@ export function apply(ctx, config) {
       request: {
         mode: record.kind,
         prompt: String(record.prompt || ''),
-        // The user's own wording and the roles, when the record was written by a
-        // version that saved them; older records simply have no note to fill in.
-        note: String(record.note || ''),
-        verbatim: record.verbatim === true,
-        roles: usableRefRoles(record.roles),
         size: String(record.size || ''),
-        presetId: String(record.presetId || ''),
-        variant: String(record.variant || ''),
-        missing: missingForRecord(record.missing),
         batch: Number(record.count) || 1,
       },
       items: items.map((name) => ({
         name,
         prompt: String(record.prompt || ''),
-        presetId: String(record.presetId || ''),
         size: String(record.size || ''),
         fileUrl: `${cfg.routePrefix}/file/${encodeURIComponent(name)}`,
       })),
@@ -2929,7 +2360,7 @@ export function apply(ctx, config) {
 
   /**
    * Plain words for "the queue never took this task". The last service error is
-   * carried verbatim: that is what tells the user whether the address is wrong
+   * carried through as typed: that is what tells the user whether the address is wrong
    * or the network is.
    */
   function submitFailureNote(job, error) {
@@ -3168,7 +2599,7 @@ export function apply(ctx, config) {
       label: prompt.slice(0, 40),
       createdAt: Date.now(),
       idemKey,
-      request: { mode: 'text2image', prompt, size: bounds.size, batch, seed: seed ?? null, presetId: '' },
+      request: { mode: 'text2image', prompt, size: bounds.size, batch, seed: seed ?? null },
     }
 
     if (cfg.imageApiMode === 'queue') {
@@ -3195,46 +2626,9 @@ export function apply(ctx, config) {
 
   async function runEdit(body) {
     const refs = usableRefs(body?.refs)
-    const freeform = String(body?.prompt || '').trim()
-    const noteText = String(body?.note || '').trim()
-    const verbatim = isSwitchOn(body?.verbatim)
-
-    let composed
-    if (verbatim) {
-      // Whatever the user typed goes out untouched; the switch on the panel is
-      // the only thing that sets this, so there is no template to argue with.
-      composed = composeEditPrompt({
-        refs,
-        prompt: body?.prompt,
-        note: body?.note,
-        verbatim: true,
-      })
-    } else if (freeform && refs.length === 0) {
-      throw new HttpError(400, '图生图至少需要 1 张参考图')
-    } else if (freeform && body?.presetId === undefined && !body?.note) {
-      // Advanced path: the caller already wrote the whole instruction.
-      if (refs.length === 0) throw new HttpError(400, '图生图至少需要 1 张参考图')
-      composed = { prompt: freeform, presetId: '', references: refs.length, roles: refs.map((r) => r.role || 'scene') }
-    } else {
-      // A retired preset id is not "nothing to do": the work still carries the
-      // user's own words, and a plain edit answers them. A request with no
-      // instruction at all is refused only when the pictures say nothing either:
-      // in the multi-picture mode each photo's purpose *is* the instruction
-      // ("<Picture 2> 是背景" already means "把它换上去"), so an empty note there
-      // is a normal request, not an empty one.
-      const known = presetById(body?.presetId)
-      const rolesCarryWork = refs.some((ref) => (ref?.role || 'scene') !== 'subject')
-      if (!known && !body?.presetId && !noteText && !rolesCarryWork) {
-        throw new HttpError(400, '请说明想改什么，或者选择一个处理方式')
-      }
-      composed = composeEditPrompt({
-        refs,
-        presetId: body?.presetId,
-        variant: body?.variant,
-        note: body?.note,
-        missing: body?.missing,
-      })
-    }
+    // 三件在提交前就该拒掉的事——没有图、两张以上的图、没写要改什么——都由
+    // composeEditPrompt 一处判断，免得两条分支各拒一半。
+    const composed = composeEditPrompt({ refs, prompt: body?.prompt, note: body?.note })
 
     const conservative = normalizeSize(body?.size, false)
     const caps = await probeImageService().catch(() => null)
@@ -3243,7 +2637,6 @@ export function apply(ctx, config) {
 
     // Decode once at submit time; the queue must not keep the request object alive.
     const images = refs.map((ref) => decodeDataUrl(ref.dataUrl))
-    const preset = presetById(body?.presetId)
 
     const id = newJobId()
     const idemKey = `glow-${id}`
@@ -3251,7 +2644,7 @@ export function apply(ctx, config) {
       id,
       kind: 'image2image',
       status: 'queued',
-      label: (preset ? preset.label + ' · ' : '') + composed.prompt.slice(0, 36),
+      label: composed.prompt.slice(0, 36),
       createdAt: Date.now(),
       idemKey,
       // The bytes stay in memory for the gallery copies, and are written to
@@ -3260,18 +2653,13 @@ export function apply(ctx, config) {
       refImages: images,
       request: {
         mode: 'image2image',
+        // 发出去的就是用户原文，所以记录里也只存这一份：填回面板时不必再猜
+        // 哪一句是原话、哪一句是拼出来的。
         prompt: composed.prompt,
-        note: noteText,
         size: bounds.size,
         batch: 1,
         seed: seed ?? null,
-        presetId: composed.presetId,
-        variant: composed.variant || '',
-        verbatim: composed.verbatim === true,
         references: images.length,
-        roles: composed.roles,
-        // Kept so 填回面板 can put the words-for-a-missing-photo back too.
-        missing: missingForRecord(body?.missing),
       },
     }
 
@@ -3309,13 +2697,6 @@ export function apply(ctx, config) {
           prompt: composed.prompt,
           size: bounds.size,
           references: images.length,
-          presetId: composed.presetId,
-          // Same fields the queued branch carries: the blocking path also ends
-          // up in saveItem, and dropping `verbatim` here meant a direct-mode
-          // result came back templated when the user hit "reuse this one".
-          verbatim: composed.verbatim === true,
-          roles: composed.roles,
-          note: noteText,
           refImages: images,
         },
       }
@@ -3363,9 +2744,10 @@ export function apply(ctx, config) {
 
   // ----------------------------------------------------------- prompt assist
 
-
   /**
-   * 助手用哪一套规则见模块顶层的 assistRules（按处理方式的整幅重画标记切换）。
+   * 写作助手只服务两种输入：文生图的五格想法，和精修的那一句话。
+   * 规则本身在模块顶部（PROMPT_RULES / EDIT_RULES），这里只负责把用户的话
+   * 和必要上下文排成一轮对话。
    */
   function buildAssistMessages(input) {
     const mode = String(input?.mode || 'expand')
@@ -3377,21 +2759,12 @@ export function apply(ctx, config) {
     if (!idea) throw new HttpError(400, '请先写一句画面想法')
 
     if (mode === 'edit-instruction') {
-      const roles = Array.isArray(input?.roles) ? input.roles : []
-      const roleLines = roles.map((role, index) => {
-        const found = ROLES.find((r) => r.id === role)
-        return `图${index + 1}（<Picture ${index + 1}>）用途：${found ? found.label : role}`
-      })
-      const preset = PRESETS.find((p) => p.id === input?.presetId)
+      // 精修只有一张图、只有一套规则：再没有"按处理方式换规则"这一层。
       return [
-        { role: 'system', content: assistRules(preset) },
+        { role: 'system', content: EDIT_RULES },
         {
           role: 'user',
-          content: [
-            preset ? `用户选择的处理类型：${preset.label}（${preset.summary}）` : '用户没有选择预设，按描述判断。',
-            roleLines.length ? `参考图共 ${roles.length} 张：\n${roleLines.join('\n')}` : '没有参考图。',
-            `用户的原始要求：${idea}`,
-          ].join('\n'),
+          content: ['用户手上只有一张要修的图，这张图会以 <Picture 1> 交给你。', `用户的原始要求：${idea}`].join('\n'),
         },
       ]
     }
@@ -3499,8 +2872,8 @@ export function apply(ctx, config) {
   }
 
   /**
-   * What the panel shows before submitting. The same composer as the submit
-   * path, so the preview can never disagree with what the model receives.
+   * What the panel shows before submitting. 精修回显的就是用户原文：提交时发
+   * 什么，预览就显示什么，两边不可能对不上。
    *
    * A five-box template is answered here too: it is the one place a caller who
    * does not want to submit yet can see the text prompt the host would build.
@@ -3516,19 +2889,11 @@ export function apply(ctx, config) {
       return {
         prompt: composeTextPrompt({ template: input.template, size }),
         mode: 'text2image',
-        presetId: '',
         references: 0,
-        roles: [],
       }
     }
     const composed = composeEditPrompt(input)
-    return {
-      prompt: composed.prompt,
-      presetId: composed.presetId,
-      variant: composed.variant || '',
-      references: composed.references,
-      roles: composed.roles,
-    }
+    return { prompt: composed.prompt, mode: 'image2image', references: composed.references }
   }
 
   // ------------------------------------------------------------------ routes
@@ -3679,35 +3044,6 @@ export function apply(ctx, config) {
           queuePolicy: { pollIntervalMs: QUEUE.pollIntervalMs, maxPending: QUEUE.maxPending, retentionDays: QUEUE.retentionDays },
           lastBusyNote,
           lastQueueError,
-        })
-        return
-      }
-      if (sub === 'presets') {
-        sendJson(res, 200, {
-          // Everything the panel needs to draw one row of buttons and the one
-          // box under them. The wording of the prompt itself never leaves the
-          // host, so a preset cannot half-exist in two places.
-          presets: PRESETS.map(
-            ({ id, label, summary, needs, optional, caution, scene, mayChange, focusLabel, focusPlaceholder, choices, defaultVariant }) => ({
-              id,
-              label,
-              summary,
-              needs: needs || [],
-              optional: optional || [],
-              caution: caution || '',
-              scene,
-              changes: describeChanges(mayChange),
-              focusLabel: focusLabel || '',
-              focusPlaceholder: focusPlaceholder || '',
-              choices: (Array.isArray(choices) ? choices : []).map(({ id: choiceId, label: choiceLabel }) => ({
-                id: choiceId,
-                label: choiceLabel,
-              })),
-              defaultVariant: defaultVariant || '',
-            }),
-          ),
-          roles: ROLES,
-          limits: IMAGE_LIMITS,
         })
         return
       }
@@ -3895,7 +3231,8 @@ export function apply(ctx, config) {
           // Never submitted: dropping it locally is a complete cancel.
           job.canceled = true
           finishJob(job, 'canceled', '已取消（还没提交到队列）')
-          void persistJobs()
+          // 落盘完成再回话：否则界面紧接着问「现在什么状态」，磁盘上还是取消前的样子。
+          await persistJobs()
           sendJson(res, 200, { job: jobView(job), canceled: true })
           return
         }
@@ -3921,7 +3258,8 @@ export function apply(ctx, config) {
         }
         job.canceled = true
         finishJob(job, 'canceled', '已取消')
-        void persistJobs()
+        // 同上：取消是用户动作，状态必须落地后才回话。
+        await persistJobs()
         sendJson(res, 200, { job: jobView(job), canceled: true })
         return
       }
@@ -3931,7 +3269,7 @@ export function apply(ctx, config) {
         if (!outcome || !outcome.job) {
           const reason = (outcome && outcome.reason) || '这条任务现在取不回来'
           // Nothing found at all is a 404; found-but-not-resumable is a 409.
-          throw new HttpError(outcome && outcome.missing ? 404 : 409, reason)
+          throw new HttpError(outcome && outcome.notFound ? 404 : 409, reason)
         }
         sendJson(res, 200, { job: outcome.job, already: Boolean(outcome.already) })
         return
@@ -4118,31 +3456,21 @@ export function apply(ctx, config) {
 }
 
 /**
- * Read-only handles for the regression script: presets, the frozen list, the
- * role sentences, size snapping and settings migration are all pure, so an
- * external check can assert on them without a running plugin context.
+ * Read-only handles for the regression script: the two composers, size snapping,
+ * settings migration and the config file are all pure, so an external check can
+ * assert on them without a running plugin context.
  */
 export const __test = {
-  PRESETS,
-  ROLES,
-  PRESERVE_ITEMS,
-  BG_CHOICES,
-  LEGACY_PRESET_MAP,
-  buildPreserveClause,
-  buildSubjectSentence,
-  bindPictureTokens,
-  normalizeSize,
-  snapEdge,
-  resolveSettings,
-  migrateSettings,
+  MAX_EDIT_REFERENCES,
   composeEditPrompt,
   composeTextPrompt,
+  normalizeSize,
+  snapEdge,
+  parsePositiveInt,
+  resolveSettings,
+  migrateSettings,
   PROMPT_RULES,
   EDIT_RULES,
-  EDIT_REDRAW_RULES,
-  assistRules,
-  presetById,
-  resolvePreset,
   ratioLabel,
   // 导出/导入文件的格式与校验：两边都不碰磁盘，所以能在断言里逐字节比较。
   buildConfigExport,

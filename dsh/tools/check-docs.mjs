@@ -48,7 +48,8 @@ const facts = {
   exportGroupSize: Number(grab(clientSource, /const PDF_GROUP_SIZE = (\d+)/, '0')),
   size34Sharp: grab(clientSource, /\{ id: '3:4'[^}]*sharp: '([^']+)'/, '').replace('x', '×'),
   defaultDensity: grab(clientSource, /const \[density, setDensity\] = React\.useState\('(\w+)'\)/, ''),
-  presets: (__test.PRESETS || []).map((preset) => preset.label),
+  // 2.0 起没有预设这一层；保留字段是为了让「0 个预设」这类说法也能被校验。
+  presets: [],
   submitBudgetSeconds: Number(grab(indexSource, /submitBudgetMs \|\| (\d+)/, '0')) / 1000,
 }
 
@@ -190,6 +191,7 @@ if (counts) {
     [/\u0060tools\/check-edit-verbatim\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'verbatim', 'check-edit-verbatim.mjs'],
     [/\u0060tools\/check-recovery\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'recovery', 'check-recovery.mjs'],
     [/\u0060tools\/check-notice-run\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'noticeRun', 'check-notice-run.mjs'],
+    [/\u0060tools\/check-client-gallery\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'gallery', 'check-client-gallery.mjs'],
     [/\u0060tools\/check-notice\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'notice', 'check-notice.mjs'],
     [/npm run test:host[^\n]*#\s*(\d+)\s*项/, 'host', 'test:host'],
     [/npm run test:client[^\n]*#\s*(\d+)\s*项/, 'client', 'test:client'],
@@ -238,6 +240,7 @@ if (process.argv.includes('--sync')) {
     glow: ['check-glow.mjs'],
     host: ['check-host-guards.mjs'],
     client: ['check-client-rules.mjs'],
+    gallery: ['check-client-gallery.mjs'],
     verbatim: ['check-edit-verbatim.mjs'],
     recovery: ['check-recovery.mjs'],
     notice: ['check-notice.mjs'],

@@ -1,16 +1,16 @@
 /**
- * End-to-end check for the "send my own instruction verbatim" switch.
+ * 精修永远是直发：用户写的那句话原样出门。
  *
- * Runs against a fake image service and a throwaway HOME, so it never reads the
- * user's real settings and never submits a job to a real model host. It drives
- * the plugin through its own HTTP routes — the only way to prove the switch
- * reaches the multipart body rather than just changing what a preview shows —
- * and it does that for **both** submit paths, because a field that is carried by
- * one and dropped by the other is exactly the bug this file was written after.
+ * 产品只剩两个场景，精修只剩一条路——一张图 + 一句用户自己写的话，不加模板、
+ * 不加职责句、不加保留句、不加计数句、不加封闭句，也不再有「直发开关」。
+ *
+ * 这个脚本不靠读代码证明它，而是真的跑一遍：假图像服务 + 临时 HOME，通过插件
+ * 自己的 HTTP 路由提交，再从服务端收到的 multipart 里把 prompt 抠出来逐字比对。
+ * 队列模式与直连模式各走一遍，因为两条路是两段落库代码。
  *
  *   node tools/check-edit-verbatim.mjs
  *
- * Exits non-zero when any assertion fails.
+ * 任何一条断言不成立就退出码非零。
  */
 
 import http from 'node:http'
@@ -172,10 +172,10 @@ function check(name, condition, detail) {
   console.error(`FAIL ${name}${detail ? ` — ${detail}` : ''}`)
 }
 
-const refs = [
-  { role: 'subject', dataUrl: PNG },
-  { role: 'scene', dataUrl: PNG },
-]
+// 精修只收一张图，所以客户端不需要再说明「这张图是干什么用的」。
+const REF = { dataUrl: PNG }
+const OTHER_REF = { dataUrl: PNG }
+
 const own = '把图1里的人放到图2的沙滩上，保持原来的光线和肤色'
 // 直发一个字都不改：连「图1」也不换成 <Picture 1>（本机实测「图1」同样有效）。
 const unchanged = own
@@ -195,8 +195,8 @@ async function waitForItem(base, predicate, ms = 20000) {
 
 const queueApp = await startApp('queue')
 
-let response = await call(queueApp.base, '/edit', { refs, note: own, verbatim: true, size: '1024x1024' })
-check('verbatim 请求被受理', response.status === 200, response.text)
+let response = await call(queueApp.base, '/edit', { refs: [REF], note: own, size: '1024x1024' })
+check('精修请求被受理', response.status === 200, response.text)
 check('队列收到提交', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
 const first = captured.at(-1) || {}
 check('提交走 edits 端点', String(first.url).includes('/v1/images/jobs/edits'), String(first.url))
@@ -205,9 +205,6 @@ check('不叠加冻结清单', !String(first.prompt).includes('保持不变'), S
 check('不叠加「不增删物体」', !String(first.prompt).includes('不增加也不删除任何物体'), String(first.prompt))
 check('不叠加角色句式', !String(first.prompt).includes('为主体'), String(first.prompt))
 check('不叠加预设指令', !String(first.prompt).includes('把人物从原背景中干净地分离出来'), String(first.prompt))
-// The template grew several new sentences (a base-image line, per-picture
-// duties, light fallbacks and a closing "no lettering" line). Straight-through
-// mode must still send exactly one sentence: the user's own.
 check('不叠加底图句', !String(first.prompt).includes('为底图做局部编辑'), String(first.prompt))
 check('不叠加「只取…不取…」', !String(first.prompt).includes('只取'), String(first.prompt))
 check('不叠加人物计数句', !String(first.prompt).includes('头 1、躯干 1'), String(first.prompt))
@@ -218,73 +215,96 @@ check(
   String(first.prompt),
 )
 
+// 「prompt」与「note」是同一个入口的两个名字，面板用哪个都能发。
 captured = []
-response = await call(queueApp.base, '/edit', { refs, note: '把背景换成海边日落', size: '1024x1024' })
-check('不带开关的请求被受理', response.status === 200, response.text)
-check('不带开关时也提交了', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
-const second = captured.at(-1) || {}
-check('不带开关时仍然叠加冻结清单', String(second.prompt).includes('保持不变'), String(second.prompt))
-check('不带开关时仍然有角色句', String(second.prompt).includes('为主体'), String(second.prompt))
-check('不带开关时描述被包进「另外」', String(second.prompt).includes('另外，把背景换成海边日落'), String(second.prompt))
+response = await call(queueApp.base, '/edit', { refs: [REF], prompt: own })
+check('用 prompt 字段提交也被受理', response.status === 200, response.text)
+check('prompt 字段的原文也一字不改', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
+check('prompt 字段没有被改写', (captured.at(-1) || {}).prompt === unchanged, String((captured.at(-1) || {}).prompt))
 
-response = await call(queueApp.base, '/preview', { refs, note: own, verbatim: true })
-check('预览接口支持 verbatim', response.status === 200 && response.json.prompt === unchanged, response.text)
+// ------------------------------------------------- 一张图：多一张、少一句都拒
+
+response = await call(queueApp.base, '/edit', { refs: [REF, OTHER_REF], note: own })
+check('两张参考图被拒绝', response.status === 400, `${response.status} ${response.text}`)
 check(
-  '预览的直发也不带新增的兜底句与封闭句',
-  response.status === 200 && !/画面不含任何文字|人物受光方向|只取|为底图/.test(String(response.json.prompt)),
+  '拒绝时说清精修一次只处理一张图',
+  String(response.json?.error || '').includes('精修一次只处理一张图'),
   response.text,
 )
-response = await call(queueApp.base, '/preview', { refs, note: '换个背景' })
-check('预览接口默认仍然合成', response.status === 200 && String(response.json.prompt).includes('保持不变'), response.text)
-response = await call(queueApp.base, '/preview', { refs, note: own, verbatim: 'true' })
-check('字符串 "true" 与布尔一致（预览）', response.status === 200 && response.json.prompt === unchanged, response.text)
 
-response = await call(queueApp.base, '/edit', { refs, note: '   ', verbatim: true })
-check('内容为空时拒绝', response.status === 400, response.text)
-response = await call(queueApp.base, '/edit', { refs: [], note: own, verbatim: true })
-check('没有参考图时拒绝', response.status === 400, response.text)
-response = await call(queueApp.base, '/edit', { refs: [null, ...refs], note: own, verbatim: true })
-check('参考图里混了空值也不会 500', response.status === 200, response.text)
+response = await call(queueApp.base, '/edit', { refs: [REF], note: '   ' })
+check('空指令被拒绝', response.status === 400, `${response.status} ${response.text}`)
+check(
+  '空指令的提示是「先写下想让这张图怎么变」',
+  String(response.json?.error || '').includes('先写下想让这张图怎么变'),
+  response.text,
+)
+
+response = await call(queueApp.base, '/edit', { refs: [REF] })
+check('根本没写指令时也被拒绝', response.status === 400, `${response.status} ${response.text}`)
+
+response = await call(queueApp.base, '/edit', { refs: [], note: own })
+check('没有参考图时拒绝', response.status === 400, `${response.status} ${response.text}`)
+
+// -------------------------------------------------------------- 预览与提交同源
+
+response = await call(queueApp.base, '/preview', { refs: [REF], note: own })
+check('预览回显的就是用户原文', response.status === 200 && response.json?.prompt === unchanged, response.text)
+check(
+  '预览里也没有任何一句模板话术',
+  response.status === 200 && !/画面不含任何文字|人物受光方向|只取|为底图|保持不变/.test(String(response.json?.prompt)),
+  response.text,
+)
+response = await call(queueApp.base, '/preview', { refs: [REF], prompt: own })
+check('预览认 prompt 字段', response.status === 200 && response.json?.prompt === unchanged, response.text)
+response = await call(queueApp.base, '/preview', { refs: [REF, OTHER_REF], note: own })
+check('预览也拒两张图', response.status === 400, `${response.status} ${response.text}`)
+response = await call(queueApp.base, '/preview', { refs: [REF], note: '  ' })
+check('预览也拒空指令', response.status === 400, `${response.status} ${response.text}`)
+
+// ------------------------------------------------------ 编号与「图」字原样保留
 
 captured = []
-response = await call(queueApp.base, '/edit', { refs, note: '把图9的背景换掉', verbatim: true })
+response = await call(queueApp.base, '/edit', { refs: [REF], note: '把图9的背景换掉' })
 check('越界编号的请求被受理', response.status === 200, response.text)
 check('越界编号也提交了', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
-check('越界编号原样保留', (captured.at(-1) || {}).prompt === '把图9的背景换掉', String((captured.at(-1) || {}).prompt))
+check('越界编号原样保留，不臆造第二张图', (captured.at(-1) || {}).prompt === '把图9的背景换掉', String((captured.at(-1) || {}).prompt))
 
 captured = []
-response = await call(queueApp.base, '/edit', { refs, note: '地图1上的标记去掉', verbatim: true })
+response = await call(queueApp.base, '/edit', { refs: [REF], note: '地图1上的标记去掉' })
 check('含「图」的词请求被受理', response.status === 200, response.text)
 check('含「图」的词也提交了', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
 check('含「图」的词不被误替换', (captured.at(-1) || {}).prompt === '地图1上的标记去掉', String((captured.at(-1) || {}).prompt))
 
-const queueGallery = await waitForItem(queueApp.base, (item) => item.prompt === unchanged)
-check('直发的结果落进了画廊', queueGallery.ok, JSON.stringify(queueGallery.items.map((i) => i.prompt)))
-const verbatimItem = queueGallery.items.find((item) => item.prompt === unchanged)
-check('排队模式落库 verbatim 为 true', verbatimItem && verbatimItem.verbatim === true, String(verbatimItem && verbatimItem.verbatim))
+// ------------------------------------------------------------------ 落库
 
-const templated = await waitForItem(queueApp.base, (item) => String(item.prompt).includes('保持不变'))
-const templatedItem = templated.items.find((item) => String(item.prompt).includes('保持不变'))
-check('合成的结果也落进了画廊', Boolean(templatedItem), JSON.stringify(templated.items.map((i) => i.prompt)))
-check('合成的那条 verbatim 不为 true', templatedItem && templatedItem.verbatim !== true, String(templatedItem && templatedItem.verbatim))
-if (verbatimItem) {
-  const sidecar = path.join(queueApp.out, String(verbatimItem.name).replace(/\.png$/, '.json'))
+const queueGallery = await waitForItem(queueApp.base, (item) => item.prompt === unchanged)
+check('精修的结果落进了画廊', queueGallery.ok, JSON.stringify(queueGallery.items.map((i) => i.prompt)))
+const savedItem = queueGallery.items.find((item) => item.prompt === unchanged)
+check('画廊条目记下的就是那句原话', savedItem && savedItem.prompt === unchanged, String(savedItem && savedItem.prompt))
+if (savedItem) {
+  const sidecar = path.join(queueApp.out, String(savedItem.name).replace(/\.png$/, '.json'))
   let meta = {}
   try {
     meta = JSON.parse(fs.readFileSync(sidecar, 'utf8'))
   } catch {
     /* the assertion below reports it */
   }
-  check('旁车文件里存了 verbatim', meta.verbatim === true, String(meta.verbatim))
-  check('旁车文件里的 note 是用户原话', meta.note === own, String(meta.note))
+  check('旁车里的 prompt 是用户原话', meta.prompt === unchanged, String(meta.prompt))
+  check(
+    '旁车里不再有直发开关、预设、用途、缺图这些字段',
+    !('verbatim' in meta) && !('presetId' in meta) && !('refRoles' in meta) && !('missing' in meta) && !('note' in meta),
+    Object.keys(meta).join(','),
+  )
+  check('旁车仍然留了参考图副本', Array.isArray(meta.refFiles) && meta.refFiles.length === 1, JSON.stringify(meta.refFiles))
 }
 
 // ================================================================ 直连模式
 
 captured = []
 const syncApp = await startApp('sync')
-response = await call(syncApp.base, '/edit', { refs, note: own, verbatim: true, size: '1024x1024' })
-check('直连模式受理 verbatim', response.status === 200, response.text)
+response = await call(syncApp.base, '/edit', { refs: [REF], note: own, size: '1024x1024' })
+check('直连模式受理精修', response.status === 200, response.text)
 check('直连模式收到提交', await waitFor(() => captured.length >= 1), `captured=${captured.length}`)
 check('直连模式走 edits 直连端点', String((captured.at(-1) || {}).url).includes('/v1/images/edits'), String((captured.at(-1) || {}).url))
 check('直连模式 prompt 也是原文', (captured.at(-1) || {}).prompt === unchanged, String((captured.at(-1) || {}).prompt))
@@ -294,10 +314,13 @@ check(
   String((captured.at(-1) || {}).prompt),
 )
 
+response = await call(syncApp.base, '/edit', { refs: [REF, OTHER_REF], note: own })
+check('直连模式同样拒两张图', response.status === 400, `${response.status} ${response.text}`)
+
 const syncGallery = await waitForItem(syncApp.base, (item) => item.prompt === unchanged)
 check('直连模式结果也落库', syncGallery.ok, JSON.stringify(syncGallery.items.map((i) => i.prompt)))
 const syncItem = syncGallery.items.find((item) => item.prompt === unchanged)
-check('直连模式落库 verbatim 为 true', syncItem && syncItem.verbatim === true, String(syncItem && syncItem.verbatim))
+check('直连模式的画廊条目也是那句原话', syncItem && syncItem.prompt === unchanged, String(syncItem && syncItem.prompt))
 
 // ------------------------------------------------------------------ 收尾
 
@@ -313,5 +336,4 @@ if (failed > 0) {
   console.error(`\n${failed} 项不通过，${passed} 项通过`)
   process.exit(1)
 }
-console.log(`编辑指令直发检查通过：${passed} 项断言全部成立`)
-
+console.log(`精修直发检查通过：${passed} 项断言全部成立`)
