@@ -26,3 +26,6 @@ android/.idea/
 
 # Built APK handed to the user; not a source artifact
 dist/
+
+# Device verification evidence (screenshots, ui dumps, report)
+build/

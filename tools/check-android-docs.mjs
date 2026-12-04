@@ -92,6 +92,20 @@ expect('DESIGN states the real favourite cap', design.includes(`上限 ${favouri
 expect('DESIGN states the real export group size', design.includes(`一份 ${exportGroup} 张`) || design.includes(`${exportGroup} 张一份`), `code has ${exportGroup}`)
 expect('the export section exists once PDF export exists', exportPlan.includes('class PdfExporter') === design.includes('### 9.4 批量导出 PDF'))
 
+// The device run is the delivery gate now, so the rule has to be findable and the script has
+// to exist. A rule that only lives in a conversation is not a gate.
+expect(
+  'AGENTS names the device verification script',
+  agents.includes('verify-android-device.ps1'),
+)
+expect(
+  'DESIGN documents the device gate',
+  design.includes('11.2 交付前的设备验收') && design.includes('verify-android-device.ps1'),
+)
+expect(
+  'the device verification script exists',
+  fs.existsSync(path.join(ROOT, 'tools', 'verify-android-device.ps1')),
+)
 // The vectors are the product rules; a stale Kotlin copy would silently test the old ones.
 const vectors = JSON.parse(
   read(path.join(ANDROID, 'app', 'src', 'test', 'resources', 'conformance', 'vectors.json')),

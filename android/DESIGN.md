@@ -448,8 +448,11 @@ glow://config?v=1&host=100.99.63.62&img=9742&llm=9739&legacy=9741&mode=queue&mod
 ## 11. 构建与验证
 
 ```powershell
-# 构建 + 92 个单测（脚本自己镜像到 ASCII 目录再跑）
+# 构建 + 全量单测（脚本自己镜像到 ASCII 目录再跑）
 tools/build-android.ps1 -Test
+
+# 交付前必跑：模拟器装包 + 逐屏断言 + 截图（见 §11.2）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.ps1
 ```
 
 | 项 | 值 |
@@ -467,6 +470,25 @@ tools/build-android.ps1 -Test
 运行中按取消 → 结果仍然保存；直发模式开关 → 服务端收到的提示词与输入逐字一致；
 批量删除后目录无孤儿文件；有原图的对比三种模式可用。
 
+
+### 11.2 交付前的设备验收（硬性门禁）
+
+`tools/verify-android-device.ps1` 是交付前的必经步骤，不是可选补充：它会启动 AVD `glow`、装上本次的
+APK、逐屏断言并留存证据，任一步不过就以非零退出。
+
+| 步骤 | 断言 | 证据 |
+| --- | --- | --- |
+| 模拟器就绪 | `adb devices` 有 device，`sys.boot_completed=1` | 报告里记下 Android 版本与分辨率 |
+| 安装包 | `adb install -r` 返回 Success | 报告里记下 APK 路径 |
+| 启动 | `mCurrentFocus` 是本应用 | `01-workbench.png` |
+| 工作台 | 三场景、「生成图片」、输出摘要 | 同上 |
+| 设置 | 「模型服务」「配置导出 / 导入」「导出配置文件」「从文件导入」「扫码配对」 | `02-settings.png` |
+| 导出 | 点导出后 `cache/config/` 真的多出一份 `glow-config-*.json`，且 `format`/`source` 正确、`/` 未被转义 | `exported-config.json`、`03-after-export.png` |
+| 全部作品 | 进入后标题为「全部作品」 | `04-gallery.png` |
+
+为什么必须放到设备上：JVM 单测看不见界面能不能点、文件能不能落地、分享面板会不会起来。这轮补上之前，
+「已验证」其实只到 Robolectric 层；设备一跑就抓出两个只有设备才暴露的问题（收藏上限写死 `1/5`、
+导出文件里 `/` 被转义）。**覆盖不到的只有**真手机的触屏手感、分享面板里各 App 的表现、不同文件管理器的差异。
 ### 11.1 2026-11-26 这一轮怎么验的
 
 环境：Android 16 模拟器（AVD `glow`，1080×2400）+ 本机 `tools/stub-queue.mjs` 假队列

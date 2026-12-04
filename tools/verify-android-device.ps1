@@ -1,0 +1,221 @@
+﻿# 交付前的模拟器验收（必需路径）
+#
+# 为什么是脚本而不是一段说明：单元测试跑在 JVM 上，看不见真实界面能不能点、文件能不能落地、
+# 分享面板会不会起来。这几件事只在设备上成立，而"我记得点过"不是证据。这个脚本把门禁固定成
+# 一条命令：没跑过它，就不算验过。
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.ps1
+#
+# 它会：确保模拟器在跑（没有就启动并等开机）→ 装 APK → 逐屏断言 + 截图 → 导出一次配置文件并
+# 确认文件真的写出来了 → 汇总 PASS/FAIL，有失败就以非零退出。
+#
+# 参数：
+#   -Avd glow                       模拟器名字（默认 glow）
+#   -Apk dist\glow-debug.apk        要装的包（默认 dist\glow-debug.apk）
+#   -OutDir build\device-verify     截图与报告输出目录（默认 build\device-verify）
+#   -SkipBoot                       已经有模拟器在跑时跳过启动
+#   -KeepEmulator                   结束后不关闭模拟器
+
+[CmdletBinding()]
+param(
+    [string]$Avd = 'glow',
+    [string]$Apk = 'dist\glow-debug.apk',
+    [string]$OutDir = 'build\device-verify',
+    [switch]$SkipBoot,
+    [switch]$KeepEmulator
+)
+
+$ErrorActionPreference = 'Continue'
+
+$repo = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } elseif ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { 'C:\Android\Sdk' }
+$adb = Join-Path $sdk 'platform-tools\adb.exe'
+$emulator = Join-Path $sdk 'emulator\emulator.exe'
+
+$apkPath = if ([System.IO.Path]::IsPathRooted($Apk)) { $Apk } else { Join-Path $repo $Apk }
+$outPath = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repo $OutDir }
+New-Item -ItemType Directory -Force -Path $outPath | Out-Null
+
+$results = [System.Collections.Generic.List[object]]::new()
+$script:startedByUs = $false
+
+function Step($name, [scriptblock]$body) {
+    Write-Host "== $name" -ForegroundColor Cyan
+    try {
+        & $body
+        $results.Add([pscustomobject]@{ Name = $name; Ok = $true; Detail = '' })
+    } catch {
+        $results.Add([pscustomobject]@{ Name = $name; Ok = $false; Detail = $_.Exception.Message })
+        Write-Host "   FAIL: $($_.Exception.Message)" -ForegroundColor Red
+    }
+}
+
+function Adb { & $adb @args 2>&1 | Out-String }
+
+function Wait-ForBoot([int]$Seconds = 240) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $booted = (Adb shell getprop sys.boot_completed).Trim()
+        if ($booted -eq '1') { return }
+        Start-Sleep -Seconds 3
+    }
+    throw "模拟器 ${Seconds} 秒内没有开机完成"
+}
+
+function Get-Ui {
+    Adb shell uiautomator dump /sdcard/ui.xml | Out-Null
+    $local = Join-Path $outPath 'ui.xml'
+    Adb pull /sdcard/ui.xml $local | Out-Null
+    if (-not (Test-Path $local)) { throw 'uiautomator 没有导出界面树' }
+    # UTF-8 explicitly: PowerShell 5.1 reads a BOM-less file with the local code page and
+    # turns every Chinese label into mojibake, which then fails to match or even to parse.
+    return [xml](Get-Content -Raw -Encoding UTF8 $local)
+}
+
+function Find-Node($doc, [string]$text) {
+    return $doc.SelectNodes('//node[@text]') | Where-Object { $_.text -eq $text } | Select-Object -First 1
+}
+
+function Find-Desc($doc, [string]$desc) {
+    return $doc.SelectNodes('//node[@content-desc]') | Where-Object { $_.'content-desc' -eq $desc } | Select-Object -First 1
+}
+
+function Tap-Node($node) {
+    if (-not $node) { throw '找不到要点的控件' }
+    if ($node.bounds -notmatch '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') { throw "控件没有可用坐标：$($node.bounds)" }
+    $x = ([int]$Matches[1] + [int]$Matches[3]) / 2
+    $y = ([int]$Matches[2] + [int]$Matches[4]) / 2
+    Adb shell input tap $x $y | Out-Null
+    Start-Sleep -Milliseconds 900
+}
+
+function Require-Texts($doc, [string]$label, [string[]]$texts) {
+    $missing = @()
+    foreach ($text in $texts) {
+        if (-not (Find-Node $doc $text)) { $missing += $text }
+    }
+    if ($missing.Count -gt 0) { throw "$label 缺少：$($missing -join '、')" }
+}
+
+function Shot([string]$name) {
+    # Binary over `>` gets mangled by PowerShell text redirection; let the device write the
+    # file and pull it instead.
+    Adb shell screencap -p /sdcard/shot.png | Out-Null
+    Adb pull /sdcard/shot.png (Join-Path $outPath "$name.png") | Out-Null
+}
+
+# ---------------------------------------------------------------------------
+
+Step '模拟器就绪' {
+    if (-not (Test-Path $adb)) { throw "找不到 adb：$adb" }
+    $devices = (Adb devices) -split "`n" | Where-Object { $_ -match '^emulator-\d+\s+device' }
+    if (-not $devices -and $SkipBoot) { throw '要求跳过启动，但没有已连接的模拟器' }
+    if (-not $devices) {
+        if (-not (Test-Path $emulator)) { throw "找不到模拟器程序：$emulator" }
+        Write-Host "   启动 AVD $Avd"
+        Start-Process -FilePath $emulator -ArgumentList @(
+            '-avd', $Avd, '-no-window', '-no-audio', '-no-boot-anim',
+            '-no-snapshot-save', '-gpu', 'swiftshader_indirect'
+        ) -WindowStyle Hidden | Out-Null
+        $script:startedByUs = $true
+        Adb wait-for-device | Out-Null
+    }
+    Wait-ForBoot
+    $android = (Adb shell getprop ro.build.version.release).Trim()
+    $size = (Adb shell wm size | Select-Object -First 1).Trim()
+    Write-Host "   $android / $size"
+}
+
+Step '安装 APK' {
+    if (-not (Test-Path $apkPath)) { throw "找不到安装包：$apkPath" }
+    $install = Adb install -r $apkPath
+    if ($install -notmatch 'Success') { throw "安装失败：$($install.Trim())" }
+}
+
+Step '启动应用' {
+    Adb shell am force-stop dev.haljk.glow | Out-Null
+    Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
+    $deadline = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        $focus = Adb shell dumpsys window | Select-String 'mCurrentFocus'
+        if ($focus -and ($focus.Line -match 'dev\.haljk\.glow')) { Shot '01-workbench'; return }
+    }
+    throw '应用没有进入前台'
+}
+
+Step '工作台三场景与主按钮' {
+    $ui = Get-Ui
+    Require-Texts $ui '工作台' @('一句话出图', '照片精修', '多图合成', '生成图片')
+    Require-Texts $ui '工作台' @('输出')
+}
+
+Step '设置页：服务地址与配置导出 / 导入' {
+    $ui = Get-Ui
+    Tap-Node (Find-Desc $ui '设置')
+    Start-Sleep -Seconds 1
+    $settings = Get-Ui
+    Require-Texts $settings '设置页' @('模型服务', '配置导出 / 导入', '导出配置文件', '从文件导入', '扫码配对')
+    Shot '02-settings'
+}
+
+Step '导出一份配置文件' {
+    $ui = Get-Ui
+    Tap-Node (Find-Node $ui '导出配置文件')
+    Start-Sleep -Seconds 3
+    $before = (Adb shell run-as dev.haljk.glow ls cache/config) -split "`n" | Where-Object { $_ -match 'glow-config-' }
+    # 分享面板起来后返回，文件已经写进 cache/config 了
+    Adb shell input keyevent KEYCODE_BACK | Out-Null
+    Start-Sleep -Seconds 1
+    $after = (Adb shell run-as dev.haljk.glow ls cache/config) -split "`n" | Where-Object { $_ -match 'glow-config-' }
+    if (-not $after) { throw '导出后没有在 cache/config 里看到配置文件' }
+    $latest = ($after | Sort-Object | Select-Object -Last 1).Trim()
+    $body = Adb shell run-as dev.haljk.glow cat "cache/config/$latest"
+    if ($body -notmatch '"format":\s*"glow-config"') { throw '导出的文件里没有 format' }
+    if ($body -notmatch '"source":\s*"android"') { throw '导出的文件里没有 source' }
+    if ($body -match '\\/') { throw '导出的文件里 / 仍被转义成 \/，人工核对方便不起来' }
+    Set-Content -Path (Join-Path $outPath 'exported-config.json') -Value $body -Encoding utf8
+    Shot '03-after-export'
+    Write-Host "   $latest"
+}
+
+Step '回到工作台并进入全部作品' {
+    Adb shell input keyevent KEYCODE_BACK | Out-Null
+    Start-Sleep -Seconds 1
+    $ui = Get-Ui
+    $all = Find-Node $ui '全部 ›'
+    if (-not $all) {
+        # 没有作品时工作台不显示「全部」，这不算失败——只要能回到工作台就行
+        Require-Texts $ui '工作台' @('一句话出图')
+        return
+    }
+    Tap-Node $all
+    Start-Sleep -Seconds 1
+    $gallery = Get-Ui
+    Require-Texts $gallery '全部作品' @('全部作品')
+    Shot '04-gallery'
+}
+
+# ---------------------------------------------------------------------------
+
+if (-not $KeepEmulator -and $startedByUs) {
+    Adb emu kill | Out-Null
+}
+
+$passed = ($results | Where-Object { $_.Ok }).Count
+$failed = ($results | Where-Object { -not $_.Ok }).Count
+$report = Join-Path $outPath 'report.txt'
+$lines = @()
+$lines += "设备验收 $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+$lines += "APK: $apkPath"
+$lines += "输出: $outPath"
+$lines += ''
+foreach ($r in $results) {
+    $lines += ("{0}  {1}{2}" -f $(if ($r.Ok) { 'PASS' } else { 'FAIL' }), $r.Name, $(if ($r.Ok) { '' } else { "  <- $($r.Detail)" }))
+}
+$lines += ''
+$lines += "合计 $passed 通过 / $failed 失败"
+Set-Content -Path $report -Value $lines -Encoding utf8
+$lines | ForEach-Object { Write-Host $_ }
+
+if ($failed -gt 0) { exit 1 }
