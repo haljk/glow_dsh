@@ -848,6 +848,50 @@ class GlowViewModel(
     }
 
     /**
+     * Move one saved prompt to another position and keep that order on disk.
+     *
+     * The order is the file: [FavoriteStore] writes the list as it stands, so what the user
+     * arranges is exactly what they get back next launch — no second place to disagree with.
+     */
+    fun moveFavorite(from: Int, to: Int) {
+        if (from == to) return
+        val list = favorites.toMutableList()
+        if (from !in list.indices || to !in list.indices) return
+        val moved = list.removeAt(from)
+        list.add(to, moved)
+        favorites = list
+        favoriteStore.replaceAll(list)
+    }
+
+    /**
+     * Edit one saved prompt in place.
+     *
+     * Same rules as saving a new one (a name is required, ≤40 characters; the wording ≤2000),
+     * because a list the manager can put into a state the save path would refuse is not a
+     * list the panel could have produced itself.
+     */
+    fun updateFavorite(index: Int, title: String, text: String): String? {
+        val current = favorites.getOrNull(index) ?: return "这条已经不在了"
+        val cleanTitle = title.trim()
+        val cleanText = text.trim()
+        val problem = when {
+            cleanText.isEmpty() -> "原话不能空着"
+            FavoriteStore.countChars(cleanText) > FavoriteStore.MAX_TEXT ->
+                "原话最多 ${FavoriteStore.MAX_TEXT} 字"
+            cleanTitle.isEmpty() -> "给它起个名字"
+            FavoriteStore.countChars(cleanTitle) > FavoriteStore.MAX_TITLE ->
+                "名字最多 ${FavoriteStore.MAX_TITLE} 字"
+            else -> null
+        }
+        if (problem != null) return problem
+        val updated = favorites.toMutableList()
+        updated[index] = current.copy(title = cleanTitle, text = cleanText)
+        favorites = updated
+        favoriteStore.replaceAll(updated)
+        return null
+    }
+
+    /**
      * Append one "加点风格" word to the sentence being written.
      *
      * Appending, not replacing: the word decorates what the user already wrote, and the box

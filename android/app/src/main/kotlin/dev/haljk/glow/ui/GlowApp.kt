@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
@@ -99,6 +100,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import dev.haljk.glow.core.AspectRatio
@@ -198,6 +203,7 @@ private fun WorkbenchScreen(
     var showOutputSheet by remember { mutableStateOf(false) }
     var showFavoriteName by remember { mutableStateOf(false) }
     var favoriteToDelete by remember { mutableStateOf<Favorite?>(null) }
+    var showFavoritesManager by remember { mutableStateOf(false) }
 
     // 精修 only ever has one picture: picking again replaces it, it never appends.
     val pickImages = rememberLauncherForActivityResult(
@@ -506,6 +512,19 @@ private fun WorkbenchScreen(
                                     .clickable { showInstructionSheet = true }
                                     .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
                             )
+                            // The chip row is for using a prompt; arranging ten of them needs
+                            // its own place, or the row just keeps growing sideways.
+                            if (vm.favorites.isNotEmpty()) {
+                                Text(
+                                    "管理",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showFavoritesManager = true }
+                                        .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -604,6 +623,14 @@ private fun WorkbenchScreen(
                 vm.saveFavorite(name)
                 showFavoriteName = false
             },
+        )
+    }
+
+    if (showFavoritesManager) {
+        FavoritesManagerSheet(
+            vm = vm,
+            onDismiss = { showFavoritesManager = false },
+            onDelete = { favoriteToDelete = it },
         )
     }
 
@@ -724,6 +751,164 @@ private fun WorkbenchScreen(
     }
 }
 
+
+/**
+ * Arrange and edit the saved prompts.
+ *
+ * The plugin puts the list and the editor side by side; a phone has no second column, so
+ * they stack — the same narrow-screen layout it falls back to. The order **is** the file
+ * order: moving a row rewrites the list the chips read, so there is no second ordering that
+ * could drift away from what is stored.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FavoritesManagerSheet(
+    vm: GlowViewModel,
+    onDismiss: () -> Unit,
+    onDelete: (Favorite) -> Unit,
+) {
+    val items = vm.favorites
+    var selected by remember { mutableIntStateOf(0) }
+    if (items.isNotEmpty() && selected > items.lastIndex) selected = items.lastIndex
+    val current = items.getOrNull(selected)
+    var name by remember(current?.text) { mutableStateOf(current?.title.orEmpty()) }
+    var body by remember(current?.text) { mutableStateOf(current?.text.orEmpty()) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val rowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "常用提示词",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "${items.size}/${FavoriteStore.MAX}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "长按左边的 ⠿ 拖动排序，或选中一条后用下面的上移 / 下移。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Column(Modifier.fillMaxWidth()) {
+                items.forEachIndexed { index, favorite ->
+                    val isSelected = index == selected
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                            )
+                            .pointerInput(index) {
+                                // Long-press then drag: a plain drag on the row would fight the
+                                // sheet's own scrolling.
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { dragY = 0f },
+                                    onDrag = { _, amount ->
+                                        dragY += amount.y
+                                        if (dragY > rowHeightPx && index < items.lastIndex) {
+                                            vm.moveFavorite(index, index + 1)
+                                            selected = index + 1
+                                            dragY = 0f
+                                        } else if (dragY < -rowHeightPx && index > 0) {
+                                            vm.moveFavorite(index, index - 1)
+                                            selected = index - 1
+                                            dragY = 0f
+                                        }
+                                    },
+                                    onDragEnd = { dragY = 0f },
+                                    onDragCancel = { dragY = 0f },
+                                )
+                            }
+                            .clickable { selected = index },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "⠿",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                        )
+                        Text(
+                            favorite.displayTitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 10.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+            if (current != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { if (selected > 0) { vm.moveFavorite(selected, selected - 1); selected -= 1 } },
+                        enabled = selected > 0,
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) { Text("上移") }
+                    TextButton(
+                        onClick = {
+                            if (selected < items.lastIndex) {
+                                vm.moveFavorite(selected, selected + 1)
+                                selected += 1
+                            }
+                        },
+                        enabled = selected < items.lastIndex,
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) { Text("下移") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = { onDelete(current) },
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("名字") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { body = it },
+                    label = { Text("原话") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { vm.updateFavorite(selected, name, body)?.let(vm::post) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("保存这一条") }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
 
 /**
  * One row of "加点风格" words.
