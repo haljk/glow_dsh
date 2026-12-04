@@ -23,6 +23,10 @@
  *   7. 只剩两个场景 — /presets is gone (a 404, not an empty list), 精修 takes
  *      exactly one picture and refuses two, and an empty instruction is refused
  *      with words the user can act on.
+ *   8. 归档箱读得完 — /history takes `offset` and hands the archive back a window
+ *      at a time (200 at most), so 归档箱 with 250 pictures still reaches all
+ *      250. It used to be `slice(0, limit)`: the tab said 250, the page showed
+ *      200, and the other 50 had no way in.
  *
  * A fake image service, a throwaway HOME and a throwaway output directory are
  * used throughout, so nothing here touches the user's real settings, gallery or
@@ -1754,6 +1758,167 @@ const crossPost = await fetch(`${base}/config/import`, {
 check('导入不带 x-glow 头时被拒', crossPost.status === 403, String(crossPost.status))
 const crossGet = await fetch(`${base}/config/export`, { headers: { 'sec-fetch-site': 'cross-site' } })
 check('跨站读导出被拒', crossGet.status === 403, String(crossGet.status))
+
+// ==================================== 10) 归档箱读得完：一页 200，剩下的靠 offset
+/*
+ * 用户报的现象：「当前『归档箱』的图片好像未能显示全部，存在部分遗漏。」
+ *
+ * 根因在宿主：`listHistory` 对归档列表返回的是 `hidden.slice(0, limit)`，第 201
+ * 张起被直接丢掉；页签上的数字用的却是全量计数。于是归档 250 张时，标签写 250、
+ * 屏幕上只有 200，多出来的 50 张没有任何入口。
+ *
+ * 这一节用一个专门的保存目录造 250 条归档（每条一个合成 PNG + 旁车，createdAt
+ * 递增），外加 3 张没归档的，逐条验分页：第一页 200、offset=200 拿到剩下 50、
+ * 两页名字不重、并集正好 250、非法 offset 按 0、limit 超过 200 被夹到 200，
+ * 排序仍是 createdAt 倒序，默认列表与「全部」也同样按 offset 切。
+ */
+const archiveOut = fs.mkdtempSync(path.join(os.tmpdir(), 'glow-guards-archive-'))
+const ARCHIVE_TOTAL = 250
+const ACTIVE_TOTAL = 3
+const archiveNameOf = (index) => `page-${String(index).padStart(3, '0')}.png`
+const liveNameOf = (index) => `live-${String(index).padStart(3, '0')}.png`
+
+/** 一条合成记录：图片 + 旁车，和画廊读到的形状一样。 */
+function writeSyntheticResult(name, meta) {
+  fs.writeFileSync(path.join(archiveOut, name), PNG_BYTES)
+  fs.writeFileSync(
+    path.join(archiveOut, name.replace(/\.png$/, '.json')),
+    JSON.stringify({ name, mode: 'text2image', size: '1024x1024', ...meta }, null, 2),
+    'utf8',
+  )
+}
+
+for (let index = 1; index <= ARCHIVE_TOTAL; index += 1) {
+  // createdAt 递增：第 250 张最新，所以倒序之后第一页是 250 → 51。
+  writeSyntheticResult(archiveNameOf(index), {
+    prompt: `归档的第 ${index} 张`,
+    createdAt: 1700000000000 + index * 1000,
+    archived: true,
+  })
+}
+for (let index = 1; index <= ACTIVE_TOTAL; index += 1) {
+  writeSyntheticResult(liveNameOf(index), {
+    prompt: `在用的第 ${index} 张`,
+    // 比归档那一批都早：排在「全部」那份的末尾。
+    createdAt: 1600000000000 + index * 1000,
+    archived: false,
+  })
+}
+
+// 这一节读的是一个干净的保存目录：设置里的「图片存在这里」就是给用户换目录用的，
+// 这里走同一条接口，前面几节留下的作品一条都不会混进来。
+const switchedTo = await call('/settings', { outputDir: archiveOut })
+check(
+  '归档分页：先把保存目录换到这个临时目录',
+  switchedTo.status === 200 && switchedTo.json?.settings?.outputDir === archiveOut,
+  `${switchedTo.status} ${switchedTo.text.slice(0, 200)}`,
+)
+const pagedGet = (query) => call(`/history${query}`)
+const itemsOf = (res) => (Array.isArray(res.json?.items) ? res.json.items : [])
+const firstPage = await pagedGet('?limit=200&archived=1')
+const firstItems = itemsOf(firstPage)
+check('归档分页：第一页拿到 200 条', firstItems.length === 200, String(firstItems.length))
+check(
+  '归档分页：计数仍是全量 250（页签写的那个数）',
+  firstPage.json?.counts?.archived === ARCHIVE_TOTAL,
+  JSON.stringify(firstPage.json?.counts),
+)
+check(
+  '归档分页：活动计数照常给',
+  firstPage.json?.counts?.active === ACTIVE_TOTAL,
+  JSON.stringify(firstPage.json?.counts),
+)
+check(
+  '归档分页：仍按 createdAt 倒序（第一张是最新的第 250 张）',
+  firstItems[0]?.name === archiveNameOf(250),
+  String(firstItems[0]?.name),
+)
+check(
+  '归档分页：第一页最后一格是第 51 张（窗口不跳号）',
+  firstItems[199]?.name === archiveNameOf(51),
+  String(firstItems[199]?.name),
+)
+
+const secondPage = await pagedGet('?limit=200&archived=1&offset=200')
+const secondItems = itemsOf(secondPage)
+check('归档分页：offset=200 拿到剩下的 50 条', secondItems.length === 50, String(secondItems.length))
+check(
+  '归档分页：第二页从第 50 张接着往下',
+  secondItems[0]?.name === archiveNameOf(50) && secondItems[49]?.name === archiveNameOf(1),
+  `${secondItems[0]?.name} / ${secondItems[49]?.name}`,
+)
+
+const unionNames = firstItems.concat(secondItems).map((item) => String(item.name || ''))
+const uniqueNames = [...new Set(unionNames)]
+check('归档分页：两页的名字没有重复', uniqueNames.length === unionNames.length, `${uniqueNames.length} / ${unionNames.length}`)
+check('归档分页：两页并集正好 250 条', uniqueNames.length === ARCHIVE_TOTAL, String(uniqueNames.length))
+check(
+  '归档分页：并集就是全部 250 张，一张不少',
+  uniqueNames.slice().sort().join(',') ===
+    Array.from({ length: ARCHIVE_TOTAL }, (_, index) => archiveNameOf(index + 1)).sort().join(','),
+  `${uniqueNames.length} 张`,
+)
+check(
+  '归档分页：读回来的每一条都真的在磁盘上',
+  uniqueNames.every((name) => fs.existsSync(path.join(archiveOut, name))),
+  '有名字在磁盘上找不到',
+)
+
+const badOffset = await pagedGet('?limit=200&archived=1&offset=abc')
+check(
+  '归档分页：非法 offset 按 0 处理（还是第一页）',
+  badOffset.status === 200 &&
+    itemsOf(badOffset).length === 200 &&
+    itemsOf(badOffset)[0]?.name === firstItems[0]?.name,
+  `${badOffset.status} ${itemsOf(badOffset).length}`,
+)
+const negativeOffset = await pagedGet('?limit=200&archived=1&offset=-5')
+check(
+  '归档分页：负数 offset 也按 0 处理',
+  negativeOffset.status === 200 &&
+    itemsOf(negativeOffset).length === 200 &&
+    itemsOf(negativeOffset)[0]?.name === firstItems[0]?.name,
+  `${negativeOffset.status} ${itemsOf(negativeOffset).length}`,
+)
+const missingOffset = await pagedGet('?limit=200&archived=1')
+check(
+  '归档分页：不给 offset 等于第一页',
+  itemsOf(missingOffset).length === 200 && itemsOf(missingOffset)[0]?.name === firstItems[0]?.name,
+  String(itemsOf(missingOffset).length),
+)
+
+const bigLimit = await pagedGet('?limit=999&archived=1')
+check('归档分页：limit 超过 200 被夹到 200', itemsOf(bigLimit).length === 200, String(itemsOf(bigLimit).length))
+const smallLimit = await pagedGet('?limit=10&archived=1&offset=100')
+check(
+  '归档分页：小窗口配 offset 也对（第 101 张起给 10 张）',
+  itemsOf(smallLimit).length === 10 && itemsOf(smallLimit)[0]?.name === archiveNameOf(150),
+  `${itemsOf(smallLimit).length} ${itemsOf(smallLimit)[0]?.name}`,
+)
+
+const beyond = await pagedGet('?limit=200&archived=1&offset=400')
+check(
+  '归档分页：offset 超过总数时给空列表而不是报错',
+  beyond.status === 200 && itemsOf(beyond).length === 0 && beyond.json?.counts?.archived === ARCHIVE_TOTAL,
+  `${beyond.status} ${itemsOf(beyond).length}`,
+)
+
+const activeSecond = await pagedGet('?limit=1&offset=1&archived=0')
+check(
+  '默认那份列表也按 offset 切（第二张在用图）',
+  itemsOf(activeSecond).length === 1 && itemsOf(activeSecond)[0]?.name === liveNameOf(2),
+  `${itemsOf(activeSecond).length} ${itemsOf(activeSecond)[0]?.name}`,
+)
+const allTail = await pagedGet('?limit=200&archived=all&offset=250')
+check(
+  '「全部」那份也按 offset 切（250 之后正好是在用的 3 张）',
+  itemsOf(allTail).length === ACTIVE_TOTAL,
+  String(itemsOf(allTail).length),
+)
+
+// 读回原来的保存目录，后面的收尾与「磁盘上的东西」仍按它算。
+await call('/settings', { outputDir: out })
+fs.rmSync(archiveOut, { recursive: true, force: true })
 
 // -------------------------------------------------------------------- 收尾
 server.close()

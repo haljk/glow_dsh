@@ -1165,12 +1165,21 @@ export function apply(ctx, config) {
 
   /**
    * Scan the output directory.
-   * @param limit - how many entries to return after filtering.
+   * @param limit - how many entries to return after filtering (already clamped
+   *                by the route; the archive is read page by page, so this is a
+   *                window size, not a ceiling on what the user can reach).
    * @param archived - '0' active only (default), '1' archived only, 'all'.
+   * @param offset - how many matching entries to skip before taking `limit` of
+   *                them. The page below shows 200 at a time and asks for the
+   *                next slice, which is what makes 归档箱 over 200 pictures
+   *                reachable at all — it used to be `slice(0, limit)`, so
+   *                anything past the window existed on disk, was counted in the
+   *                tab label, and could never be shown.
    * @returns matching entries plus counts for both groups, so the UI can label
-   *          the archive entry without a second scan.
+   *          the archive entry without a second scan. The counts stay whole-list
+   *          numbers on every page, which is what "已显示 X / 共 N 张" reads.
    */
-  async function listHistory(limit = 60, archived = '0') {
+  async function listHistory(limit = 60, archived = '0', offset = 0) {
     const dir = await ensureDir()
     let entries = []
     try {
@@ -1197,9 +1206,13 @@ export function apply(ctx, config) {
     active.sort(byNewest)
     hidden.sort(byNewest)
     const counts = { active: active.length, archived: hidden.length }
-    if (archived === '1') return { items: hidden.slice(0, limit), counts }
-    if (archived === 'all') return { items: active.concat(hidden).sort(byNewest).slice(0, limit), counts }
-    return { items: active.slice(0, limit), counts }
+    // Ordering is untouched (newest first for every view); `offset` only decides
+    // which window of that order comes back.
+    const from = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0
+    const page = (list) => list.slice(from, from + limit)
+    if (archived === '1') return { items: page(hidden), counts }
+    if (archived === 'all') return { items: page(active.concat(hidden).sort(byNewest)), counts }
+    return { items: page(active), counts }
   }
 
   // -------------------------------------------------------------- favourites
@@ -2956,11 +2969,17 @@ export function apply(ctx, config) {
         return
       }
       if (sub === 'history') {
-        const limit = clampInt(url.searchParams.get('limit'), 1, 400, 60)
+        // 200 is the page size the archive pane loads: it asks again with a
+        // larger `offset` for the rest instead of being handed a truncated list.
+        const limit = clampInt(url.searchParams.get('limit'), 1, 200, 60)
         const archived = ['0', '1', 'all'].includes(String(url.searchParams.get('archived')))
           ? String(url.searchParams.get('archived'))
           : '0'
-        const result = await listHistory(limit, archived)
+        // Anything that is not a non-negative integer is page one: a bad offset
+        // must not be able to hide results (there is no error worth showing for
+        // a parameter the page itself writes).
+        const offset = parsePositiveInt(url.searchParams.get('offset'), 0)
+        const result = await listHistory(limit, archived, offset)
         sendJson(res, 200, {
           items: result.items.map((meta) => ({
             ...meta,

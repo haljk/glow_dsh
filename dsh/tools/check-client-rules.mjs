@@ -47,6 +47,12 @@
  *        底部那对「上移 / 下移」保留为键盘与读屏的替代路径，Alt+↑/↓ 也能挪。
  *        假 DOM 没有布局，所以指针那一层的判定抽成纯函数（planFavoriteMove /
  *        dropIndexAt / favoriteDropToIndex）逐条验，播报文案也在里面。
+ *  11. 归档箱读得完 — 归档超过一页（200 张）时，页签上的 N 张必须真的都读得到：
+ *      第一页 200、底部「加载更多（还有 N 张）」、点一下「追加」而不是替换、
+ *      读的过程中按钮禁用并写「读取中…」、读到底按钮消失、「已显示 X / 共 N 张」
+ *      跟着变，切页签与移出归档之后回到第一页重读（旧分页会和新条目错位）。
+ *      以前宿主的归档列表是 `slice(0, limit)`：标签写 250、屏幕上只有 200，
+ *      剩下 50 张没有任何入口——用户说的「图片未能显示全部」就是它。
  *
  * All of them are driven through the real client half: the factory from `client.js`
  * is loaded against a small React runtime, a DOM stub and a fake plugin context,
@@ -612,6 +618,30 @@ function favoritesWrite(path, body) {
   return replies.favorites
 }
 
+/** 一个查询参数的值；没有就是 null。 */
+function queryParam(target, key) {
+  const match = new RegExp('[?&]' + key + '=([^&#]*)').exec(String(target))
+  return match ? decodeURIComponent(match[1]) : null
+}
+
+/**
+ * 宿主是按窗口回答 /history 的：跳过 `offset` 条，最多给 `limit` 条（上限 200）。
+ * 归档箱超过一页时正是靠它读下一页，所以这份假后端也照同一个口径切——不然
+ * 「加载更多」读回来的还是第一页，这条断言就永远看不到真正的问题。
+ */
+function pageOf(reply, target) {
+  const body = (reply && reply.body) || {}
+  const items = Array.isArray(body.items) ? body.items : []
+  const rawOffset = Number(queryParam(target, 'offset'))
+  const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0
+  const rawLimit = Number(queryParam(target, 'limit'))
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 200) : 200
+  return {
+    status: reply ? reply.status : 200,
+    body: Object.assign({}, body, { items: items.slice(offset, offset + limit) }),
+  }
+}
+
 globalThis.fetch = async (url, init) => {
   const target = String(url)
   requests.push(target)
@@ -644,6 +674,8 @@ globalThis.fetch = async (url, init) => {
     } else {
       reply = /archived=1/.test(target) ? replies.archived : replies.history
     }
+    // 一页一段：带 offset 的请求拿到的是下一段，而不是整张表。
+    reply = pageOf(reply, target)
   } else if (target.startsWith('/api/glow/favorites')) {
     reply = replies.favorites
   } else if (target.startsWith('/api/glow/capabilities')) {
@@ -3489,6 +3521,41 @@ const partial = pdfCounts(lastBlob().blob.bytes)
 check('页数相应减少（只剩取到的那一张）', partial.pages === 1, String(partial.pages))
 copyReply = { status: 200, width: 1200, height: 900, fail: [] }
 
+// ---- ⑥b 归档超过一页时，导出要读全所有页（不能只拿第一页 200 张）
+replies.archived = {
+  status: 200,
+  body: {
+    items: Array.from({ length: 250 }, (_, index) => ({
+      ...EXPORT_SEA,
+      name: 'arch-page-' + index + '.png',
+      fileUrl: '/api/glow/file/arch-page-' + index + '.png',
+      archived: true,
+    })),
+  },
+}
+historyWith([EXPORT_CAT])
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+tree = paint()
+const pageFrom = requests.length
+barButton(tree, '已归档').props.onClick()
+await settle()
+await settle()
+tree = paint()
+const pageCalls = requests.slice(pageFrom).filter((url) => url.includes('/history?') && url.includes('archived=1'))
+check(
+  '导出切到已归档时按页读（先 offset=0，再往后翻）',
+  pageCalls.some((url) => /offset=0\b/.test(url)) && pageCalls.some((url) => /offset=200\b/.test(url)),
+  pageCalls.join(' | '),
+)
+check(
+  '翻到不满一页就停（250 张只读两页，不空转）',
+  pageCalls.filter((url) => /offset=200\b/.test(url)).length === 1 &&
+    !pageCalls.some((url) => /offset=400\b/.test(url)),
+  pageCalls.join(' | '),
+)
+
 // ---- ⑦ 切范围：已选的不丢（按名字记账），已归档的也能选中并导出
 replies.archived = {
   status: 200,
@@ -4202,6 +4269,158 @@ press(tree, '归档箱（3）')
 await settle()
 tree = paint()
 check('切过去正好 3 张卡片', rowsOf(tree, 'mw-card').length === 3, String(rowsOf(tree, 'mw-card').length))
+
+// ---- 归档箱分页：超过一页（200 张）时，标签写着的 N 张必须真的都读得到
+/**
+ * 用户报的现象：「当前『归档箱』的图片好像未能显示全部，存在部分遗漏。」
+ *
+ * 宿主以前一次只给 200 张（第 201 张起被丢掉），而页签写的是全量条数：归档 250
+ * 张时，标签写 250、屏幕上只有 200，剩下那 50 张没有任何入口。修法是两端一起
+ * 分页：宿主认 offset，面板按页读、追加在已有卡片后面。
+ *
+ * 这一节把面板这一半钉住：第一页 200 张、按钮说「还有 50 张」、点一下追加而不是
+ * 替换、读的过程中按钮禁用并写「读取中…」、读到底按钮消失、「已显示 X / 共 N 张」
+ * 跟着变、切页签与移出归档之后都回到第一页重读。
+ */
+const ARCHIVE_TOTAL = 250
+const archivedMany = Array.from({ length: ARCHIVE_TOTAL }, (_, index) => ({
+  name: 'page-' + index + '.png',
+  mode: 'text2image',
+  prompt: '归档分页的第 ' + (index + 1) + ' 张',
+  size: '1024x1024',
+  fileUrl: '/api/glow/file/page-' + index + '.png',
+  archived: true,
+}))
+replies.history = { status: 200, body: { items: [], counts: { archived: ARCHIVE_TOTAL } } }
+replies.archived = { status: 200, body: { items: archivedMany, counts: { archived: ARCHIVE_TOTAL } } }
+/** 归档卡片上露出来的那张图的名字（卡片本身不写字，图上的 alt 就是它）。 */
+const cardAlts = () =>
+  findAll(tree, (node) => node.type === 'img' && String(node.props.alt || '').startsWith('归档分页的第'))
+    .map((node) => String(node.props.alt))
+tree = await mount()
+check(
+  '归档超过一页时，页签上写的仍是全量条数',
+  textOf(tree).includes('归档箱（250）'),
+  textOf(tree).slice(0, 140),
+)
+const pageOneFrom = requests.length
+check('切到归档箱', press(tree, '归档箱（250）'))
+await settle()
+tree = paint()
+check('第一页正好读到 200 张', rowsOf(tree, 'mw-card').length === 200, String(rowsOf(tree, 'mw-card').length))
+check(
+  '第一页请求问的是 offset=0',
+  requests.slice(pageOneFrom).some((url) => url.includes('archived=1') && url.includes('offset=0')),
+  requests.slice(pageOneFrom).join(' '),
+)
+/** 网格上方那行「已显示 X / 共 N 张」自己的字。 */
+const archiveCountLineText = () => {
+  const node = rowsOf(tree, 'mw-archcount')[0]
+  return node ? textOf(node) : ''
+}
+check(
+  '页面上写清「已显示 200 / 共 250 张」',
+  archiveCountLineText() === '已显示 200 / 共 250 张',
+  archiveCountLineText(),
+)
+const moreButton = buttonByText(tree, '加载更多（还有 50 张）')
+check('底下给了一个「加载更多（还有 50 张）」', Boolean(moreButton), textOf(tree).slice(-200))
+
+// 点下去，先看「读的过程中」那一眼：禁用 + 「读取中…」。
+const pageTwoFrom = requests.length
+if (moreButton) moreButton.props.onClick()
+tree = paint()
+const busyMore = findAll(tree, (node) => node.type === 'button' && textOf(node) === '读取中…')[0]
+check(
+  '读取下一页时按钮写着「读取中…」',
+  Boolean(busyMore),
+  textOf(tree).slice(-200),
+)
+check('读取下一页时按钮点不动', Boolean(busyMore) && busyMore.props.disabled === true, String(busyMore && busyMore.props.disabled))
+await settle()
+tree = paint()
+check(
+  '下一页的请求带的是 offset=200',
+  requests.slice(pageTwoFrom).some((url) => url.includes('archived=1') && url.includes('offset=200')),
+  requests.slice(pageTwoFrom).join(' '),
+)
+check(
+  '读回来的是追加，不是替换（200 + 50 = 250 张）',
+  rowsOf(tree, 'mw-card').length === 250,
+  String(rowsOf(tree, 'mw-card').length),
+)
+check(
+  '第一页的第一张还在（说明新的一页加在后面）',
+  cardAlts().includes('归档分页的第 1 张'),
+  cardAlts().slice(0, 2).join(' / '),
+)
+check(
+  '第二页的第一张也进来了',
+  cardAlts().includes('归档分页的第 201 张'),
+  cardAlts().slice(-2).join(' / '),
+)
+check(
+  '最后一页的最后一张也出现了',
+  cardAlts().includes('归档分页的第 250 张'),
+  cardAlts().slice(-2).join(' / '),
+)
+check(
+  '读完写着「已显示 250 / 共 250 张」',
+  archiveCountLineText() === '已显示 250 / 共 250 张',
+  archiveCountLineText(),
+)
+check(
+  '读完的结果由面板那一条播报说出来（不另挂 live region）',
+  toastText(tree).includes('归档都读完了'),
+  toastText(tree),
+)
+check(
+  '读完之后「加载更多」消失',
+  !findAll(tree, (node) => node.type === 'button' && textOf(node).startsWith('加载更多')).length,
+  textOf(tree).slice(-200),
+)
+
+// 切走再切回来：重新从第一页拉，不把上一次读过的几页留着
+// （新归档 / 新移出的条目会跟着错位）。
+const backToArchiveFrom = requests.length
+check('切回「我的作品」', press(tree, '我的作品'))
+tree = paint()
+check('切回后归档卡片不再显示', rowsOf(tree, 'mw-card').length === 0, String(rowsOf(tree, 'mw-card').length))
+check('再切到归档箱', press(tree, '归档箱（250）'))
+await settle()
+tree = paint()
+check(
+  '切回来只渲染第一页 200 张（旧的多页不接着用）',
+  rowsOf(tree, 'mw-card').length === 200,
+  String(rowsOf(tree, 'mw-card').length),
+)
+check(
+  '切回来问的还是第一页',
+  requests.slice(backToArchiveFrom).some((url) => url.includes('archived=1') && url.includes('offset=0')),
+  requests.slice(backToArchiveFrom).join(' '),
+)
+check(
+  '切回来之后「加载更多」又出现了（还能继续往下读）',
+  Boolean(buttonByText(tree, '加载更多（还有 50 张）')),
+  textOf(tree).slice(-200),
+)
+
+// 移出归档之后同样回到第一页：那张图已经不在归档里，旧分页的偏移量就错位了。
+const unarchiveFrom = requests.length
+check('点第一张的「移出归档」', press(tree, '移出归档'))
+await settle()
+tree = paint()
+check(
+  '移出归档后重新从第一页读',
+  requests.slice(unarchiveFrom).some((url) => url.includes('archived=1') && url.includes('offset=0')),
+  requests.slice(unarchiveFrom).join(' '),
+)
+check(
+  '移出归档后屏幕上仍是完整的第一页',
+  rowsOf(tree, 'mw-card').length === 200,
+  String(rowsOf(tree, 'mw-card').length),
+)
+
 // ------------------------------- 配置搬家：导出、预览、二次确认、真的导入
 
 /**

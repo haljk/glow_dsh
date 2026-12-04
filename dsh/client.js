@@ -876,6 +876,12 @@ window.__ModuleLoader__.load({
   border-block-end: 2px solid var(--dsw-alias-brand-primary); }
 .mw-pane { display: block; }
 .mw-pane:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 4px; }
+/* 归档箱分页：一页 200 张，底部一个「加载更多」。计数行写在网格上方，用户一眼
+   看得出「还有多少没显示」，而不是以为弹出的图就是全部。 */
+.mw-archcount { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; color: var(--dsw-alias-label-secondary); margin-bottom: 10px; }
+.mw-archmore { display: flex; justify-content: center; margin-top: 14px; }
+.mw-archmore .mw-btn { min-height: 40px; padding: 8px 18px; }
 
 /* ---- 批量导出：卡片左上角的勾选框 + 结果区底部的操作条 */
 /* 命中区 28px：手机上拇指点得到，勾选框本身按字号缩放 */
@@ -1635,11 +1641,22 @@ window.__ModuleLoader__.load({
 
         // ---- 右侧两栏：我的作品 / 归档箱。默认停在「我的作品」。
         // 归档只是隐藏，不是删除；切到归档箱才去读它（省一次请求）。
+        //
+        // 归档箱一次读一页（每页 200 张），底部「加载更多」读下一页。以前是一次
+        // 读 200 张就完了，而页签上的数字是全量条数：归档超过 200 张时，标签写
+        // 「归档箱（N）」、屏幕上只有 200 张，用户说的「图片没显示全部」就是它。
+        const ARCHIVE_PAGE = 200
         const [pane, setPane] = React.useState('works')
         const [archivedItems, setArchivedItems] = React.useState([])
         const [archivedCount, setArchivedCount] = React.useState(0)
         const [archivedBusy, setArchivedBusy] = React.useState(false)
         const [archivedError, setArchivedError] = React.useState('')
+        // 下一页正在读：按钮禁用并写「读取中…」，不许连点发两次。
+        const [archivedMoreBusy, setArchivedMoreBusy] = React.useState(false)
+        // 服务端已经给出不满一页（或空页）：到底了，「加载更多」不再出现。
+        // 它和条数分开记，是因为 counts 可能比列表旧（刚归档/刚删过）。
+        const [archivedDrained, setArchivedDrained] = React.useState(false)
+        const archivePageBusy = React.useRef(false)
         const worksTabRef = React.useRef(null)
         const archiveTabRef = React.useRef(null)
 
@@ -1713,16 +1730,87 @@ window.__ModuleLoader__.load({
             .catch((err) => setHistoryError('读不到历史：' + err.message))
         }, [])
 
+        /**
+         * 归档箱第一页。切换页签、归档、移出归档之后都回到这里重来一遍：只把
+         * 已经读过的几页留着，新归档/新移出的条目就会和旧分页错位（同一张可能
+         * 出现两次，也可能被翻页边界跳过）。
+         */
         const refreshArchived = React.useCallback(() => {
+          archivePageBusy.current = true
           setArchivedBusy(true)
-          return call('/history?limit=200&archived=1')
+          return call('/history?limit=' + ARCHIVE_PAGE + '&archived=1&offset=0')
             .then((data) => {
-              setArchivedItems(Array.isArray(data.items) ? data.items : [])
+              const page = Array.isArray(data.items) ? data.items : []
+              setArchivedItems(page)
+              // 条数以服务端为准：全量计数每一页都给，不用为了数字再扫一次目录。
+              if (data.counts && Number.isFinite(Number(data.counts.archived))) {
+                setArchivedCount(Number(data.counts.archived))
+              }
+              // 第一页就不满一页，说明归档总共就这么些。
+              setArchivedDrained(page.length < ARCHIVE_PAGE)
               setArchivedError('')
             })
             .catch((err) => setArchivedError('读不到归档：' + err.message))
-            .finally(() => setArchivedBusy(false))
+            .finally(() => {
+              archivePageBusy.current = false
+              setArchivedBusy(false)
+              setArchivedMoreBusy(false)
+            })
         }, [])
+
+        /** 按 name 合并两段归档：读到重复的一页也不会出现两张一样的卡片。 */
+        function mergeArchivedByName(current, page) {
+          const seen = new Set()
+          const next = []
+          for (const item of current.concat(page)) {
+            const key = String((item && item.name) || '')
+            if (!key || seen.has(key)) continue
+            seen.add(key)
+            next.push(item)
+          }
+          return next
+        }
+
+        /**
+         * 归档箱下一页：按已读到的条数当偏移量，读回来的**追加**在后面（按 name
+         * 去重，弱网下重试同一个偏移量也不会出现两张一样的卡片）。
+         */
+        async function loadMoreArchived() {
+          if (archivePageBusy.current) return
+          const offset = archivedItems.length
+          archivePageBusy.current = true
+          setArchivedMoreBusy(true)
+          setArchivedError('')
+          try {
+            const data = await call('/history?limit=' + ARCHIVE_PAGE + '&archived=1&offset=' + offset)
+            const page = Array.isArray(data.items) ? data.items : []
+            const merged = mergeArchivedByName(archivedItems, page)
+            const added = merged.length - archivedItems.length
+            setArchivedItems(merged)
+            const reported =
+              data.counts && Number.isFinite(Number(data.counts.archived))
+                ? Number(data.counts.archived)
+                : archivedCount
+            if (reported !== archivedCount) setArchivedCount(reported)
+            // 不满一页就是最后一页；按钮跟着消失，而不是永远写着「还有 N 张」。
+            const ended = page.length < ARCHIVE_PAGE
+            setArchivedDrained(ended)
+            // 数量的变化走面板已有的那一个 polite 播报（toast）：再挂一个常驻
+            // live region 会把「已显示 …」反复念成噪音，而一句结果正好说明这次
+            // 点击读到了什么。到底了也说一句——按钮这时已经不在，焦点会落回页面。
+            const total = ended ? merged.length : Math.max(reported, merged.length)
+            notify(
+              ended
+                ? '归档都读完了，已显示 ' + merged.length + ' / 共 ' + merged.length + ' 张'
+                : '又读进来 ' + added + ' 张，已显示 ' + merged.length + ' / 共 ' + total + ' 张',
+            )
+          } catch (err) {
+            setArchivedError('读不到更多归档：' + err.message)
+          } finally {
+            archivePageBusy.current = false
+            setArchivedMoreBusy(false)
+          }
+        }
 
         const loadFavorites = React.useCallback(() => {
           return call('/favorites')
@@ -5049,19 +5137,36 @@ window.__ModuleLoader__.load({
         const batchBusyRef = React.useRef(false)
         const batchPickedList = Object.keys(batchPicked).map((name) => batchPicked[name])
 
-        function loadBatch(range) {
+        // 导出要的是「这个范围里的全部」，所以一页一页读到读不满为止：
+        // 服务端每页最多 200 条，只取一页的话归档一多就会悄悄漏掉后面的图。
+        const BATCH_PAGE = 200
+        const BATCH_MAX_PAGES = 20
+
+        async function loadBatch(range) {
           setBatchRange(range)
           setBatchItems([])
           setBatchNote('读取中…')
-          return call('/history?limit=200&archived=' + range)
-            .then((data) => {
-              setBatchItems(Array.isArray(data.items) ? data.items : [])
-              setBatchNote('')
-            })
-            .catch((err) => {
-              setBatchItems([])
-              setBatchNote('读不到列表：' + err.message)
-            })
+          const seen = new Set()
+          const all = []
+          try {
+            for (let page = 0; page < BATCH_MAX_PAGES; page += 1) {
+              const data = await call(
+                '/history?limit=' + BATCH_PAGE + '&archived=' + range + '&offset=' + all.length,
+              )
+              const items = Array.isArray(data.items) ? data.items : []
+              for (const item of items) {
+                if (!item || !item.name || seen.has(item.name)) continue
+                seen.add(item.name)
+                all.push(item)
+              }
+              if (items.length < BATCH_PAGE) break
+            }
+            setBatchItems(all)
+            setBatchNote('')
+          } catch (err) {
+            setBatchItems([])
+            setBatchNote('读不到列表：' + err.message)
+          }
         }
 
         function enterBatch() {
@@ -5442,28 +5547,58 @@ window.__ModuleLoader__.load({
           batchBar,
         )
 
-        const archivePane = h(
-          'div',
-          {
-            className: 'mw-pane', role: 'tabpanel', id: 'glow-pane-archive',
-            'aria-labelledby': 'glow-tab-archive',
-          },
-          archivedBusy
+        // ---- 归档箱分页：已读到的条数 vs 全量条数。都写出来，因为页签上的数字
+        // 只会说「一共多少」，不会说「屏幕上还有多少没显示」。
+        // 到底了之后以实际读到的为准：counts 比列表旧时，不该还写着「还有 40 张」。
+        const archiveTotal = archivedDrained ? archivedItems.length : Math.max(archivedCount, archivedItems.length)
+        const archiveRemaining = Math.max(0, archiveTotal - archivedItems.length)
+        const archiveCountLine =
+          '已显示 ' + archivedItems.length + ' / 共 ' + archiveTotal + ' 张'
+        const archiveMoreNode =
+          archiveRemaining > 0
+            ? h(
+                'div',
+                { className: 'mw-archmore' },
+                h(
+                  'button',
+                  {
+                    type: 'button', className: 'mw-btn tiny',
+                    // 正在读下一页或正在重读第一页时都点不动：宁可禁用，也不收一次
+                    // 点了没反应的点击。
+                    disabled: archivedMoreBusy || archivedBusy,
+                    title: archivedMoreBusy
+                      ? '正在读下一批归档'
+                      : '再读 ' + Math.min(ARCHIVE_PAGE, archiveRemaining) + ' 张归档',
+                    onClick: () => loadMoreArchived(),
+                  },
+                  archivedMoreBusy ? '读取中…' : '加载更多（还有 ' + archiveRemaining + ' 张）',
+                ),
+              )
+            : null
+
+        // 归档箱的内容区：首次读取 / 读失败 / 空的 / 有卡片，四选一。
+        // 已经有卡片时读失败，错误和卡片一起留着：整屏换成错误会让人以为归档
+        // 全没了。
+        const archiveErrorNode = archivedError
+          ? h(
+              'div',
+              { className: 'mw-err', role: 'alert' },
+              archivedError,
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny', style: { marginLeft: 8 },
+                  onClick: () => refreshArchived(),
+                },
+                '重试',
+              ),
+            )
+          : null
+        const archiveBody =
+          archivedBusy && archivedItems.length === 0
             ? h('div', { className: 'mw-hint' }, '读取中…')
-            : archivedError
-              ? h(
-                  'div',
-                  { className: 'mw-err', role: 'alert' },
-                  archivedError,
-                  h(
-                    'button',
-                    {
-                      type: 'button', className: 'mw-btn tiny', style: { marginLeft: 8 },
-                      onClick: () => refreshArchived(),
-                    },
-                    '重试',
-                  ),
-                )
+            : archivedError && archivedItems.length === 0
+              ? archiveErrorNode
               : archivedItems.length === 0
                 ? h(
                     'div',
@@ -5474,7 +5609,23 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: gridClass },
                     archivedItems.map((item, index) => renderCard(item, archivedItems, index)),
-                  ),
+                  )
+
+        const archivePane = h(
+          'div',
+          {
+            className: 'mw-pane', role: 'tabpanel', id: 'glow-pane-archive',
+            'aria-labelledby': 'glow-tab-archive',
+          },
+          // 「已显示 X / 共 N 张」放在网格上方：先告诉用户全貌，再让他看图。
+          // 它是一句普通文字，不是 live region：面板已经有一个 polite 播报（toast），
+          // 再挂一个会把整块数字反复念成噪音；翻页的结果由那一条 toast 播报。
+          archivedItems.length > 0
+            ? h('div', { className: 'mw-archcount' }, archiveCountLine)
+            : null,
+          archivedItems.length > 0 ? archiveErrorNode : null,
+          archiveBody,
+          archivedItems.length > 0 ? archiveMoreNode : null,
         )
 
         const resultsPane = h(
