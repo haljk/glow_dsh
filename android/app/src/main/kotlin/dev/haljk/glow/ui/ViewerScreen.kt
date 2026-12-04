@@ -15,7 +15,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -160,6 +163,9 @@ fun ViewerScreen(
     var showReference by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var hintVisible by remember { mutableStateOf(true) }
+    // 1:1 only means anything for a single upscaled picture; the comparison modes fit their
+    // panes on purpose, so the toggle is offered only when there is nothing to compare to.
+    var actualPixels by remember { mutableStateOf(false) }
 
     LaunchedEffect(mode, showReference) {
         hintVisible = true
@@ -244,6 +250,7 @@ fun ViewerScreen(
                     resultFile = resultFile,
                     showReference = showReference,
                     onToggle = { showReference = !showReference },
+                    actualPixels = actualPixels,
                 )
 
                 CompareMode.SIDE -> ZoomableArea(Modifier.fillMaxSize()) {
@@ -337,6 +344,51 @@ fun ViewerScreen(
             }
         }
 
+        // ------------------------------------------------------- thumbnail strip
+        // Moving to the next picture used to mean closing the viewer and finding it in the
+        // list. A strip of every result keeps the "which one is this" question answerable
+        // without losing your place.
+        val strip = remember(vm.activeItems, vm.archivedItems) {
+            (vm.activeItems + vm.archivedItems).distinctBy { it.name }
+        }
+        if (strip.size > 1) {
+            LazyRow(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(strip, key = { it.name }) { entry ->
+                    val isCurrent = entry.name == item.name
+                    val thumb = rememberFileBitmap(vm.fileOf(entry), targetPx = 160)
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(onChrome.copy(alpha = 0.10f))
+                            .then(
+                                if (isCurrent) {
+                                    Modifier.border(2.dp, onChrome, RoundedCornerShape(6.dp))
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable { if (!isCurrent) vm.viewing = entry },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumb != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = thumb,
+                                contentDescription = if (isCurrent) "当前这张" else "查看 ${entry.name}",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // ------------------------------------------------------------- bottom bar
         if (refFile != null) {
             ModeSegments(current = mode, chrome = chrome, onChrome = onChrome) { mode = it }
@@ -396,6 +448,13 @@ fun ViewerScreen(
                 vm.continueEditing(item)
                 onClose()
                 onBackToWorkbench()
+            }
+            // Only where there is one picture filling the screen: 并排 and 滑动 both fit their
+            // panes deliberately, so a 1:1 switch there would mean nothing.
+            if (refFile == null) {
+                ViewAction(if (actualPixels) "按屏幕大小" else "按实际像素看", onChrome) {
+                    actualPixels = !actualPixels
+                }
             }
             ViewAction(if (item.archived) "移出归档" else "归档", onChrome) {
                 vm.archive(item, archived = !item.archived)
@@ -550,9 +609,10 @@ private fun SwitchCompare(
     resultFile: File?,
     showReference: Boolean,
     onToggle: () -> Unit,
+    actualPixels: Boolean = false,
 ) {
     if (referenceFile == null) {
-        ZoomableImage(resultFile)
+        ZoomableImage(resultFile, actualPixels)
         return
     }
     val bitmap = rememberFileBitmap(if (showReference) referenceFile else resultFile, targetPx = 2048)
@@ -745,13 +805,16 @@ private fun ZoomableArea(
 }
 
 @Composable
-private fun ZoomableImage(file: File?) {
-    val bitmap = rememberFileBitmap(file, targetPx = 2048)
+private fun ZoomableImage(file: File?, actualPixels: Boolean = false) {
+    // 1:1 decodes bigger on purpose: a 1536px result shown "at actual pixels" must not be
+    // softened by the same 2048 budget that is fine for fitting it to the screen.
+    val bitmap = rememberFileBitmap(file, targetPx = if (actualPixels) 4096 else 2048)
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val state = rememberTransformableState { zoomChange, panChange, _ ->
         scale = (scale * zoomChange).coerceIn(1f, 5f)
-        offset = if (scale <= 1f) Offset.Zero else offset + panChange
+        // At 1:1 the picture is larger than the box, so panning has to work at scale 1 too.
+        offset = if (scale <= 1f && !actualPixels) Offset.Zero else offset + panChange
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
@@ -779,7 +842,7 @@ private fun ZoomableImage(file: File?) {
                             },
                         )
                     },
-                contentScale = ContentScale.Fit,
+                contentScale = if (actualPixels) ContentScale.None else ContentScale.Fit,
             )
         }
     }
