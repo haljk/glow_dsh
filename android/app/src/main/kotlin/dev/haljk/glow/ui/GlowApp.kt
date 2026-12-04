@@ -205,7 +205,7 @@ private fun WorkbenchScreen(
     var favoriteToDelete by remember { mutableStateOf<Favorite?>(null) }
     var showFavoritesManager by remember { mutableStateOf(false) }
     // The chip rows start open, like the plugin; this only lets a phone get its height back.
-    var chipsOpen by remember { mutableStateOf(true) }
+    var chipsOpen by remember { mutableStateOf(false) }
     // Saved prompts: six by default, the rest behind 「还有 N 条」. Ten names in two or three
     // lines are still quicker to scan than a sideways strip you have to swipe.
     var favoritesOpen by remember { mutableStateOf(false) }
@@ -472,13 +472,23 @@ private fun WorkbenchScreen(
                                 shape = RoundedCornerShape(12.dp),
                             )
                         }
+                        if (vm.favorites.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            FavoritesRow(
+                                favorites = vm.favorites,
+                                onUse = { vm.useFavorite(it) },
+                                expanded = favoritesOpen,
+                                onToggleExpanded = { favoritesOpen = !favoritesOpen },
+                            )
+                        }
                         // Words that only decorate the sentence already written: picking one
                         // appends it, so the box keeps holding exactly what will be sent.
                         // 文生图 only — 精修 sends the user's own sentence untouched.
                         if (vm.scenario == Scenario.TEXT && !vm.useTemplate) {
                             Spacer(Modifier.height(6.dp))
-                            // Three rows of chips are tall: open by default (that is how the
-                            // plugin shows them), but one tap puts the page back to short.
+                            // Folded by default: 33 words are taller than a screen, and when
+                            // they were open they pushed the saved prompts — the thing you
+                            // actually pick from — below the fold.
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -504,15 +514,7 @@ private fun WorkbenchScreen(
                                 ChipRow("镜头", Chips.shot) { vm.appendWord(it) }
                             }
                         }
-                        if (vm.favorites.isNotEmpty()) {
-                            Spacer(Modifier.height(8.dp))
-                            FavoritesRow(
-                                favorites = vm.favorites,
-                                onUse = { vm.useFavorite(it) },
-                                expanded = favoritesOpen,
-                                onToggleExpanded = { favoritesOpen = !favoritesOpen },
-                            )
-                        }
+
                         Row(
                             Modifier.fillMaxWidth().padding(top = 4.dp),
                             horizontalArrangement = Arrangement.End,
