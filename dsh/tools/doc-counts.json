@@ -3,12 +3,12 @@
   "scripts": {
     "glow": 214,
     "host": 264,
-    "client": 513,
+    "client": 550,
     "gallery": 125,
     "verbatim": 46,
     "recovery": 32,
     "notice": 18,
     "noticeRun": 26
   },
-  "total": 1238
+  "total": 1275
 }

@@ -9,7 +9,7 @@
 | 代码规模 | 两个文件约 9600 行：`index.js` 约 3400（Host）、`client.js` 约 6200（界面） |
 | 运行时依赖 | 无第三方库；`node:*` 内置模块 + 宿主提供的 `react` |
 | 依赖的本地服务 | 出图队列 `:9742`、直连出图 `:9741` |
-| 回归脚本 | `node tools/check-glow.mjs` 214 项纯函数、`node tools/check-host-guards.mjs` 264 项（真起服务）、`node tools/check-client-rules.mjs` 513 项界面规则、`node tools/check-client-gallery.mjs` 125 项（作品区与画廊）、`node tools/check-edit-verbatim.mjs` 46 项端到端 |
+| 回归脚本 | `node tools/check-glow.mjs` 214 项纯函数、`node tools/check-host-guards.mjs` 264 项（真起服务）、`node tools/check-client-rules.mjs` 550 项界面规则、`node tools/check-client-gallery.mjs` 125 项（作品区与画廊）、`node tools/check-edit-verbatim.mjs` 46 项端到端 |
 
 ---
 
@@ -137,7 +137,7 @@
   没有任何「删掉」按钮：会改动列表的动作都收进管理浮层，免得同一个位置既当选择器又当编辑器。
   下拉下面是起名字的输入框与保存按钮：名字必填（不填存不了），没有名字的旧条目显示「未命名」。
 - **管理常用提示词**（下拉那行右侧的按钮，二级浮层）：**左右两栏**——左栏只列名字（一行一个，可选中，ria-current 标当前项），
-  左栏顶部「新增一条」、底部「上移 / 下移」作用于选中项；右栏编辑选中那条的名字（≤40）与内容（≤2000），
+  左栏标题行右侧是「＋ 新增」（描边胶囊，和条目不同款）；排序是**长按 ⠿ 拖动**：按下 240ms 才算拖起、移动超过 8px 视为滚动或点击，`touch-action: none` 只加在把手上（整条禁用会锁死手机滚动），落点按兄弟中点算、拖起那条只跟手不挪节点，松手才用 `moveBefore` 落位（不支持时退 `before()` 并补回焦点与捕获），Escape 取消、`role=status` 播报一次「「X」移到第 N 位」；键盘另有「上移 / 下移」按钮与 Alt+↑/↓ 作为等价路径。右栏编辑选中那条的名字（≤40）与内容（≤2000），
   底部「保存修改」与「删除这条」。窄屏（<640px）收成一列：列表在上、编辑在下。
   删除仍然先问一句，并写清删的是哪一条，默认焦点在「不删了」。右栏有未保存改动时切走会明说改动会丢掉。
   排序是**本机偏好**：宿主的常用提示词接口只有新增、删除、补名，没有「排序」这个动作，
@@ -642,12 +642,12 @@ Host 侧再兜一次底：宽高按 32 的倍数吸附、落在 256–2048；超
 npm run check        # 两个文件的语法检查
 npm test             # 214 项纯函数回归
 npm run test:host    # 264 项 Host 防护：删除只认图片、结果不重复入库、常用提示词标题、只剩两个场景
-npm run test:client  # 513 项界面规则：重做取回参考图、读取失败不装成空、折叠、大图里归档与删除、批量导出 PDF
+npm run test:client  # 550 项界面规则：重做取回参考图、读取失败不装成空、折叠、大图里归档与删除、批量导出 PDF
 npm run test:gallery # 125 项作品区与画廊：两栏页签、统一缩略图、缩略图带、三种显示方式、右侧竖排栏
 npm run test:e2e     # 46 项直发 + 32 项取消/取回（假服务 + 临时 HOME）+ 18 项结构 + 26 项行为（假 React/DOM）
 npm run docs:check   # 文档与代码一致性：上限、每组张数、3:4 高清档、默认清晰度、断言数、版本号
 npm run docs:sync    # 跑一遍回归后刷新 tools/doc-counts.json（改了断言数才需要）
-npm run verify       # 以上全部（含 docs:check），现在一条命令跑 1238 项
+npm run verify       # 以上全部（含 docs:check），现在一条命令跑 1275 项
 npm run version:check # 版本号与变更记录是否跟上了这次改动（脚本本身在仓库根：`node tools/check-version.mjs`）
 ```
 

@@ -33,10 +33,20 @@
  *      「已替换为这张图」。
  *   9. 常用提示词的下拉在输入框**上方**，块里没有「删掉」；要改的都在「管理常用
  *      提示词」浮层里，而那个浮层是**左右两栏**：左边只有标题列表（一行一条、
- *      选中项带 aria-current），右边编辑选中那条的名字和内容；排序是左栏底部一对
- *      上移 / 下移；删除仍然先问一句；有没保存的改动就切走时明说改动丢掉了。
- *      顺序只记在本机（localStorage），关掉面板后下拉的顺序跟着变；窄屏改成
- *      上下堆叠，仍然先选后改。
+ *      选中项带 aria-current），右边编辑选中那条的名字和内容；删除仍然先问一句；
+ *      有没保存的改动就切走时明说改动丢掉了。顺序只记在本机（localStorage），
+ *      关掉面板后下拉的顺序跟着变；窄屏改成上下堆叠，仍然先选后改。
+ *  10. 那个浮层里的两件事各有一条专门的口径：
+ *      · **「＋ 新增」是动作，不是列表里的一行**——它在左栏标题行右侧，描边胶囊、
+ *        读屏名字是「新增一条常用提示词」，样式和条目分得开（用户原话：跟条目
+ *        太像了、根本不明显）。
+ *      · **排序是长按拖拽**——每条左侧一个 ⠿ 把手（只有它带 touch-action: none，
+ *        整条禁用会把手机上的列表滚动锁死），长按 240ms 才进拖拽态、期间移动
+ *        8px 就当滚动；落点按布局中点算（不看 event.target），拖动时不挪节点、
+ *        只画落点线，松手才 moveBefore 一次；Escape 取消并播报「已取消」。
+ *        底部那对「上移 / 下移」保留为键盘与读屏的替代路径，Alt+↑/↓ 也能挪。
+ *        假 DOM 没有布局，所以指针那一层的判定抽成纯函数（planFavoriteMove /
+ *        dropIndexAt / favoriteDropToIndex）逐条验，播报文案也在里面。
  *
  * All of them are driven through the real client half: the factory from `client.js`
  * is loaded against a small React runtime, a DOM stub and a fake plugin context,
@@ -1353,10 +1363,21 @@ const managerDialog = (node) => dialogOf(node, 'glow-fav-manage-title')
 const favSplit = (node) => findAll(node, (item) => hasClass(item, 'mw-favsplit'))[0]
 const favList = (node) => findAll(node, (item) => hasClass(item, 'mw-favlist'))[0]
 const favEditor = (node) => findAll(node, (item) => hasClass(item, 'mw-favedit'))[0]
-/** 左栏里的条目按钮，按屏幕上的先后。 */
-const favItemNodes = (node) => findAll(node, (item) => item.type === 'button' && hasClass(item, 'mw-favitem'))
+const favItems = (node) => findAll(node, (item) => hasClass(item, 'mw-favitems'))[0]
+const favHead = (node) => findAll(node, (item) => hasClass(item, 'mw-favhead'))[0]
+/** 「＋ 新增」这个动作入口：按读屏名字找，不按它长什么样找。 */
+const favAdd = (node) =>
+  findAll(node, (item) => item.type === 'button' && item.props['aria-label'] === '新增一条常用提示词')[0]
+/** 左栏里的条目（一行一个：把手 + 名字），按屏幕上的先后。 */
+const favRows = (node) => findAll(node, (item) => hasClass(item, 'mw-favitem') && item.props['data-favkey'] !== undefined)
+/** 条目里那个可点的名字按钮——"选中这条"就是点它。 */
+const favItemNodes = (node) =>
+  findAll(node, (item) => item.type === 'button' && hasClass(item, 'mw-favlabel'))
 const favNames = (node) => favItemNodes(node).map(textOf)
 const favItem = (node, name) => favItemNodes(node).find((item) => textOf(item) === name)
+/** 每条左侧的拖拽把手。 */
+const favHandles = (node) => findAll(node, (item) => item.type === 'button' && hasClass(item, 'mw-favdrag'))
+const favStatus = (node) => findAll(node, (item) => item.props.role === 'status' && hasClass(item, 'mw-sr'))[0]
 const favNameInput = (node) => findAll(node, (item) => item.type === 'input' && item.props.id === 'glow-fav-name')[0]
 const favTextInput = (node) => findAll(node, (item) => item.type === 'textarea' && item.props.id === 'glow-fav-text')[0]
 const favAction = (node, label) => findAll(node, (item) => item.type === 'button' && textOf(item) === label)[0]
@@ -1438,10 +1459,10 @@ check(
 )
 check(
   '选中态不只靠颜色：左侧色条 + 填充 + 加粗',
-  /border-inline-start-color/.test(cssBody(".mw-favitem[aria-current='true']")) &&
-    /background/.test(cssBody(".mw-favitem[aria-current='true']")) &&
-    /font-weight/.test(cssBody(".mw-favitem[aria-current='true']")),
-  cssBody(".mw-favitem[aria-current='true']"),
+  /border-inline-start-color/.test(cssBody('.mw-favitem.current')) &&
+    /background/.test(cssBody('.mw-favitem.current')) &&
+    /font-weight/.test(cssBody('.mw-favitem.current .mw-favlabel')),
+  cssBody('.mw-favitem.current') + ' / ' + cssBody('.mw-favitem.current .mw-favlabel'),
 )
 
 // ---- 左栏只有标题；右栏跟着选中项换
@@ -1620,10 +1641,10 @@ check(
 
 // ---- 新增：左栏多一条「新的一条（还没保存）」，右栏写它的名字和内容
 const addBefore = favPosts()
-favAction(tree, '新增一条').props.onClick()
+favAdd(tree).props.onClick()
 tree = paint()
 check(
-  '点「新增一条」左栏立刻多出一条还没保存的',
+  '点「＋ 新增」左栏立刻多出一条还没保存的',
   textOf(favList(tree)).includes('新的一条（还没保存）'),
   textOf(favList(tree)),
 )
@@ -1780,13 +1801,294 @@ await settle()
 tree = paint()
 check(
   '一条都没有时左栏写清怎么办',
-  textOf(favList(tree)).includes('还没有常用提示词，点上面「新增一条」试试'),
+  textOf(favList(tree)).includes('还没有常用提示词，点上面「＋ 新增」存一条'),
   textOf(favList(tree)),
 )
 check(
   '一条都没有时右栏不假装有东西可改',
-  !favNameInput(tree) && textOf(favEditor(tree)).includes('新增一条'),
+  !favNameInput(tree) && textOf(favEditor(tree)).includes('新增'),
   textOf(favEditor(tree)),
+)
+
+// ---- ⑥ 「＋ 新增」换了表现形式：它是动作，不是列表里的一行
+//
+// 用户原话：「这个『新增一条』样式跟下面的实际条目太相似了，根本不明显」。
+// 所以它挪进左栏标题行，做成描边胶囊按钮；和条目既不同位置、也不同样式。
+replies.favorites = {
+  status: 200,
+  body: {
+    items: [
+      { id: 'f1', title: '海边日落', text: '背景换成海边日落', mode: 'image2image' },
+      { id: 'f2', title: '窗台猫', text: '一只猫在窗台', mode: 'text2image' },
+      { id: 'f3', title: '换背景', text: '背景换成纯色', mode: 'image2image' },
+    ],
+    limit: 10,
+  },
+}
+localStore.clear()
+tree = await mountText()
+press(tree, '管理常用提示词')
+await settle()
+tree = paint()
+const addEntry = favAdd(tree)
+const addInHead = favHead(tree) ? findAll(favHead(tree), (item) => item === addEntry).length : 0
+const addInList = favItems(tree) ? findAll(favItems(tree), (item) => item === addEntry).length : 0
+check(
+  '「＋ 新增」在左栏标题行里，不在列表里（不占一行）',
+  Boolean(addEntry) && addInHead === 1 && addInList === 0,
+  '标题行 ' + String(addInHead) + ' / 列表 ' + String(addInList),
+)
+const favAddCss = cssBody('.mw-favadd')
+const favItemCss = cssBody('.mw-favitem')
+check(
+  '「＋ 新增」有自己的一套样式（描边胶囊 + 品牌色），不和条目同款',
+  favAddCss.length > 0 && favAddCss !== favItemCss &&
+    /border-radius:\s*999px/.test(favAddCss) &&
+    /border:\s*1px solid var\(--dsw-alias-brand-primary\)/.test(favAddCss) &&
+    /background:\s*color-mix/.test(favAddCss) &&
+    !hasClass(addEntry, 'mw-favitem'),
+  favAddCss,
+)
+check(
+  '「＋ 新增」的读屏名字是「新增一条常用提示词」',
+  Boolean(addEntry) && addEntry.props['aria-label'] === '新增一条常用提示词',
+  String(addEntry && addEntry.props['aria-label']),
+)
+check(
+  '「＋ 新增」看得见是一个动作：图标 ＋ 加文字',
+  textOf(addEntry).includes('新增') && textOf(addEntry).includes('＋'),
+  textOf(addEntry),
+)
+
+// ---- ⑦ 排序改成长按拖拽：把手 + 长按阈值 + 布局中点落点 + 播报 + 键盘替代
+const favTest = module.__test || {}
+check(
+  '长按阈值在 220–260ms 之间',
+  Number(favTest.FAV_LONG_PRESS_MS) >= 220 && Number(favTest.FAV_LONG_PRESS_MS) <= 260,
+  String(favTest.FAV_LONG_PRESS_MS),
+)
+check(
+  '长按还没成立时，移动 8px 就算滚动/点击',
+  Number(favTest.FAV_LONG_PRESS_SLOP) === 8,
+  String(favTest.FAV_LONG_PRESS_SLOP),
+)
+
+const dragHandles = favHandles(tree)
+check(
+  '每条左侧都有一个拖拽把手，名字里带上是哪一条',
+  dragHandles.length === 3 &&
+    dragHandles.every((item) => String(item.props['aria-label']).indexOf('拖动排序') === 0) &&
+    String(dragHandles[0].props['aria-label']).includes('海边日落'),
+  dragHandles.map((item) => String(item.props['aria-label'])).join(' / '),
+)
+check(
+  '把手同时接了指针按下和键盘两个入口',
+  dragHandles.length > 0 &&
+    typeof dragHandles[0].props.onPointerDown === 'function' &&
+    typeof dragHandles[0].props.onKeyDown === 'function',
+  dragHandles.length > 0
+    ? typeof dragHandles[0].props.onPointerDown + ' / ' + typeof dragHandles[0].props.onKeyDown
+    : 'no handle',
+)
+check(
+  '整条也能按住拖（鼠标），手机上仍从把手起拖',
+  favRows(tree).length === 3 &&
+    favRows(tree).every((item) => typeof item.props.onPointerDown === 'function'),
+  favRows(tree).map((item) => typeof item.props.onPointerDown).join('/'),
+)
+const handleCss = cssBody('.mw-favdrag')
+check(
+  '把手显示「可以抓」的手势光标',
+  /cursor:\s*grab/.test(handleCss),
+  handleCss,
+)
+check(
+  '把手不许选中文字，Safari 的 -webkit- 前缀写在前面',
+  /-webkit-user-select:\s*none/.test(handleCss) &&
+    /(^|[^-])user-select:\s*none/.test(handleCss) &&
+    handleCss.indexOf('-webkit-user-select') < handleCss.indexOf('user-select'),
+  handleCss,
+)
+check(
+  'touch-action: none 只在把手上：整条和列表都没禁，手机上还能滚',
+  /touch-action:\s*none/.test(handleCss) &&
+    !/touch-action:\s*none/.test(cssBody('.mw-favitem')) &&
+    !/touch-action:\s*none/.test(cssBody('.mw-favitems')),
+  handleCss + ' / item ' + cssBody('.mw-favitem') + ' / list ' + cssBody('.mw-favitems'),
+)
+check(
+  '落点判定按布局中点：第一格上方 → 第 1 位',
+  favTest.dropIndexAt([24, 64, 104], 10) === 0,
+  String(favTest.dropIndexAt([24, 64, 104], 10)),
+)
+check(
+  '落点判定按布局中点：第二格中点之后 → 第 3 位',
+  favTest.dropIndexAt([24, 64, 104], 64) === 2,
+  String(favTest.dropIndexAt([24, 64, 104], 64)),
+)
+check(
+  '落点判定按布局中点：全在下面 → 落到末尾',
+  favTest.dropIndexAt([24, 64, 104], 999) === 3,
+  String(favTest.dropIndexAt([24, 64, 104], 999)),
+)
+check(
+  '落点换算成落定后的位置：从前往后拖要少一格',
+  favTest.favoriteDropToIndex(2, 0) === 1 && favTest.favoriteDropToIndex(3, 0) === 2,
+  String(favTest.favoriteDropToIndex(2, 0)) + ' / ' + String(favTest.favoriteDropToIndex(3, 0)),
+)
+check(
+  '落点换算成落定后的位置：从后往前拖不用减',
+  favTest.favoriteDropToIndex(0, 2) === 0 && favTest.favoriteDropToIndex(1, 2) === 1,
+  String(favTest.favoriteDropToIndex(0, 2)) + ' / ' + String(favTest.favoriteDropToIndex(1, 2)),
+)
+check(
+  '自己那一格的两条边都算"没动"（不写存储、不播报）',
+  favTest.favoriteDropToIndex(1, 1) === 1 && favTest.favoriteDropToIndex(2, 1) === 1,
+  String(favTest.favoriteDropToIndex(1, 1)) + ' / ' + String(favTest.favoriteDropToIndex(2, 1)),
+)
+check(
+  '拖动时不挪节点，只画落点线（data-drop + 固定定位的伪元素）',
+  /\.mw-favitems\[data-drop\]::after/.test(source) &&
+    /position:\s*fixed/.test(cssBody('.mw-favitems[data-drop]::after')) &&
+    /pointer-events:\s*none/.test(cssBody('.mw-favitems[data-drop]::after')),
+  cssBody('.mw-favitems[data-drop]::after'),
+)
+check(
+  '拖动用 moveBefore 一次落位，不支持时退回 before()',
+  /list\.moveBefore\(item, ref\)/.test(source) && /ref\.before\(item\)/.test(source),
+  'moveBefore / before 都在源码里',
+)
+check(
+  '少动效的偏好下跳过滑动',
+  /@media \(prefers-reduced-motion: reduce\) \{\s*\.mw-favitem \{ transition: none; \}/.test(source),
+  cssBody('.mw-favitem'),
+)
+
+const favEntries = [
+  { key: 'f1', title: '海边日落' },
+  { key: 'f2', title: '窗台猫' },
+  { key: 'f3', title: '换背景' },
+]
+const movedToEnd = favTest.planFavoriteMove(favEntries, 0, 2)
+check(
+  '把第一条拖到最后：顺序算对了',
+  Boolean(movedToEnd) && movedToEnd.moved === true && movedToEnd.keys.join('/') === 'f2/f3/f1',
+  JSON.stringify(movedToEnd && movedToEnd.keys),
+)
+check(
+  '播报文案说清是哪条、挪到第几位',
+  Boolean(movedToEnd) && movedToEnd.message === '「海边日落」移到第 3 位',
+  String(movedToEnd && movedToEnd.message),
+)
+const movedToTop = favTest.planFavoriteMove(favEntries, 2, 0)
+check(
+  '从末尾拖到最前也算对了',
+  Boolean(movedToTop) && movedToTop.keys.join('/') === 'f3/f1/f2' &&
+    movedToTop.message === '「换背景」移到第 1 位',
+  JSON.stringify(movedToTop),
+)
+const outOfRange = [
+  favTest.planFavoriteMove(favEntries, -1, 1),
+  favTest.planFavoriteMove(favEntries, 0, 9),
+  favTest.planFavoriteMove(favEntries, 3, 0),
+]
+check(
+  '越界不动：顺序不变、也不播报',
+  outOfRange.every((plan) => plan && plan.moved === false && plan.message === '') &&
+    outOfRange.every((plan) => plan.keys.join('/') === 'f1/f2/f3'),
+  JSON.stringify(outOfRange.map((plan) => plan && plan.keys)),
+)
+const sameSlot = favTest.planFavoriteMove(favEntries, 1, 1)
+check(
+  '拖起来又放回原位：不算移动（不写存储、不播报）',
+  Boolean(sameSlot) && sameSlot.moved === false && sameSlot.message === '' &&
+    sameSlot.keys.join('/') === 'f1/f2/f3',
+  JSON.stringify(sameSlot),
+)
+
+const storedFavoriteKeys = () => {
+  try {
+    const parsed = JSON.parse(localStore.get('glow.favorites.order') || '[]')
+    return Array.isArray(parsed) ? parsed.join('/') : ''
+  } catch {
+    return ''
+  }
+}
+// 拖动和「上移 / 下移」落到同一段逻辑：按钮点下去，顺序、存储、播报都要跟着动。
+favItem(tree, '换背景').props.onClick()
+tree = paint()
+favAction(tree, '上移').props.onClick()
+tree = paint()
+check(
+  '点「上移」之后顺序变了（拖动走的是同一段逻辑）',
+  favNames(tree).join('/') === '海边日落/换背景/窗台猫',
+  favNames(tree).join('/'),
+)
+check(
+  '挪完立刻写进本机存储',
+  storedFavoriteKeys() === 'f1/f3/f2',
+  storedFavoriteKeys(),
+)
+const moveStatus = favStatus(tree)
+check(
+  '播报区说清「哪条、挪到第几位」',
+  Boolean(moveStatus) && textOf(moveStatus) === '「换背景」移到第 2 位',
+  textOf(moveStatus),
+)
+check(
+  '播报区是视觉隐藏的 role="status"（不给列表本身加 aria-live）',
+  Boolean(favStatus(manager)) &&
+    /clip-path:\s*inset\(50%\)/.test(cssBody('.mw-sr')) &&
+    !findAll(favItems(tree), (item) => item.props['aria-live'] !== undefined).length,
+  cssBody('.mw-sr'),
+)
+check(
+  '上移 / 下移两个按钮还在（键盘与读屏的替代路径，不能删）',
+  Boolean(favAction(tree, '上移')) && Boolean(favAction(tree, '下移')),
+  textOf(favList(tree)).slice(0, 120),
+)
+
+// 键盘：Alt+↓ 把这条往后挪一位；裸方向键留给读屏的浏览模式，不许抢。
+const firstHandle = favHandles(tree)[0]
+firstHandle.props.onKeyDown({ key: 'ArrowDown', altKey: true, preventDefault() {} })
+tree = paint()
+check(
+  'Alt+↓ 把这一条往后挪了一位',
+  favNames(tree).join('/') === '换背景/海边日落/窗台猫',
+  favNames(tree).join('/'),
+)
+check('Alt+↓ 挪完也写进本机存储', storedFavoriteKeys() === 'f3/f1/f2', storedFavoriteKeys())
+const bareOrder = favNames(tree).join('/')
+favHandles(tree)[0].props.onKeyDown({ key: 'ArrowUp', preventDefault() {} })
+tree = paint()
+check(
+  '不带修饰键的方向键不动顺序（留给读屏）',
+  favNames(tree).join('/') === bareOrder,
+  favNames(tree).join('/'),
+)
+
+// 已经在最前面的一条：再点「上移」不该动顺序、也不该改写本机存储。
+const noopOrder = favNames(tree).join('/')
+const noopStored = storedFavoriteKeys()
+favItem(tree, '换背景').props.onClick()
+tree = paint()
+const topMove = favAction(tree, '上移')
+check('最前面那条的「上移」是灰的', Boolean(topMove) && topMove.props.disabled === true, String(topMove && topMove.props.disabled))
+if (topMove && !topMove.props.disabled) topMove.props.onClick()
+tree = paint()
+check(
+  '在最前面还点「上移」：顺序和本机存储都不动',
+  favNames(tree).join('/') === noopOrder && storedFavoriteKeys() === noopStored,
+  favNames(tree).join('/') + ' / ' + storedFavoriteKeys(),
+)
+
+// 最后再确认一次：换掉样子之后，「＋ 新增」点下去照样能新增。
+favAdd(tree).props.onClick()
+tree = paint()
+check(
+  '点「＋ 新增」仍然能新增一条',
+  textOf(favList(tree)).includes('新的一条（还没保存）'),
+  textOf(favList(tree)),
 )
 
 // ------------------------------- 缺陷 E：重做要把那张图一起填回来

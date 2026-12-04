@@ -243,6 +243,67 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 长按多久才算"要拖了"，以及长按还没成立时手抖多少像素就当"其实在滚列表"。
+     * 240ms：短到不像卡住，长到不会把一次普通点击变成拖动。
+     */
+    const FAV_LONG_PRESS_MS = 240
+    const FAV_LONG_PRESS_SLOP = 8
+
+    /**
+     * 挪一条常用提示词：算新顺序 + 该播报什么。纯函数——不改状态、不写存储，
+     * 所以"挪对没挪对""该不该写本机存储"这两件事都能直接验。
+     *
+     * entries: 左栏当前顺序，每项 { key, title }
+     * from / to: 现在在第几位、松手后落在第几位（都从 0 起，to 是落定后的位置）
+     * 返回 { keys, moved, message }：moved 为 false 时调用方不写存储、不播报。
+     */
+    function planFavoriteMove(entries, from, to) {
+      const list = Array.isArray(entries) ? entries.slice() : []
+      const keys = list.map((entry) => String((entry && entry.key) || ''))
+      const start = Math.trunc(Number(from))
+      const end = Math.trunc(Number(to))
+      const inside =
+        Number.isFinite(start) && Number.isFinite(end) &&
+        start >= 0 && start < list.length && end >= 0 && end < list.length
+      // 拖起来又放回自己身上不是一次移动：不写存储、不播报，免得顺序被无谓地改写。
+      if (!inside || start === end) return { keys, moved: false, message: '' }
+      const next = list.slice()
+      const held = next.splice(start, 1)[0]
+      next.splice(end, 0, held)
+      const name = String((held && held.title) || '') || '未命名'
+      return {
+        keys: next.map((entry) => String((entry && entry.key) || '')),
+        moved: true,
+        message: '「' + name + '」移到第 ' + (end + 1) + ' 位',
+      }
+    }
+
+    /**
+     * 落点：竖直列表里，指针落在第一个"中点比它低"的条目之前；都比它低就落到末尾。
+     * 只按布局中点判断，不看 event.target——指针捕获会把 target 指到把手上。
+     */
+    function dropIndexAt(midpoints, pointerY) {
+      const mids = Array.isArray(midpoints) ? midpoints : []
+      const y = Number(pointerY)
+      for (let index = 0; index < mids.length; index += 1) {
+        if (y < Number(mids[index])) return index
+      }
+      return mids.length
+    }
+
+    /**
+     * 落点是"插到第几条之前"（drop），落定后它自己在第几位是另一回事：
+     * 从前面往后拖会少一格，因为自己那一格已经不在了。
+     * drop 为 index 或 index+1 都等于"没动"——正好是自己那一格的两条边。
+     */
+    function favoriteDropToIndex(drop, index) {
+      const at = Math.trunc(Number(drop))
+      const from = Math.trunc(Number(index))
+      if (!Number.isFinite(at) || !Number.isFinite(from) || at < 0) return from
+      return at > from ? at - 1 : at
+    }
+
+    /**
      * Four end states, four different truths. "取消" and "放弃" must never be
      * collapsed: the first one never ran, the second one ran and threw the
      * result away because the user asked it to.
@@ -892,23 +953,84 @@ window.__ModuleLoader__.load({
 .mw-favsplit { display: grid; grid-template-columns: minmax(0, 190px) minmax(0, 1fr);
   gap: 14px; align-items: start; }
 .mw-favlist, .mw-favedit { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-/* 列表自己滚，不把整个浮层撑长；给滚动条留好位置，免得它一出现就挤窄一列 */
+/* 左栏标题行：「共 N 条」+「＋ 新增」。新增是一个动作按钮，**不做成列表里的一行**：
+   和条目同款时，"新增一条"和"新的一条（还没保存）"根本分不清。 */
+.mw-favhead { display: flex; align-items: center; gap: 6px; min-height: 28px; }
+.mw-favheadtitle { flex: 1 1 auto; min-width: 0; font-size: 12px;
+  color: var(--dsw-alias-label-secondary); }
+/* 次级按钮的样式：描边 + 淡底 + 品牌色，和条目的灰底方角明显不同 */
+.mw-favadd { flex: none; display: inline-flex; align-items: center; gap: 4px;
+  font: inherit; font-size: 12px; font-weight: 600; line-height: 1; cursor: pointer;
+  padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-brand-primary);
+  background: color-mix(in oklab, var(--dsw-alias-brand-primary) 10%, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-brand-primary); }
+.mw-favadd:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--dsw-alias-brand-primary) 18%, var(--dsw-alias-bg-layer-1)); }
+.mw-favadd:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.mw-favadd:disabled { cursor: not-allowed; border-color: var(--mw-hair);
+  background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); }
+.mw-favaddicon { font-size: 13px; line-height: 1; }
+/* 列表自己滚，不把整个浮层撑长；给滚动条留好位置，免得它一出现就挤窄一列。
+   position: relative 是拖拽要的：落点按条目的 offsetTop 算，容器得是它们的参照物。 */
 .mw-favitems { display: flex; flex-direction: column; gap: 4px; max-block-size: 248px;
-  overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-/* 一条只显示名字。选中＝左边色条＋填充＋加粗，不靠颜色单独区分。 */
-.mw-favitem { font: inherit; font-size: 14px; text-align: start; cursor: pointer;
-  min-block-size: 36px; padding: 8px 10px; border-radius: 10px; box-sizing: border-box;
-  border: 1px solid var(--mw-hair); border-inline-start: 3px solid transparent;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  position: relative; }
+/* 一条 = 拖拽把手 + 名字按钮。整条都按住能拖，但手势只从把手上开始，
+   条目里"点一下选中"和"按住拖动"才不抢。 */
+.mw-favitem { display: flex; align-items: stretch; gap: 2px; box-sizing: border-box;
+  min-block-size: 36px; border-radius: 10px; border: 1px solid var(--mw-hair);
+  border-inline-start: 3px solid transparent;
   background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
-  word-break: break-word; }
-.mw-favitem:hover:not([aria-current='true']) { border-color: var(--mw-edge); }
-.mw-favitem:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
-.mw-favitem[aria-current='true'] { border-color: var(--dsw-alias-brand-primary);
-  border-inline-start-color: var(--dsw-alias-brand-primary); background: var(--mw-fill);
-  font-weight: 700; }
+  transition: translate 160ms ease; }
+.mw-favitem:hover:not(.current) { border-color: var(--mw-edge); }
+.mw-favlabel { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 14px;
+  text-align: start; cursor: pointer; background: none; border: none; color: inherit;
+  padding: 8px 8px 8px 4px; border-radius: 0 10px 10px 0; word-break: break-word; }
+.mw-favlabel:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px; }
+/* 选中＝左边色条＋填充＋加粗，不靠颜色单独区分 */
+.mw-favitem.current { border-color: var(--dsw-alias-brand-primary);
+  border-inline-start-color: var(--dsw-alias-brand-primary); background: var(--mw-fill); }
+.mw-favitem.current .mw-favlabel { font-weight: 700; }
+/* 拖拽把手：只在这个小把手上接管触摸手势（touch-action: none），
+   条目和列表照样能滚——整条禁用会把手机上的列表滚动锁死。 */
+.mw-favdrag { flex: none; display: grid; place-items: center; width: 22px; padding: 0;
+  border: none; border-radius: 8px; background: none; font: inherit; font-size: 13px;
+  line-height: 1; color: var(--dsw-alias-label-secondary);
+  cursor: grab; touch-action: none;
+  -webkit-user-select: none; user-select: none; }
+.mw-favdrag:hover { color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2); }
+.mw-favdrag:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px; }
 /* 「新的一条」还没保存：虚线框，和真条目分开，也不假装能点 */
 .mw-favitem.pending { border-style: dashed; color: var(--dsw-alias-label-secondary);
-  cursor: default; }
+  padding: 8px 10px; }
+/* 拖起来的那条留在原位、跟手抬起来：抬高、轻微放大、加影子，且不吃指针（免得挡住落点）。 */
+.mw-favitem.dragging { transition: none; position: relative; z-index: 2;
+  pointer-events: none; scale: 1.02; box-shadow: 0 10px 24px var(--mw-shadow);
+  opacity: .94; }
+/* 松手后滑回自己位置的那 160ms，在"少动效"的偏好下直接跳过 */
+@media (prefers-reduced-motion: reduce) {
+  .mw-favitem { transition: none; }
+}
+/* 拖动期间整块用"抓住"的手势光标：指针离开把手以后靠这个告诉人还在拖；
+   顺便关掉文字选中，免得拖过别的条目时把它们的名字刷成蓝底。 */
+.mw-favlist.dragging, .mw-favlist.dragging * { cursor: grabbing; }
+.mw-favlist.dragging { -webkit-user-select: none; user-select: none; }
+/* 落点标记：一条线 + 一个圆点。固定定位（跟着视口走）、不参与布局、不吃点击，
+   所以拖动时条目一个都不挪，只有这条线在动。 */
+.mw-favitems[data-drop]::before, .mw-favitems[data-drop]::after {
+  content: ''; position: fixed; pointer-events: none; z-index: 3;
+  background: var(--dsw-alias-brand-primary); }
+.mw-favitems[data-drop]::after { left: var(--drop-x, 0px); top: var(--drop-y, 0px);
+  width: var(--drop-w, 0px); height: 2px; border-radius: 2px; translate: 0 -1px; }
+.mw-favitems[data-drop]::before { left: var(--drop-x, 0px); top: var(--drop-y, 0px);
+  width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; }
+/* 播报区：只在读屏器里存在，眼睛看不见（不能 display:none，那样就不播了） */
+.mw-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .mw-favedithead { font-size: 14px; font-weight: 600; word-break: break-word; }
 .mw-favmove { display: flex; gap: 6px; }
 .mw-favmove .mw-btn { flex: 1 1 auto; }
@@ -1543,6 +1665,12 @@ window.__ModuleLoader__.load({
         const [favoriteAdding, setFavoriteAdding] = React.useState(false)
         // 切走时没保存的改动被丢掉了——说一句，不假装什么都没发生。
         const [favoriteNotice, setFavoriteNotice] = React.useState('')
+        // 拖完/挪完播报一次「「X」移到第 N 位」：一个视觉隐藏的 role="status"。
+        const [favoriteMoveNotice, setFavoriteMoveNotice] = React.useState('')
+        // 正在拖的是哪一条（只用来挂类名）；逐帧的位置全在 ref 里，不触发重渲染。
+        const [favoriteDragKey, setFavoriteDragKey] = React.useState('')
+        const favItemsRef = React.useRef(null)
+        const favDragRef = React.useRef(null)
 
         // ---- 配置搬家：导出成一个文件带走，换设备时导入回来
         // The picked file waits here as data until 确认覆盖 is pressed twice, so
@@ -1716,19 +1844,407 @@ window.__ModuleLoader__.load({
           return favoritesOrdered.map(favoriteKey).filter(Boolean)
         }
 
-        /** 上移 / 下移一位：顺序是本机偏好，改完立刻写进本机存储。 */
-        function moveFavorite(key, delta) {
-          const keys = favoriteKeys()
-          const index = keys.indexOf(key)
-          const target = index + delta
-          if (index < 0 || target < 0 || target >= keys.length) return
-          const next = keys.slice()
-          const held = next[index]
-          next[index] = next[target]
-          next[target] = held
-          setFavoriteOrder(next)
-          writeFavoriteOrder(next)
+        /** 左栏此刻的每一条（key + 名字）：移动的纯逻辑吃这一份。 */
+        function favoriteMoveEntries() {
+          return favoritesOrdered.map((item) => ({ key: favoriteKey(item), title: item.title || '' }))
         }
+
+        /**
+         * 挪一条：顺序和播报文案由纯函数算（planFavoriteMove），这里只负责落到
+         * 状态和本机存储。上移/下移、Alt+↑↓、松手落位都走这一条路，所以三处永远一致。
+         */
+        function applyFavoriteMove(from, to) {
+          const plan = planFavoriteMove(favoriteMoveEntries(), from, to)
+          if (!plan.moved) return false
+          setFavoriteOrder(plan.keys)
+          writeFavoriteOrder(plan.keys)
+          setFavoriteMoveNotice(plan.message)
+          return true
+        }
+
+        /** 上移 / 下移一位：键盘和读屏的替代路径，和拖动落到同一段逻辑上。 */
+        function moveFavorite(key, delta) {
+          const index = favoriteKeys().indexOf(String(key || ''))
+          if (index < 0) return
+          applyFavoriteMove(index, index + delta)
+        }
+
+        // ------------------------------------------- 长按拖拽排序（指针）
+        //
+        // 整条都能按住拖，但手势只从把手开始：条目里还有"点一下选中"，
+        // 两者不能抢。所以这里自己判长按——pointerdown 之后等 240ms，
+        // 这期间手一移动超过 8px 就当成在滚列表，直接放弃这次长按。
+        // 拖动过程中**一个节点都不挪**，只画一条落点线；松手才 moveBefore 一次。
+
+        /** 列表里的真条目（不含「新的一条」那条虚线占位）。 */
+        function favoriteItemElements() {
+          const list = favItemsRef.current
+          if (!list || typeof list.querySelectorAll !== 'function') return []
+          return Array.prototype.slice.call(list.querySelectorAll('.mw-favitem[data-favkey]'))
+        }
+
+        function favoriteItemElement(key) {
+          const wanted = String(key || '')
+          return favoriteItemElements().find(
+            (node) => String(node.getAttribute('data-favkey') || '') === wanted,
+          ) || null
+        }
+
+        /** 收掉这次按下/拖动：计时器、window 上的监听、捕获丢失的监听一起撤。 */
+        function favoriteDragOff() {
+          const state = favDragRef.current
+          if (!state) return null
+          if (state.timer) {
+            clearTimeout(state.timer)
+            state.timer = null
+          }
+          if (typeof window !== 'undefined') {
+            window.removeEventListener('pointermove', onFavoriteDragMove)
+            window.removeEventListener('pointerup', onFavoriteDragEnd)
+            window.removeEventListener('pointercancel', onFavoriteDragCancel)
+            window.removeEventListener('keydown', onFavoriteDragKey)
+          }
+          if (state.handle && state.onLostCapture &&
+              typeof state.handle.removeEventListener === 'function') {
+            state.handle.removeEventListener('lostpointercapture', state.onLostCapture)
+          }
+          favDragRef.current = null
+          return state
+        }
+
+        /**
+         * 整条也能按住拖（鼠标）。手机上只从把手开始：条目本身的手势留给滚列表，
+         * 否则长按拖动会把列表滚死——这也是 touch-action: none 只写在把手上的原因。
+         */
+        function onFavoriteRowDown(key, event) {
+          const point = event || {}
+          if (point.pointerType && point.pointerType !== 'mouse') return
+          onFavoriteHandleDown(key, point)
+        }
+
+        function onFavoriteHandleDown(key, event) {
+          const point = event || {}
+          // 只认主键：右键、中键不该把一条拖起来。
+          if (point.button !== undefined && point.button !== 0) return
+          if (favoritesBusy) return
+          // 已经在拖一条了：第二根手指（或另一个把手）不许接管、也不许把它中断。
+          const live = favDragRef.current
+          if (live && live.active) return
+          favoriteDragOff()
+          const state = {
+            key: String(key || ''),
+            pointerId: point.pointerId,
+            handle: point.currentTarget || point.target || null,
+            startX: Number(point.clientX) || 0,
+            startY: Number(point.clientY) || 0,
+            lastY: Number(point.clientY) || 0,
+            timer: null,
+            active: false,
+            index: favoriteKeys().indexOf(String(key || '')),
+            drop: -1,
+          }
+          favDragRef.current = state
+          state.timer = setTimeout(() => beginFavoriteDrag(state), FAV_LONG_PRESS_MS)
+          if (typeof window === 'undefined') return
+          // 监听挂在 window 上：捕获的指针事件照样冒泡到这儿，before() 把捕获弄丢也不怕。
+          window.addEventListener('pointermove', onFavoriteDragMove)
+          window.addEventListener('pointerup', onFavoriteDragEnd)
+          window.addEventListener('pointercancel', onFavoriteDragCancel)
+          window.addEventListener('keydown', onFavoriteDragKey)
+        }
+
+        /** 长按到点：进入拖拽态。假 DOM（测试）里没有布局，拿不到矩形就什么都不做。 */
+        function beginFavoriteDrag(state) {
+          state.timer = null
+          if (favDragRef.current !== state) return
+          const list = favItemsRef.current
+          const item = favoriteItemElement(state.key)
+          if (!list || !item) return
+          if (typeof item.getBoundingClientRect !== 'function' ||
+              typeof list.getBoundingClientRect !== 'function') return
+          state.index = favoriteKeys().indexOf(state.key)
+          if (state.index < 0) return
+          state.drop = state.index
+          state.active = true
+          state.focusWasOnHandle =
+            typeof document !== 'undefined' && document.activeElement === state.handle
+          setFavoriteDragKey(state.key)
+          setFavoriteMoveNotice('')
+          // 跟手的那一下不能被 CSS 的 160ms 过渡拖慢：先按住不放，松手时再交回去。
+          if (item.style) item.style.transition = 'none'
+          const handle = state.handle
+          // 指针捕获：拖到把手外面、甚至窗口外面，move/up 也还收得到。
+          if (handle && typeof handle.setPointerCapture === 'function' &&
+              state.pointerId !== undefined) {
+            try {
+              handle.setPointerCapture(state.pointerId)
+            } catch {
+              // 指针已经没了（比如刚按下就抬起），这次就当没拖。
+            }
+          }
+          if (handle && typeof handle.addEventListener === 'function') {
+            state.onLostCapture = () => {
+              const live = favDragRef.current
+              if (!live || live !== state || !live.active) return
+              // before() 移动会临时丢掉捕获，我们已经重新设回去了——那不是"拖完了"。
+              if (typeof handle.hasPointerCapture === 'function' &&
+                  handle.hasPointerCapture(state.pointerId)) return
+              finishFavoriteDrag(state, true)
+            }
+            handle.addEventListener('lostpointercapture', state.onLostCapture)
+          }
+          paintFavoriteDrop(state)
+        }
+
+        function onFavoriteDragMove(event) {
+          const state = favDragRef.current
+          if (!state) return
+          // 只跟一个指针：另一根手指不能接管、也不能结束这次拖动。
+          if (event && state.pointerId !== undefined && event.pointerId !== undefined &&
+              event.pointerId !== state.pointerId) return
+          const y = Number(event && event.clientY) || 0
+          if (!state.active) {
+            // 长按还没成立：手一移动就当成滚动/点击，这次不拖了（快速点击仍是"选中这条"）。
+            const dx = (Number(event && event.clientX) || 0) - state.startX
+            const dy = y - state.startY
+            if (Math.sqrt(dx * dx + dy * dy) > FAV_LONG_PRESS_SLOP) favoriteDragOff()
+            return
+          }
+          state.lastY = y
+          const item = favoriteItemElement(state.key)
+          if (item && item.style) item.style.translate = '0 ' + (y - state.startY) + 'px'
+          const next = favoriteDropSpot(state)
+          if (next !== state.drop) {
+            state.drop = next
+            paintFavoriteDrop(state)
+          }
+        }
+
+        /**
+         * 落点：按条目的布局中点算，不看 event.target（指针捕获会把 target 指到把手上）。
+         * 容器是 position: relative，offsetTop 相对它的 padding 盒，所以这里把边框
+         * （clientTop）和滚动量（scrollTop）都算进去，指针和条目才在同一个坐标系。
+         */
+        function favoriteDropSpot(state) {
+          const list = favItemsRef.current
+          if (!list || typeof list.getBoundingClientRect !== 'function') return state.drop
+          const rect = list.getBoundingClientRect()
+          const inside = state.lastY - rect.top - (list.clientTop || 0) + (list.scrollTop || 0)
+          // 指针夹进容器在内容坐标里的上下边界：拖到列表外面时落到第一/最后一格，
+          // 而不是没有落点。用 scrollHeight 而不是 clientHeight：列表是滚动的。
+          const height = list.scrollHeight || list.clientHeight || rect.height || 0
+          const y = Math.max(0, Math.min(height, inside))
+          const mids = favoriteItemElements().map((row) => row.offsetTop + row.offsetHeight / 2)
+          return dropIndexAt(mids, y)
+        }
+
+        /** 画落点线：位置取邻居的矩形，居中在两条之间的缝里；落回自己身上就不画。 */
+        function paintFavoriteDrop(state) {
+          const list = favItemsRef.current
+          if (!list || typeof list.setAttribute !== 'function') return
+          const rows = favoriteItemElements()
+          const clear = () => {
+            if (typeof list.removeAttribute === 'function') list.removeAttribute('data-drop')
+          }
+          if (!rows.length) {
+            clear()
+            return
+          }
+          if (favoriteTargetIndex(state) === state.index) {
+            // 落回原位（含"自己那一格的上下沿"）：不画标记，免得看起来像有第二个落点。
+            clear()
+            return
+          }
+          const box = (node) =>
+            node && typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null
+          const up = box(state.drop > 0 ? rows[Math.min(state.drop, rows.length) - 1] : null)
+          const down = box(state.drop < rows.length ? rows[state.drop] : null)
+          const listBox = box(list)
+          const top = up && down ? (up.bottom + down.top) / 2
+            : down ? down.top - 2
+              : up ? up.bottom + 2
+                : (listBox ? listBox.top : 0)
+          list.setAttribute('data-drop', 'true')
+          if (list.style && typeof list.style.setProperty === 'function') {
+            list.style.setProperty('--drop-x', (listBox ? listBox.left : 0) + 'px')
+            list.style.setProperty('--drop-y', top + 'px')
+            list.style.setProperty('--drop-w', (listBox ? listBox.width : 0) + 'px')
+          }
+        }
+
+        function onFavoriteDragEnd(event) {
+          const state = favDragRef.current
+          if (!state) return
+          if (event && state.pointerId !== undefined && event.pointerId !== undefined &&
+              event.pointerId !== state.pointerId) return
+          if (!state.active) {
+            // 还没到长按就松手了：这是一次点击，交给按钮自己的 click。
+            favoriteDragOff()
+            return
+          }
+          finishFavoriteDrag(state, true)
+        }
+
+        function onFavoriteDragCancel(event) {
+          const state = favDragRef.current
+          if (!state) return
+          if (event && state.pointerId !== undefined && event.pointerId !== undefined &&
+              event.pointerId !== state.pointerId) return
+          finishFavoriteDrag(state, false)
+        }
+
+        /** Escape 取消：回到原位，并说一句「已取消」。 */
+        function onFavoriteDragKey(event) {
+          const state = favDragRef.current
+          if (!state || !state.active || !event || event.key !== 'Escape') return
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          finishFavoriteDrag(state, false)
+        }
+
+        /**
+         * 落点是"插到第几条之前"（drop），落定后它自己在第几位由纯函数换算。
+         */
+        function favoriteTargetIndex(state) {
+          return favoriteDropToIndex(state.drop, state.index)
+        }
+
+        /** 松手/取消的收尾。取消只是回到原位并播报，不动 DOM、不写存储。 */
+        function finishFavoriteDrag(state, commit) {
+          const index = state.index
+          const to = favoriteTargetIndex(state)
+          const item = favoriteItemElement(state.key)
+          const released = commit && item && typeof item.getBoundingClientRect === 'function'
+            ? item.getBoundingClientRect()
+            : null
+          if (item && item.style) item.style.translate = ''
+          const list = favItemsRef.current
+          if (list) {
+            if (typeof list.removeAttribute === 'function') list.removeAttribute('data-drop')
+            if (list.style && typeof list.style.removeProperty === 'function') {
+              list.style.removeProperty('--drop-x')
+              list.style.removeProperty('--drop-y')
+              list.style.removeProperty('--drop-w')
+            }
+          }
+          const active = state.active
+          const keepFocus = Boolean(state.focusWasOnHandle)
+          favoriteDragOff()
+          setFavoriteDragKey('')
+          if (!active) return
+          if (!commit) {
+            if (item && item.style) item.style.transition = ''
+            setFavoriteMoveNotice('已取消')
+            return
+          }
+          // 落回原位：不写存储、不播报——顺序没变。
+          if (to < 0 || to === index) {
+            if (item && item.style) item.style.transition = ''
+            return
+          }
+          moveFavoriteNode(state, state.drop)
+          settleFavoriteNode(item, released)
+          applyFavoriteMove(index, to)
+          if (keepFocus) restoreFavoriteFocus(state.handle)
+        }
+
+        /** 焦点原本在把手上就还给把手：拖完不该把人从键盘上甩下来。 */
+        function restoreFavoriteFocus(handle) {
+          if (!handle || typeof handle.focus !== 'function') return
+          const focus = () => {
+            try {
+              handle.focus({ preventScroll: true })
+            } catch {
+              // 焦点还给把手只是尽力而为
+            }
+          }
+          // 等 React 把新顺序提交完再还：它自己的重排也可能先摘再插。
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus)
+          else focus()
+        }
+
+        /**
+         * 松手时才真的挪节点：moveBefore 保住节点自己的状态（焦点、指针捕获、
+         * 里面的滚动位置）。不支持时退回 before()——它会把焦点和捕获弄丢，所以
+         * 两样都得还回去，否则拖完手指一抬，键盘焦点就掉到不知道哪儿去了。
+         *
+         * drop 是"插到第几条之前"，用整份列表的坐标（含被拖的那条自己）。
+         */
+        function moveFavoriteNode(state, drop) {
+          const list = favItemsRef.current
+          const item = favoriteItemElement(state.key)
+          if (!list || !item) return
+          const rows = favoriteItemElements()
+          let ref = drop >= 0 && drop < rows.length ? rows[drop] : null
+          // 落点正好是自己那一格时，插到它后面那一条之前（等于原地不动）。
+          if (ref === item) ref = rows[rows.indexOf(item) + 1] || null
+          if (ref === item.nextElementSibling) return
+          if (!ref && !item.nextElementSibling) return
+          if (typeof list.moveBefore === 'function') list.moveBefore(item, ref)
+          else if (ref && typeof ref.before === 'function') ref.before(item)
+          else if (typeof list.appendChild === 'function') list.appendChild(item)
+          const handle = state.handle
+          if (handle && typeof handle.focus === 'function' &&
+              typeof document !== 'undefined' && document.activeElement !== handle) {
+            try {
+              handle.focus({ preventScroll: true })
+            } catch {
+              // 焦点还给把手只是尽力而为
+            }
+          }
+          if (handle && typeof handle.setPointerCapture === 'function' &&
+              typeof handle.hasPointerCapture === 'function' && state.pointerId !== undefined &&
+              !handle.hasPointerCapture(state.pointerId)) {
+            try {
+              handle.setPointerCapture(state.pointerId)
+            } catch {
+              // 指针已经没了
+            }
+          }
+        }
+
+        /** 从"松开的位置"滑回自己的格子；少动效的偏好下直接落定。 */
+        function settleFavoriteNode(item, released) {
+          if (!item || !item.style || !released ||
+              typeof item.getBoundingClientRect !== 'function') return
+          const settled = item.getBoundingClientRect()
+          const shift = released.top - settled.top
+          if (!shift) return
+          item.style.transition = 'none'
+          item.style.translate = '0 ' + shift + 'px'
+          const land = () => {
+            item.style.transition = ''
+            item.style.translate = ''
+          }
+          if (typeof matchMedia === 'function' &&
+              matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            land()
+            return
+          }
+          if (typeof requestAnimationFrame !== 'function') {
+            land()
+            return
+          }
+          requestAnimationFrame(() => requestAnimationFrame(land))
+        }
+
+        /**
+         * 键盘移动：Alt+↑ / Alt+↓ 把这条挪一位。裸方向键留给读屏的浏览模式，
+         * 所以一定要带修饰键；底部那对「上移 / 下移」按钮也还在，读屏用户点得到。
+         */
+        function onFavoriteHandleKey(key, event) {
+          if (!event || !event.altKey) return
+          const delta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
+          if (!delta) return
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          const index = favoriteKeys().indexOf(String(key || ''))
+          if (index < 0) return
+          applyFavoriteMove(index, index + delta)
+        }
+
+        // 面板收起来（或组件卸载）时，别把计时器和监听留在 window 上。
+        React.useEffect(() => () => {
+          favoriteDragOff()
+        }, [])
 
         /**
          * 新存的一条排在本机顺序的最前面：否则它会被排到所有"有座次"的条目后面，
@@ -3596,8 +4112,8 @@ window.__ModuleLoader__.load({
 
         /**
          * 管理常用提示词：左边是名字列表，右边编辑选中的那条。
-         * 排序是左栏底部的一对「上移 / 下移」，作用于当前选中项，只记在本机。
-         * 删除仍然先问一句，而且写清删的是哪一条。
+         * 排序的主路径是**长按把手拖动**；左栏底部那对「上移 / 下移」留着做键盘和
+         * 读屏的替代路径。顺序只记在本机。删除仍然先问一句，写清删的是哪一条。
          */
         function favoritesManagerDialog() {
           // 关着的时候不建这一层：面板里的东西只在你打开时才存在。
@@ -3609,46 +4125,91 @@ window.__ModuleLoader__.load({
           const at = selected ? favoritesOrdered.indexOf(selected) : -1
           const canEdit = favoriteAdding || Boolean(selected)
 
-          // 左栏：一排「新增一条」，下面一行一个名字（只显示名字），底部一对排序按钮。
+          // 左栏：标题行（「共 N 条」+「＋ 新增」）、一行一个名字、底部一对排序按钮。
+          // 「新增」做成标题行右侧的动作按钮，**不占列表里的一行**：和条目同款时，
+          // "新增一条"和"新的一条（还没保存）"根本分不清。
           const leftColumn = h(
             'div',
-            { className: 'mw-favlist', role: 'group', 'aria-label': '常用提示词列表' },
+            {
+              className: 'mw-favlist' + (favoriteDragKey ? ' dragging' : ''),
+              role: 'group', 'aria-label': '常用提示词列表',
+            },
             h(
-              'button',
-              {
-                type: 'button', className: 'mw-btn', disabled: favoritesBusy || full,
-                title: full ? '已经存满 ' + favoriteLimit + ' 条，先删一条再新增' : '再加一条常用的',
-                onClick: beginAddFavorite,
-              },
-              '新增一条',
+              'div',
+              { className: 'mw-favhead' },
+              h('span', { className: 'mw-favheadtitle' }, '共 ' + favoritesOrdered.length + ' 条'),
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-favadd', disabled: favoritesBusy || full,
+                  'aria-label': '新增一条常用提示词',
+                  title: full ? '已经存满 ' + favoriteLimit + ' 条，先删一条再新增' : '再存一条常用的',
+                  onClick: beginAddFavorite,
+                },
+                h('span', { className: 'mw-favaddicon', 'aria-hidden': true }, '＋'),
+                h('span', null, '新增'),
+              ),
             ),
             favoritesOrdered.length === 0 && !favoriteAdding
-              ? h('div', { className: 'mw-hint' }, '还没有常用提示词，点上面「新增一条」试试')
+              ? h('div', { className: 'mw-hint' }, '还没有常用提示词，点上面「＋ 新增」存一条')
               : h(
                   'div',
-                  { className: 'mw-favitems' },
+                  { className: 'mw-favitems', ref: favItemsRef },
                   favoriteAdding
                     ? h('div', { className: 'mw-favitem pending' }, '新的一条（还没保存）')
                     : null,
                   favoritesOrdered.map((item, index) => {
                     const key = favoriteKey(item)
                     const current = !favoriteAdding && key === favoriteSel
+                    const title = item.title || '未命名'
                     return h(
-                      'button',
+                      'div',
                       {
                         key: key || 'item-' + index,
-                        type: 'button',
-                        className: 'mw-favitem',
-                        // 选中态交给读屏：aria-current，配合左侧色条 + 填充，不靠颜色单独表达
-                        'aria-current': current ? 'true' : undefined,
-                        disabled: favoritesBusy,
-                        onClick: () => switchFavorite(key),
+                        className: 'mw-favitem' + (current ? ' current' : '') +
+                          (favoriteDragKey && favoriteDragKey === key ? ' dragging' : ''),
+                        // 拖拽时按这个认节点：顺序一变，节点本身还是同一条。
+                        'data-favkey': key,
+                        // 鼠标在整条上按住都能拖；把手上按下时走把手那一路（见下）。
+                        onPointerDown: (event) => onFavoriteRowDown(key, event),
                       },
-                      item.title || '未命名',
+                      h(
+                        'button',
+                        {
+                          type: 'button', className: 'mw-favdrag', 'data-favdrag': 'true',
+                          disabled: favoritesBusy,
+                          // 把手自己的名字要带上是哪一条，读屏才知道拖的是什么。
+                          'aria-label': '拖动排序：「' + title + '」',
+                          title: '按住这里拖动可以换位置；键盘用 Alt+↑ / Alt+↓',
+                          onPointerDown: (event) => {
+                            // 别让这一下再冒到整条上，免得同一次按下起两次长按。
+                            if (event && typeof event.stopPropagation === 'function') {
+                              event.stopPropagation()
+                            }
+                            onFavoriteHandleDown(key, event)
+                          },
+                          onKeyDown: (event) => onFavoriteHandleKey(key, event),
+                          // 快速点一下把手＝选中这条，和点名字一样；长按才会变成拖动。
+                          onClick: () => switchFavorite(key),
+                        },
+                        '⠿',
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button', className: 'mw-favlabel',
+                          // 选中态交给读屏：aria-current，配合左侧色条 + 填充，不靠颜色单独表达
+                          'aria-current': current ? 'true' : undefined,
+                          disabled: favoritesBusy,
+                          onClick: () => switchFavorite(key),
+                        },
+                        title,
+                      ),
                     )
                   }),
                 ),
-            // 排序只做一份：左栏底部一对按钮，作用于当前选中的那一条，不必每行两个。
+            // 拖动是主路径；这一对按钮是键盘和读屏的替代路径，不能删。
+            h('div', { className: 'mw-hint', style: { marginTop: 2 } }, '按住左边的 ⠿ 可以拖动排序'),
             h(
               'div',
               { className: 'mw-favmove' },
@@ -3674,6 +4235,13 @@ window.__ModuleLoader__.load({
                 },
                 '下移',
               ),
+            ),
+            // 播报区：每挪一次说一句「「X」移到第 N 位」。放在列表外面——
+            // 给列表本身挂 aria-live 的话，一挪就会把每个被挪的条目都念一遍。
+            h(
+              'div',
+              { className: 'mw-sr', role: 'status', 'aria-live': 'polite' },
+              favoriteMoveNotice,
             ),
           )
 
@@ -3755,7 +4323,7 @@ window.__ModuleLoader__.load({
                       : null,
                   ),
                 )
-              : h('div', { className: 'mw-hint' }, '左边选一条，或者点上面「新增一条」写一条新的。'),
+              : h('div', { className: 'mw-hint' }, '左边选一条，或者点上面「＋ 新增」写一条新的。'),
           )
 
           return h(
@@ -3786,7 +4354,7 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'mw-hint', style: { marginTop: 0, marginBottom: 10 } },
-                '左边是名字，点哪条右边就改哪条；顺序就是外面下拉里的顺序，用左栏底部的「上移」「下移」调，只记在这台电脑上。',
+                '左边是名字，点哪条右边就改哪条；顺序就是外面下拉里的顺序——按住条目左边的 ⠿ 拖动就能换位置（键盘用「上移」「下移」），只记在这台电脑上。',
               ),
               h('div', { className: 'mw-favsplit' }, leftColumn, rightColumn),
             ),
@@ -6208,6 +6776,15 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('main', () =>
           ctx.slots.register({ name: 'main', key: PANEL_ID }, Workbench),
         )
+      },
+      /**
+       * 只给 `tools/check-client-rules.mjs` 用：假 DOM 没有布局，拖拽里"挪对了
+       * 没有""该不该写本机存储"只能靠这两段纯函数证明。宿主只认上面的
+       * `inject` / `apply`，这个键不参与装配。
+       */
+      __test: {
+        planFavoriteMove, dropIndexAt, favoriteDropToIndex,
+        FAV_LONG_PRESS_MS, FAV_LONG_PRESS_SLOP,
       },
     }
   },
