@@ -43,15 +43,13 @@ class RecoveryTest {
             startedAt = 1_700_000_000_000L,
             prompt = "海边的日落，宽幅",
             note = "日落",
-            presetId = "bg-replace",
             size = "1024x1024",
             seed = 42L,
             isEdit = true,
             idempotencyKey = "glow-42-1",
-            referenceUris = listOf("content://media/1", "content://media/2"),
+            referenceUris = listOf("content://media/1"),
             scenario = ResultScenario.RETOUCH,
-            verbatim = true,
-            refRoles = listOf("subject", "scene"),
+            refRoles = listOf("subject"),
         )
         assertTrue(PendingJobStore(dir).save(job))
         assertTrue(File(dir, "pending-job.json").isFile)

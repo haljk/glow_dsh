@@ -1,14 +1,11 @@
 package dev.haljk.glow.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
 import dev.haljk.glow.data.JobRegistry
 import dev.haljk.glow.ui.theme.GlowTheme
 import org.junit.After
@@ -90,11 +87,11 @@ class WorkbenchUiTest {
     }
 
     @Test
-    fun `the three scenarios are offered on the first screen`() {
+    fun `only the two scenarios are offered`() {
         launch()
-        compose.onNodeWithText("一句话出图").assertIsDisplayed()
-        compose.onNodeWithText("照片精修").assertIsDisplayed()
-        compose.onNodeWithText("多图合成").assertIsDisplayed()
+        compose.onNodeWithText("写一句话出图").assertIsDisplayed()
+        compose.onNodeWithText("拿一张图精修").assertIsDisplayed()
+        compose.onNodeWithText("多图合成").assertDoesNotExist()
     }
 
     @Test
@@ -102,43 +99,44 @@ class WorkbenchUiTest {
         launch()
         // Text mode with an empty description: the reason is shown before the tap,
         // so the button is never a silent dead end.
-        compose.onNodeWithText("先写一句描述，或点「帮我写」").assertIsDisplayed()
+        compose.onNodeWithText("先写一句描述").assertIsDisplayed()
         compose.onNodeWithText("生成图片").assertIsDisplayed()
     }
 
     @Test
-    fun `switching to retouch asks for a photo`() {
+    fun `switching to retouch asks for one photo and one sentence`() {
         launch()
-        compose.onNodeWithText("照片精修").performClick()
+        compose.onNodeWithText("拿一张图精修").performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithText("① 选一张照片").assertIsDisplayed()
-        compose.onNodeWithText("先选一张照片").assertIsDisplayed()
+        compose.onNodeWithText("① 要修改的这张图").assertIsDisplayed()
+        compose.onNodeWithText("先选一张图").assertIsDisplayed()
+        compose.onNodeWithText("② 想让这张图怎么变").assertIsDisplayed()
+        compose.onNodeWithText("先选一张图；只想用文字描述，请切到「写一句话出图」").assertIsDisplayed()
         compose.onNodeWithText("开始精修").assertIsDisplayed()
     }
 
     @Test
-    fun `retouch offers the treatments and states what each one changes`() {
-        val vm = launch()
-        compose.onNodeWithText("照片精修").performClick()
+    fun `retouch has no treatment sheet and no direct-mode switch`() {
+        launch()
+        compose.onNodeWithText("拿一张图精修").performClick()
         compose.waitForIdle()
 
-        // 精修 opens in direct mode (the panel's default), where the treatment cards are
-        // hidden on purpose. Turn it off to look at the cards.
-        vm.setRawInstruction(false)
-        vm.presetId = "bg-replace"
-        compose.waitForIdle()
-
-        // The treatment card sits below the photo picker, so scroll it into view.
-        compose.onNodeWithTag("workbench-list")
-            .performScrollToNode(hasText("已选：换背景"))
-
-        compose.onNodeWithText("已选：换背景").assertIsDisplayed()
-        compose.onNodeWithText("会改动：光照方向与强度、整体色调、背景内容").assertIsDisplayed()
+        compose.onNodeWithText("要做什么").assertDoesNotExist()
+        compose.onNodeWithText("直发模式").assertDoesNotExist()
+        // 文生图's template switch belongs to the other card.
+        compose.onNodeWithText("按模板填").assertDoesNotExist()
     }
 
     @Test
-    fun `settings screen exposes both service addresses`() {
+    fun `the text card still offers the template switch`() {
+        launch()
+        compose.onNodeWithText("按模板填").assertIsDisplayed()
+        compose.onNodeWithText("写一句描述").assertIsDisplayed()
+    }
+
+    @Test
+    fun `settings screen exposes the one service address`() {
         launch()
         compose.onNodeWithContentDescription("设置").performClick()
         compose.waitForIdle()
@@ -156,7 +154,9 @@ class WorkbenchUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("队列地址").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("同步").assertExists()
-        compose.onNodeWithText("提示词服务地址").assertExists()
+        // The prompt assistant is gone, and its address/model fields went with it.
+        compose.onNodeWithText("提示词服务地址").assertDoesNotExist()
+        compose.onNodeWithText("模型名（一般不用改）").assertDoesNotExist()
         compose.onNodeWithText("保存并生效").performScrollTo().assertIsDisplayed()
     }
 }

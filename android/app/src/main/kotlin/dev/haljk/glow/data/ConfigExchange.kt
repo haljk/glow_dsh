@@ -28,9 +28,13 @@ data class ImportedConfig(
  * the contract's, deliberately strict: addresses, the output mode and the saved prompts are
  * never guessed — a file that says something else is refused rather than silently downgraded.
  *
- * Import is whole replacement: the nine settings and every saved prompt come from the file,
+ * Import is whole replacement: the settings and every saved prompt come from the file,
  * a field the file omits goes back to its default, and no `favorites` key means none. The one
  * exception is `outputDir`, which belongs to the machine that exported it and is ignored here.
+ *
+ * Six settings since 2.1: the three writing-assistant keys (`llmBaseUrl`, `llmModel`,
+ * `llmTimeoutMs`) were dropped together with the assistant. A file written by an older build
+ * still imports — those keys are ignored, not validated, because `version` stayed at 1.
  */
 object ConfigExchange {
     const val FORMAT = "glow-config"
@@ -40,8 +44,7 @@ object ConfigExchange {
     private const val MAX_TEXT = 2000
     private const val IMAGE_MS_MIN = 60_000
     private const val IMAGE_MS_MAX = 7_200_000
-    private const val LLM_MS_MIN = 10_000
-    private const val LLM_MS_MAX = 600_000
+
 
     /** `glow-config-20261203-1905.json`: local time, plain ASCII, sortable. */
     fun fileName(now: Long = System.currentTimeMillis()): String {
@@ -64,12 +67,11 @@ object ConfigExchange {
                 put("imageApiMode", settings.imageApiMode)
                 put("imageBaseUrl", settings.imageBaseUrl)
                 put("imageSyncBaseUrl", settings.imageSyncBaseUrl)
-                put("llmBaseUrl", settings.llmBaseUrl)
-                put("llmModel", settings.llmModel)
+
                 // Written for a human reading the file; a device that imports it keeps its own.
                 put("outputDir", "")
                 put("imageTimeoutMs", settings.imageTimeoutSeconds * 1000)
-                put("llmTimeoutMs", settings.llmTimeoutSeconds * 1000)
+
                 put("keepReferenceCopies", settings.keepReferenceCopies)
             },
         )
@@ -140,10 +142,9 @@ object ConfigExchange {
             imageApiMode = readMode(settingsNode),
             imageBaseUrl = readUrl(settingsNode, "imageBaseUrl", Settings.DEFAULT_IMAGE_URL),
             imageSyncBaseUrl = readUrl(settingsNode, "imageSyncBaseUrl", Settings.DEFAULT_SYNC_URL),
-            llmBaseUrl = readUrl(settingsNode, "llmBaseUrl", Settings.DEFAULT_LLM_URL),
-            llmModel = settingsNode.optString("llmModel", "").trim().ifEmpty { Settings.DEFAULT_LLM_MODEL },
+
             imageTimeoutSeconds = readMillis(settingsNode, "imageTimeoutMs", IMAGE_MS_MIN, IMAGE_MS_MAX, 1_800_000) / 1000,
-            llmTimeoutSeconds = readMillis(settingsNode, "llmTimeoutMs", LLM_MS_MIN, LLM_MS_MAX, 180_000) / 1000,
+
             keepReferenceCopies = settingsNode.opt("keepReferenceCopies") as? Boolean ?: true,
         )
 

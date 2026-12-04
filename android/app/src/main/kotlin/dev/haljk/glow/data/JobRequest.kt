@@ -15,7 +15,6 @@ data class JobRequest(
     val mode: String,
     val prompt: String,
     val note: String,
-    val presetId: String,
     val size: String,
     val seed: Long,
     val count: Int,
@@ -38,14 +37,17 @@ data class JobRequest(
      */
     val idempotencyKey: String = "",
     /**
-     * text / retouch / combine; see [ResultScenario]. Empty means "not stated" — a resumed
-     * job rebuilt from an older pending file — and the service then falls back to the mode.
+     * text / retouch; see [ResultScenario]. Empty means "not stated" — a resumed job rebuilt
+     * from an older pending file — and the service then falls back to the mode.
      */
     val scenario: String = "",
-    /** Role id per reference photo, in the order they are sent. */
+    /**
+     * Role id per reference photo, in the order they are sent.
+     *
+     * 精修 only ever carries one picture and it is always the subject, so this is written
+     * as `["subject"]`; the field survives because older records list more than one.
+     */
     val refRoles: List<String> = emptyList(),
-    /** True when the instruction is the user's own text with no template around it. */
-    val verbatim: Boolean = false,
 ) {
     val isEdit: Boolean get() = mode == MODE_EDIT
 
@@ -62,7 +64,6 @@ data class JobRequest(
         put("mode", mode)
         put("prompt", prompt)
         put("note", note)
-        put("presetId", presetId)
         put("size", size)
         put("seed", seed)
         put("count", count)
@@ -73,7 +74,6 @@ data class JobRequest(
         put("idempotencyKey", idempotencyKey)
         put("scenario", scenario)
         put("refRoles", JSONArray(refRoles))
-        put("verbatim", verbatim)
     }.toString()
 
     companion object {
@@ -87,7 +87,6 @@ data class JobRequest(
                 mode = json.optString("mode", MODE_TEXT),
                 prompt = json.optString("prompt", ""),
                 note = json.optString("note", ""),
-                presetId = json.optString("presetId", ""),
                 size = json.optString("size", "1024x1024"),
                 seed = json.optLong("seed", 0L),
                 count = json.optInt("count", 1),
@@ -100,7 +99,6 @@ data class JobRequest(
                 refRoles = json.optJSONArray("refRoles")?.let { array ->
                     buildList { for (i in 0 until array.length()) add(array.optString(i)) }
                 } ?: emptyList(),
-                verbatim = json.optBoolean("verbatim", false),
             )
         }.getOrNull()
     }

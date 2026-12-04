@@ -57,21 +57,21 @@ class UiTreeDumpTest {
     }
 
     @Test
-    fun `retouch tree with a preset`() {
-        val vm = launch()
-        compose.onNodeWithText("照片精修").performClick()
+    fun `retouch tree asks for one picture and one sentence`() {
+        launch()
+        compose.onNodeWithText("拿一张图精修").performClick()
         compose.waitForIdle()
-        vm.presetId = "bg-replace"
-        compose.waitForIdle()
+        // 精修 has no presets and no modes any more: one picture, one sentence, sent as written.
+        compose.onNodeWithText("先选一张图").assertExists()
+        compose.onNodeWithText("② 想让这张图怎么变").assertExists()
         dump("02-workbench-retouch")
     }
 
     @Test
-    fun `combine tree`() {
+    fun `text tree keeps the template switch`() {
         launch()
-        compose.onNodeWithText("多图合成").performClick()
-        compose.waitForIdle()
-        dump("03-workbench-combine")
+        compose.onNodeWithText("按模板填").assertExists()
+        dump("03-workbench-template")
     }
 
     @Test

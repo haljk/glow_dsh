@@ -119,7 +119,6 @@ class GenerationService : Service() {
         isEdit = request.isEdit,
         scenario = request.scenario,
         refRoles = request.refRoles,
-        verbatim = request.verbatim,
     )
         if (request.resumeRemoteId.isNotEmpty()) {
             // The queue never lost the task; this process did.
@@ -229,14 +228,12 @@ class GenerationService : Service() {
                 startedAt = startedAt,
                 prompt = request.prompt,
                 note = request.note,
-                presetId = request.presetId,
                 size = request.size,
                 seed = request.seed,
                 isEdit = request.isEdit,
                 idempotencyKey = idempotencyKey,
                 referenceUris = request.referenceUris,
                 scenario = request.scenario,
-                verbatim = request.verbatim,
                 refRoles = request.refRoles,
             ),
         )
@@ -514,7 +511,6 @@ class GenerationService : Service() {
                 pngBytes = bytes,
                 prompt = request.prompt,
                 note = request.note,
-                presetId = request.presetId,
                 seed = seed,
                 width = width,
                 height = height,
@@ -528,14 +524,12 @@ class GenerationService : Service() {
             isEditResult = request.isEdit,
                 queueJobId = queueJobId,
                 // The conditions of this round are written onto the result itself: 重做 reads
-                // them back, and without them a redo would re-wrap the wording in a template
-                // it was written without, or send a 合成 result back into 精修.
+                // them back, and without them a redo would send a 精修 result back into 文生图.
                 // A resumed request carries no scenario when it came from an older pending
                 // file; the mode fallback keeps a recovered 精修 result from being recorded
                 // as a plain generation.
                 scenario = ResultScenario.effective(request.scenario, request.isEdit),
                 refRoles = request.refRoles,
-                verbatim = request.verbatim,
             )
             savedNames += saved.name
             produced++

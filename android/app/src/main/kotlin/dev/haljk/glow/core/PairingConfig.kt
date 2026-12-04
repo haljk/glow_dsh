@@ -3,22 +3,24 @@ package dev.haljk.glow.core
 /**
  * The text a pairing QR carries, and the only place that text is parsed.
  *
- * A QR code is meant to save typing an address and three ports on a second device, not to
- * be a secret channel: the payload is a plain, versioned query string so a user can read
- * it, and so a future version can add fields without breaking older builds.
+ * A QR code is meant to save typing an address and two ports on a second device, not to be
+ * a secret channel: the payload is a plain, versioned query string so a user can read it,
+ * and so a future version can add fields without breaking older builds.
  *
  * Rules:
  * - `v` is required and must match a version this build understands;
  * - unknown fields are ignored, missing ones keep the value already on the device;
  * - no credentials are ever included (the service has no auth).
+ *
+ * The prompt-assistant port and model name used to travel here too. There is no assistant
+ * any more, and a code that still carries `llm=` / `model=` reads back fine: those fields
+ * are simply ignored, exactly like any other unknown field.
  */
 data class PairingConfig(
     val host: String,
     val imagePort: Int,
-    val helperPort: Int,
     val legacyPort: Int,
     val mode: String,
-    val model: String,
     val timeout: String,
 ) {
     fun encode(): String = buildString {
@@ -26,10 +28,8 @@ data class PairingConfig(
         append("?v=").append(VERSION)
         append("&host=").append(host)
         append("&img=").append(imagePort)
-        append("&llm=").append(helperPort)
         append("&legacy=").append(legacyPort)
         append("&mode=").append(mode)
-        append("&model=").append(model)
         append("&timeout=").append(timeout)
     }
 
@@ -65,10 +65,8 @@ data class PairingConfig(
                 PairingConfig(
                     host = host,
                     imagePort = port("img", 9742),
-                    helperPort = port("llm", 9739),
                     legacyPort = port("legacy", 9741),
                     mode = pairs["mode"]?.takeIf { it == "queue" || it == "sync" } ?: "queue",
-                    model = pairs["model"]?.takeIf { it.isNotBlank() } ?: "default_model",
                     timeout = pairs["timeout"]?.takeIf { it in setOf("fast", "std", "patient") } ?: "std",
                 ),
             )

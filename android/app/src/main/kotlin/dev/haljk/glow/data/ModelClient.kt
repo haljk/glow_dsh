@@ -105,11 +105,6 @@ class ModelClient(
         .readTimeout(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
 
-    private val llmClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(settings.llmTimeoutSeconds.toLong(), TimeUnit.SECONDS)
-        .build()
-
     // ---------------------------------------------------------------- health
 
     /**
@@ -152,21 +147,6 @@ class ModelClient(
             }
             return ProbeResult(true, detail)
         }
-    }
-
-    fun probeLlm(): ProbeResult = try {
-        val request = Request.Builder().url("${settings.llmEndpoint}/health").get().build()
-        llmClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                ProbeResult(false, "没连上（代码 ${response.code}）")
-            } else {
-                val body = response.body?.string().orEmpty()
-                val model = runCatching { JSONObject(body).optString("model", "") }.getOrDefault("")
-                ProbeResult(true, model.ifEmpty { "已连接" })
-            }
-        }
-    } catch (error: IOException) {
-        ProbeResult(false, "连不上 ${settings.llmEndpoint}")
     }
 
     // ------------------------------------------------------- queue: submit
@@ -486,93 +466,6 @@ class ModelClient(
         }
     }
 
-    // ------------------------------------------------------------------- LLM
-
-    /**
-     * Ask the local model to write or sharpen a prompt.
-     *
-     * @param mode one of [MODE_EXPAND], [MODE_REFINE], [MODE_VARIATIONS], [MODE_EDIT]
-     */
-    fun assist(
-        mode: String,
-        userText: String,
-        context: String = "",
-        count: Int = 3,
-    ): List<String> {
-        val messages = JSONArray().apply {
-            put(JSONObject().apply { put("role", "system"); put("content", systemPrompt(mode, count)) })
-            val userPayload = if (context.isBlank()) userText else "$userText\n\n补充条件：$context"
-            put(JSONObject().apply { put("role", "user"); put("content", userPayload) })
-        }
-        val payload = JSONObject().apply {
-            put("model", settings.llmModel)
-            put("messages", messages)
-            put("temperature", 0.8)
-            put("max_tokens", 700)
-        }
-        val request = Request.Builder()
-            .url("${settings.llmEndpoint}/v1/chat/completions")
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
-        val content = try {
-            llmClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw ModelException("写作助手没响应（代码 ${response.code}）")
-                }
-                val body = response.body?.string().orEmpty()
-                runCatching {
-                    JSONObject(body).optJSONArray("choices")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("message")
-                        ?.optString("content")
-                        .orEmpty()
-                }.getOrElse { throw ModelException("写作助手返回了无法解析的内容") }
-            }
-        } catch (error: IOException) {
-            throw ModelException(
-                "连不上写作助手 ${settings.llmEndpoint}，请检查地址与网络",
-                error,
-            )
-        }
-        val cleaned = content.trim().trim('"', '“', '”', '「', '」').trim()
-        if (cleaned.isEmpty()) throw ModelException("写作助手这次没有写出内容，请再点一次")
-        if (mode != MODE_VARIATIONS) return listOf(cleaned)
-
-        val lines = cleaned.lines()
-            .map { it.trim().removePrefix("-").removePrefix("*").trim() }
-            .filter { it.isNotEmpty() }
-            .map { it.replace(Regex("^\\d+[.、)]\\s*"), "") }
-        return lines.ifEmpty { listOf(cleaned) }.take(count.coerceIn(1, 4))
-    }
-
-    private fun systemPrompt(mode: String, count: Int): String = when (mode) {
-        MODE_VARIATIONS -> """
-            你是图像提示词编辑。针对用户的描述，写出 $count 个风格不同的完整生图提示词，每行一条，不要编号，不要解释。
-            硬性要求：只写可观察的视觉事实（主体、材质、光线方向与质感、构图、镜头、色调）；禁止"高质量""杰作""8K""震撼"这类空话；
-            禁止任何否定表述（不要、避免、没有、no、without、avoid）；画面中要出现的文字必须用引号原样写出并说明位置。
-        """.trimIndent()
-
-        MODE_REFINE -> """
-            你是图像提示词编辑。把用户的话改写成一条可直接用于出图的完整提示词，只输出正文，不要解释，不要用引号包裹。
-            硬性要求：补充可观察的视觉事实（材质、光线方向、构图、镜头、色调）；删除所有空话；
-            把所有排除要求改写成正向陈述，不得出现"不要/避免/没有/no/without/avoid"；画面中要出现的文字用引号原样写出并指定位置。
-        """.trimIndent()
-
-        MODE_EDIT -> """
-            你是照片修图指令编辑。用户提供一张照片和一句改动要求，你要写出精确的修改指令，只输出正文，不要解释。
-            硬性要求：明确"只改哪里"，并把其余部分逐项声明保持不变（人物身份与面部特征、肤色、发型、表情、姿态、服装、镜头角度、光照、清晰度、背景、构图）；
-            用可观察的视觉事实描述目标状态（位置、颜色、材质、光线方向）；
-            把所有排除要求改写成正向陈述，不得出现否定表述；只输出一段话。
-        """.trimIndent()
-
-        else -> """
-            你是图像提示词编辑。把用户的简短想法扩写成一条完整、可执行的生图提示词，只输出正文，不要解释，不要用引号包裹。
-            硬性要求：写清主体、动作与关系、环境与时间、构图与机位、镜头与焦段、光线方向与质感、色调；只写可观察的视觉事实；
-            禁止"高质量""杰作""8K""超精细"这类空话；禁止任何否定表述（不要、避免、没有、no、without、avoid）；
-            画面中要出现的文字必须用引号原样写出并说明位置。
-        """.trimIndent()
-    }
-
     /** Exposed so a test can prove the 10-second default was actually overridden. */
     fun imageReadTimeoutSeconds(): Long = imageClient.readTimeoutMillis.toLong() / 1000
 
@@ -585,10 +478,6 @@ class ModelClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
 
-        const val MODE_EXPAND = "expand"
-        const val MODE_REFINE = "refine"
-        const val MODE_VARIATIONS = "variations"
-        const val MODE_EDIT = "edit-instruction"
 
         const val SUBMIT_TIMEOUT_SECONDS = 30L
         const val RESULT_TIMEOUT_SECONDS = 180L

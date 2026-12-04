@@ -142,12 +142,12 @@ fun SectionHeader(
 }
 
 /**
- * The three paths.
+ * The two paths: 写一句话出图 and 拿一张图精修.
  *
- * Copy is kept to four characters so it never breaks mid-word, and the row is
- * sized to its tallest child so all three cards share one baseline at any font
- * scale. Selection is colour plus a border only — bolding the selected title made
- * a 14 sp card title heavier than the 17 sp section title above it.
+ * 多图合成 used to be the third card; it is gone, and the row is sized to its tallest
+ * child so both cards share one baseline at any font scale. Selection is colour plus a
+ * border only — bolding the selected title made a 14 sp card title heavier than the
+ * 17 sp section title above it.
  */
 @Composable
 fun ScenarioRow(current: Scenario, compact: Boolean = false, onPick: (Scenario) -> Unit) {
@@ -507,16 +507,18 @@ fun relativeTime(timestamp: Long): String {
  * It replaced a full row of text under the bar: the state is a status, not content, and
  * the failing case (a wrong address) is exactly when the user needs a route into
  * settings — so the pill itself is the shortcut.
+ *
+ * One service, not two: the prompt-writing assistant is gone, so the image endpoint is the
+ * only connection this app has.
  */
 @Composable
 fun ConnectionPill(
     imageOk: Boolean?,
-    llmOk: Boolean?,
     probing: Boolean,
     onClick: () -> Unit,
 ) {
-    val trouble = imageOk == false || llmOk == false
-    val waiting = probing || (imageOk == null && llmOk == null)
+    val trouble = imageOk == false
+    val waiting = probing || imageOk == null
     val dotColor = when {
         trouble -> MaterialTheme.colorScheme.error
         waiting -> MaterialTheme.colorScheme.outline

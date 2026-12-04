@@ -128,7 +128,6 @@ object JobRegistry {
         isEdit: Boolean = false,
         scenario: String = "",
         refRoles: List<String> = emptyList(),
-        verbatim: Boolean = false,
     ) {
         cancelRequested = false
         val recordId = existingTaskId.ifEmpty { id }
@@ -150,7 +149,6 @@ object JobRegistry {
                         isEdit = isEdit,
                         scenario = scenario,
                         refRoles = refRoles,
-                        verbatim = verbatim,
                     ),
                 )
             } else {
@@ -161,11 +159,10 @@ object JobRegistry {
                         status = TaskRecord.STATUS_QUEUED,
                         summary = it.summary.ifEmpty { summary },
                         message = "",
-                        // A record written before these were stored can still learn them:
-                        // a resumed 合成 must not come back as 精修.
+                        // A record written before these were stored can still learn them,
+                        // so a resumed 精修 does not come back looking like 文生图.
                         scenario = it.scenario.ifEmpty { scenario },
                         refRoles = it.refRoles.ifEmpty { refRoles },
-                        verbatim = it.verbatim || verbatim,
                     )
                 }
             }
@@ -325,7 +322,6 @@ data class PendingJob(
     val startedAt: Long,
     val prompt: String,
     val note: String,
-    val presetId: String?,
     val size: String,
     val seed: Long,
     val isEdit: Boolean,
@@ -346,7 +342,6 @@ data class PendingJob(
      * 按这张重做 would jump to the text screen and drop the photos.
      */
     val scenario: String = "",
-    val verbatim: Boolean = false,
     val refRoles: List<String> = emptyList(),
 )
 
@@ -363,14 +358,12 @@ class PendingJobStore(private val directory: File) {
                 put("startedAt", job.startedAt)
                 put("prompt", job.prompt)
                 put("note", job.note)
-                put("presetId", job.presetId ?: "")
                 put("size", job.size)
                 put("seed", job.seed)
                 put("isEdit", job.isEdit)
                 put("idempotencyKey", job.idempotencyKey)
                 put("referenceUris", JSONArray(job.referenceUris))
                 put("scenario", job.scenario)
-                put("verbatim", job.verbatim)
                 put("refRoles", JSONArray(job.refRoles))
             }.toString(2),
         )
@@ -388,7 +381,6 @@ class PendingJobStore(private val directory: File) {
             startedAt = json.optLong("startedAt", System.currentTimeMillis()),
             prompt = json.optString("prompt", ""),
             note = json.optString("note", ""),
-            presetId = json.optString("presetId", "").ifEmpty { null },
             size = json.optString("size", ""),
             seed = json.optLong("seed", 0L),
             isEdit = json.optBoolean("isEdit", false),
@@ -397,7 +389,6 @@ class PendingJobStore(private val directory: File) {
                 buildList { for (i in 0 until array.length()) add(array.optString(i)) }
             } ?: emptyList(),
             scenario = json.optString("scenario", ""),
-            verbatim = json.optBoolean("verbatim", false),
             refRoles = json.optJSONArray("refRoles")?.let { array ->
                 buildList { for (i in 0 until array.length()) add(array.optString(i)) }
             } ?: emptyList(),

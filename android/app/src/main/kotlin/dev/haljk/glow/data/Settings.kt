@@ -22,8 +22,7 @@ data class Settings(
     val imageBaseUrl: String = DEFAULT_IMAGE_URL,
     /** The blocking service, kept as the rollback target. */
     val imageSyncBaseUrl: String = DEFAULT_SYNC_URL,
-    val llmBaseUrl: String = DEFAULT_LLM_URL,
-    val llmModel: String = DEFAULT_LLM_MODEL,
+
     /**
      * Read timeout for one request, and the whole budget of a 同步模式 job.
      *
@@ -32,15 +31,10 @@ data class Settings(
      * this is the only long number left; it has to outlast one queued 2K edit.
      */
     val imageTimeoutSeconds: Int = 900,
-    val llmTimeoutSeconds: Int = 180,
+
     /** Keep the reference-image copies used by the comparison view. */
     val keepReferenceCopies: Boolean = true,
-    /**
-     * Send the user's own wording alone: no preset sentence, no per-photo role sentence
-     * and no protection clause. Off by default, since the assembled instruction is what
-     * a user who does not write model instructions needs.
-     */
-    val rawInstruction: Boolean = true,
+
 ) {
     val isQueueMode: Boolean get() = imageApiMode == MODE_QUEUE
 
@@ -48,29 +42,26 @@ data class Settings(
     val imageEndpoint: String
         get() = (if (isQueueMode) imageBaseUrl else imageSyncBaseUrl).trimEnd('/')
 
-    val llmEndpoint: String get() = llmBaseUrl.trimEnd('/')
 
     fun normalised(): Settings = copy(
         imageApiMode = if (imageApiMode == MODE_SYNC) MODE_SYNC else MODE_QUEUE,
         imageBaseUrl = normaliseUrl(imageBaseUrl) ?: DEFAULT_IMAGE_URL,
         imageSyncBaseUrl = normaliseUrl(imageSyncBaseUrl) ?: DEFAULT_SYNC_URL,
-        llmBaseUrl = normaliseUrl(llmBaseUrl) ?: DEFAULT_LLM_URL,
-        llmModel = llmModel.trim().ifEmpty { DEFAULT_LLM_MODEL },
+
         // A queued 2K edit can sit in the queue before it even starts.
         imageTimeoutSeconds = imageTimeoutSeconds.coerceIn(60, 7200),
-        llmTimeoutSeconds = llmTimeoutSeconds.coerceIn(10, 600),
+
     )
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("imageApiMode", imageApiMode)
         put("imageBaseUrl", imageBaseUrl)
         put("imageSyncBaseUrl", imageSyncBaseUrl)
-        put("llmBaseUrl", llmBaseUrl)
-        put("llmModel", llmModel)
+
         put("imageTimeoutSeconds", imageTimeoutSeconds)
-        put("llmTimeoutSeconds", llmTimeoutSeconds)
+
         put("keepReferenceCopies", keepReferenceCopies)
-        put("rawInstruction", rawInstruction)
+
     }
 
     companion object {
@@ -83,8 +74,7 @@ data class Settings(
         /** The blocking service, still online and the rollback target. */
         const val DEFAULT_SYNC_URL = "http://127.0.0.1:9741"
 
-        const val DEFAULT_LLM_URL = "http://127.0.0.1:9739"
-        const val DEFAULT_LLM_MODEL = "default_model"
+
 
         /** Returns null when the text is not a usable http(s) URL. */
         fun normaliseUrl(raw: String): String? {
@@ -103,12 +93,11 @@ data class Settings(
                 imageApiMode = migrated.optString("imageApiMode", MODE_QUEUE),
                 imageBaseUrl = migrated.optString("imageBaseUrl", DEFAULT_IMAGE_URL),
                 imageSyncBaseUrl = migrated.optString("imageSyncBaseUrl", DEFAULT_SYNC_URL),
-                llmBaseUrl = migrated.optString("llmBaseUrl", DEFAULT_LLM_URL),
-                llmModel = migrated.optString("llmModel", DEFAULT_LLM_MODEL),
+
                 imageTimeoutSeconds = migrated.optInt("imageTimeoutSeconds", 900),
-                llmTimeoutSeconds = migrated.optInt("llmTimeoutSeconds", 180),
+
                 keepReferenceCopies = migrated.optBoolean("keepReferenceCopies", true),
-                rawInstruction = migrated.optBoolean("rawInstruction", true),
+
             ).normalised()
         }
 

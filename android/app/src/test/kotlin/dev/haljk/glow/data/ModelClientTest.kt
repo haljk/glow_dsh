@@ -27,7 +27,7 @@ class ModelClientTest {
         server = MockWebServer()
         server.start()
         val base = server.url("/").toString().trimEnd('/')
-        settings = Settings(imageBaseUrl = base, imageSyncBaseUrl = base, llmBaseUrl = base)
+        settings = Settings(imageBaseUrl = base, imageSyncBaseUrl = base)
     }
 
     @After
@@ -214,47 +214,5 @@ class ModelClientTest {
         val result = client().probeImage()
         assertTrue(!result.ok)
         assertTrue(result.detail, result.detail.contains("连不上"))
-    }
-
-    // -------------------------------------------------------------------- llm
-
-    @Test
-    fun `prompt assistance returns the model's text without decoration`() {
-        server.enqueue(
-            MockResponse().setBody(
-                """{"choices":[{"message":{"role":"assistant","content":"\"雨后的旧书店，暖黄吊灯。\""}}]}""",
-            ),
-        )
-        val result = client().assist(ModelClient.MODE_EXPAND, "书店")
-        assertEquals(listOf("雨后的旧书店，暖黄吊灯。"), result)
-    }
-
-    @Test
-    fun `variations are split into separate lines and trimmed to the asked count`() {
-        server.enqueue(
-            MockResponse().setBody(
-                """{"choices":[{"message":{"content":"- 第一条：暖调\n- 第二条：冷调\n- 第三条：黑白\n- 第四条：多余"}}]}""",
-            ),
-        )
-        val result = client().assist(ModelClient.MODE_VARIATIONS, "人像", count = 3)
-        assertEquals(3, result.size)
-        assertEquals("第一条：暖调", result[0])
-        assertEquals("第三条：黑白", result[2])
-    }
-
-    @Test
-    fun `an empty completion is reported instead of replacing the user's text with nothing`() {
-        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"   "}}]}"""))
-        val error = assertThrows(ModelException::class.java) { client().assist(ModelClient.MODE_EXPAND, "x") }
-        assertTrue(error.message!!, error.message!!.contains("没有写出内容"))
-    }
-
-    @Test
-    fun `the assistant request names the configured model`() {
-        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"ok"}}]}"""))
-        client().assist(ModelClient.MODE_EXPAND, "x")
-        val request = server.takeRequest()
-        assertEquals("/v1/chat/completions", request.path)
-        assertTrue(request.body.readUtf8().contains("\"model\":\"default_model\""))
     }
 }

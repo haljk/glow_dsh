@@ -3,6 +3,9 @@
  *
  * The JSON copy stays for humans; the Kotlin copy exists so the Android unit
  * tests need no JSON parser and no Android runtime — they run on a plain JVM.
+ *
+ * Shape since 2.0: `edit` (a prompt that must come out unchanged), `text` (the five-box
+ * template), `fitting` (size arithmetic) and `rejects` (the guards that are left).
  */
 
 import fs from 'node:fs'
@@ -24,10 +27,6 @@ function raw(text) {
   return `"""${value}"""`
 }
 
-function kotlinList(values) {
-  return `listOf(${values.map((v) => `"${v}"`).join(', ')})`
-}
-
 const lines = []
 lines.push('package dev.haljk.glow.core')
 lines.push('')
@@ -40,45 +39,39 @@ lines.push('// The Android port must reproduce every expected value exactly.')
 lines.push('')
 lines.push('internal object ConformanceVectors {')
 lines.push('')
-lines.push('    data class ComposeCase(')
+lines.push('    data class EditCase(')
 lines.push('        val name: String,')
-lines.push('        val presetId: String?,')
-lines.push('        val variant: String,')
-lines.push('        val note: String,')
 lines.push('        val prompt: String,')
-lines.push('        val verbatim: Boolean,')
-lines.push('        val roles: List<String>,')
-lines.push('        val missingPerson: String,')
-lines.push('        val missingPlace: String,')
-lines.push('        val missingAction: String,')
-lines.push('        val expectedPrompt: String,')
-lines.push('        val expectedPresetId: String,')
-lines.push('        val expectedVariant: String,')
-lines.push('        val expectedReferences: Int,')
-lines.push('        val expectedRoles: List<String>,')
+lines.push('        val references: Int,')
+lines.push('        val expected: String,')
 lines.push('    )')
 lines.push('')
-lines.push('    val compose: List<ComposeCase> = listOf(')
-for (const c of data.compose) {
-  const roles = (c.input.refs ?? []).map((r) => r.role)
-  const missing = c.input.missing ?? {}
-  lines.push('        ComposeCase(')
-  lines.push(`            name = "${c.name}",`)
-  lines.push(`            presetId = ${c.input.presetId ? `"${c.input.presetId}"` : 'null'},`)
-  lines.push(`            variant = "${c.input.variant ?? ''}",`)
-  lines.push(`            note = ${raw(c.input.note ?? '')},`)
-  lines.push(`            prompt = ${raw(c.input.prompt ?? '')},`)
-  lines.push(`            verbatim = ${c.input.verbatim === true},`)
-  lines.push(`            roles = ${kotlinList(roles)},`)
-  lines.push(`            missingPerson = ${raw(missing.person ?? '')},`)
-  lines.push(`            missingPlace = ${raw(missing.place ?? '')},`)
-  lines.push(`            missingAction = ${raw(missing.action ?? '')},`)
-  lines.push(`            expectedPrompt = ${raw(c.expected.prompt)},`)
-  lines.push(`            expectedPresetId = "${c.expected.presetId ?? ''}",`)
-  lines.push(`            expectedVariant = "${c.expected.variant ?? ''}",`)
-  lines.push(`            expectedReferences = ${c.expected.references},`)
-  lines.push(`            expectedRoles = ${kotlinList(c.expected.roles ?? [])},`)
-  lines.push('        ),')
+lines.push('    val edit: List<EditCase> = listOf(')
+for (const c of data.edit) {
+  lines.push(
+    `        EditCase("${c.name}", ${raw(c.prompt)}, ${c.references}, ${raw(c.expected)}),`,
+  )
+}
+lines.push('    )')
+lines.push('')
+lines.push('    data class TextCase(')
+lines.push('        val name: String,')
+lines.push('        val size: String,')
+lines.push('        val mood: String,')
+lines.push('        val hero: String,')
+lines.push('        val look: String,')
+lines.push('        val scene: String,')
+lines.push('        val text: String,')
+lines.push('        val expected: String,')
+lines.push('    )')
+lines.push('')
+lines.push('    val text: List<TextCase> = listOf(')
+for (const c of data.text) {
+  const t = c.template ?? {}
+  lines.push(
+    `        TextCase("${c.name}", "${c.size}", ${raw(t.mood ?? '')}, ${raw(t.hero ?? '')}, ` +
+      `${raw(t.look ?? '')}, ${raw(t.scene ?? '')}, ${raw(t.text ?? '')}, ${raw(c.expected)}),`,
+  )
 }
 lines.push('    )')
 lines.push('')
@@ -103,26 +96,25 @@ lines.push('    )')
 lines.push('')
 lines.push('    data class RejectCase(')
 lines.push('        val name: String,')
-lines.push('        val presetId: String?,')
-lines.push('        val note: String,')
+lines.push('        val references: Int,')
 lines.push('        val prompt: String,')
-lines.push('        val verbatim: Boolean,')
-lines.push('        val roles: List<String>,')
+lines.push('        val rejected: Boolean,')
+lines.push('        val status: Int,')
 lines.push('    )')
 lines.push('')
 lines.push('    val rejects: List<RejectCase> = listOf(')
 for (const r of data.rejects) {
-  const roles = (r.input.refs ?? []).map((x) => x.role)
   lines.push(
-    `        RejectCase("${r.name}", ${r.input.presetId ? `"${r.input.presetId}"` : 'null'}, ` +
-      `${raw(r.input.note ?? '')}, ${raw(r.input.prompt ?? '')}, ${r.input.verbatim === true}, ` +
-      `${kotlinList(roles)}),`,
+    `        RejectCase("${r.name}", ${r.refs}, ${raw(r.prompt)}, ${r.expected.rejected === true}, ${r.expected.status ?? 0}),`,
   )
 }
 lines.push('    )')
 lines.push('}')
+lines.push('')
 
 fs.mkdirSync(path.dirname(outPath), { recursive: true })
-fs.writeFileSync(outPath, lines.join('\n') + '\n', 'utf8')
-console.log(`emitted ${data.compose.length} compose, ${data.fitting.length} fitting, ${data.rejects.length} reject cases`)
+fs.writeFileSync(outPath, lines.join('\n'), 'utf8')
+console.log(
+  `emitted ${data.edit.length} edit, ${data.text.length} text, ${data.fitting.length} fitting, ${data.rejects.length} reject cases`,
+)
 console.log(outPath)

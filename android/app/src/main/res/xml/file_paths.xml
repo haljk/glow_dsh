@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the folder the batch export writes to is shareable; nothing else is exposed. -->
+<!-- Only the folder the exported settings file is written to is shareable; nothing else is exposed. -->
 <paths>
-    <cache-path name="exports" path="exports/" />
     <cache-path name="config" path="config/" />
 </paths>

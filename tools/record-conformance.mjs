@@ -2,18 +2,17 @@
  * Record conformance vectors straight from the shipped DSH host, offline.
  *
  * `make-conformance-vectors.js` records over HTTP and therefore needs the plugin to be
- * running. After the panel was rebuilt (5 treatments, a nine-part instruction, verbatim that
- * rewrites nothing) that HTTP server is not always up, so this script reads the same code
- * path the plugin uses: `dsh/index.js` exports its pure functions as `__test`, and the
- * host's own regression suite imports them the same way.
+ * running. This reads the same code path the plugin uses: `dsh/index.js` exports its pure
+ * functions as `__test`, and the host's own regression suite imports them the same way.
  *
- * Writes to `vectors.next.json` by default. Pass `--write` to replace `vectors.json`, then
- * run `node tools/emit-kotlin-vectors.js` to regenerate the Kotlin copy the unit tests read.
- * Replacing the file is a deliberate act: the Android port has to be changed to match it in
- * the same commit, or the suite goes red.
+ * 2.0/2.1 shrank the product to two scenarios, so the vectors shrank with it:
+ *   edit  — 精修 never composes anything. One picture, one sentence, sent as written.
+ *   text  — 文生图's five-box template, the only place that still assembles a prompt.
+ *   fitting — unchanged; size snapping is arithmetic, not product policy.
+ *   rejects — the guards that are left: no picture, more than one, no words.
  *
- *   node tools/record-conformance.mjs            # draft, for diffing
- *   node tools/record-conformance.mjs --write    # replace the recorded gold standard
+ * Writes `vectors.next.json` by default. `--write` replaces `vectors.json`; then run
+ * `node tools/emit-kotlin-vectors.js` to regenerate the Kotlin copy the tests read.
  */
 
 import fs from 'node:fs'
@@ -21,15 +20,20 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { __test } from '../dsh/index.js'
 
-const {
-  ROLES,
-  PRESETS,
-  BG_CHOICES,
-  LEGACY_PRESET_MAP,
-  composeEditPrompt,
-} = __test
+const { composeEditPrompt, composeTextPrompt } = __test
 
-/** `imageRatioLabel` in the panel takes "WxH" alone, so the arithmetic lives here. */
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const OUT_DIR = path.join(HERE, '..', 'android', 'app', 'src', 'test', 'resources', 'conformance')
+const OUT_FILE = path.join(OUT_DIR, process.argv.includes('--write') ? 'vectors.json' : 'vectors.next.json')
+
+// ---------------------------------------------------------------------------
+// Size fitting. client.js owns `fitSize`; this is the same arithmetic.
+// ---------------------------------------------------------------------------
+
+function gcd(a, b) {
+  return b ? gcd(b, a % b) : a
+}
+
 function ratioLabel(w, h) {
   if (!w || !h) return ''
   const d = gcd(w, h)
@@ -40,23 +44,6 @@ function ratioLabel(w, h) {
     rh = 1
   }
   return rw + ':' + rh
-}
-
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const OUT_DIR = path.join(HERE, '..', 'android', 'app', 'src', 'test', 'resources', 'conformance')
-const OUT_FILE = path.join(OUT_DIR, process.argv.includes('--write') ? 'vectors.json' : 'vectors.next.json')
-
-// ---------------------------------------------------------------------------
-// Size fitting. client.js owns `fitSize`; this is the same arithmetic, kept in
-// step with it by the fitting vectors themselves (both sides must agree).
-// ---------------------------------------------------------------------------
-
-function gcd(a, b) {
-  return b ? gcd(b, a % b) : a
-}
-
-function snap(value) {
-  return Math.max(256, Math.min(2048, Math.round(value / 32) * 32))
 }
 
 function fitSize(sourceWidth, sourceHeight, budget, multiple, minEdge, maxEdge) {
@@ -79,90 +66,57 @@ function fitSize(sourceWidth, sourceHeight, budget, multiple, minEdge, maxEdge) 
 }
 
 // ---------------------------------------------------------------------------
-// Cases
-// ---------------------------------------------------------------------------
 
-const ref = (role) => ({ role })
+const ref = (role = 'subject') => ({ role })
 
-const roles = ROLES.map((role) => role.id)
-const roleName = (id) => (ROLES.find((role) => role.id === id) || { label: id }).label
+const EDIT_CASES = [
+  { name: 'edit-plain', prompt: '把背景换成海边日落，其余不动' },
+  { name: 'edit-keeps-figure-one', prompt: '把图1的人放到画面左边，右边留出街道' },
+  { name: 'edit-keeps-map-words', prompt: '画面里不要出现地图与示意图' },
+  { name: 'edit-trims-edges', prompt: '  去掉右下角的日期水印  ' },
+  { name: 'edit-long-sentence', prompt: '把咖啡馆的暖光换成傍晚的自然光；桌上的杯子与人物都保持在原位，不要加人。' },
+]
 
-const CASES = []
-const add = (name, body) => CASES.push({ name, body })
+const TEXT_CASES = [
+  { name: 'text-empty-template', size: '1024x1024', template: {} },
+  {
+    name: 'text-full',
+    size: '1440x1920',
+    template: {
+      mood: '温暖',
+      hero: '一位穿白衬衫的女性，正面朝向镜头',
+      look: '短发，浅色毛衣，皮肤与衣料纹理自然',
+      scene: '老城区咖啡馆靠窗位，午后侧光',
+      text: '今日咖啡',
+    },
+  },
+  {
+    name: 'text-words-only',
+    size: '1024x1024',
+    template: { text: '阁楼' },
+  },
+  {
+    name: 'text-style-only',
+    size: '1536x1536',
+    template: { mood: '高级' },
+  },
+  {
+    name: 'text-odd-ratio',
+    size: '1000x1000',
+    template: { hero: '一只橘猫坐在窗台上', scene: '午后' },
+  },
+  {
+    name: 'text-trailing-punctuation',
+    size: '896x1216',
+    template: { hero: '一位老人。', scene: '海边，风很大；' },
+  },
+]
 
-// No treatment: the strictest form, one case per role so a role sentence cannot drift alone.
-add('no-preset-subject-only', { note: '把头发染成亚麻色', refs: [ref('subject')] })
-add('no-preset-no-note', { refs: [ref('subject')] })
-add('no-preset-two-roles', { note: '把图1的人放到图2里', refs: [ref('subject'), ref('background')] })
-for (const role of roles) {
-  add(`no-preset-role-${role}`, { note: roleName(role), refs: [ref('subject'), ref(role)] })
-}
-add('no-preset-all-roles', { note: '合成', refs: roles.map((role) => ref(role)) })
-
-// Every treatment, every variant, with and without the words that carry it.
-for (const preset of PRESETS) {
-  const variants = preset.variants ? Object.keys(preset.variants) : ['']
-  for (const variant of variants) {
-    const suffix = variant ? `-${variant}` : ''
-    add(`${preset.id}${suffix}`, {
-      presetId: preset.id,
-      variant,
-      note: '',
-      refs: (preset.needs || []).map((role) => ref(role)),
-    })
-    add(`${preset.id}${suffix}-with-note`, {
-      presetId: preset.id,
-      variant,
-      note: preset.focusPlaceholder ? '按我写的来' : '按这句来',
-      refs: (preset.needs || []).map((role) => ref(role)),
-    })
-  }
-  // The optional reference is what the treatment borrows from, when it takes one.
-  if (preset.optional && preset.optional.length) {
-    add(`${preset.id}-optional-ref`, {
-      presetId: preset.id,
-      note: '',
-      refs: [...(preset.needs || []), ...preset.optional].map((role) => ref(role)),
-    })
-  }
-}
-
-// Everything a merge can leave out: the sentences that fill the gap.
-add('missing-person', {
-  note: '把他放进这个场景',
-  refs: [ref('background')],
-  missing: { person: '三十岁左右、短发的女性' },
-})
-add('missing-place', {
-  note: '加一条街',
-  refs: [ref('subject'), ref('scene')],
-  missing: { place: '老城区的街道' },
-})
-add('missing-action', {
-  note: '让他坐下',
-  refs: [ref('subject'), ref('scene')],
-  missing: { action: '坐在窗边' },
-})
-
-// Verbatim: nothing is added, rewritten or renumbered.
-add('verbatim-plain', {
-  verbatim: true,
-  prompt: '把图1的人物放到图2的街道上，电影感，35mm，人物占画面三分之一',
-  refs: [ref('subject'), ref('background')],
-})
-add('verbatim-keeps-省-作', {
-  verbatim: true,
-  prompt: '画面里不要出现地图，也不要出现示意图形',
-  refs: [ref('subject')],
-})
-
-// Order is the submit order: the numbering follows the list.
-add('order-flipped', { presetId: 'bg-replace', note: '', refs: [ref('background'), ref('subject')] })
-
-// Legacy ids must keep working after the rebuild.
-for (const legacy of Object.keys(LEGACY_PRESET_MAP || {})) {
-  add(`legacy-${legacy}`, { presetId: legacy, note: '', refs: [ref('subject')] })
-}
+const REJECTS = [
+  { name: 'no-picture', refs: [], prompt: '把背景换成海边' },
+  { name: 'two-pictures', refs: [ref(), ref()], prompt: '把两张合起来' },
+  { name: 'empty-prompt', refs: [ref()], prompt: '   ' },
+]
 
 const SOURCES = [
   ['square-1024', 1024, 1024],
@@ -181,34 +135,28 @@ const DENSITIES = [
   ['sharp', 1440 * 1440],
 ]
 
-// Cases that must be refused. The status is what the panel shows, so it is recorded too.
-const REJECTS = [
-  ['no-refs', { note: 'x', refs: [] }],
-  ['unknown-preset', { presetId: 'nope', refs: [ref('subject')] }],
-  ['verbatim-empty', { verbatim: true, prompt: '   ', refs: [ref('subject')] }],
-]
-
 function status(error) {
   return Number(String(error && error.status ? error.status : error.message).slice(0, 3)) || 0
 }
 
 // ---------------------------------------------------------------------------
 
-const compose = []
-for (const testCase of CASES) {
-  const result = composeEditPrompt(testCase.body)
-  compose.push({
+const edit = EDIT_CASES.map((testCase) => {
+  const result = composeEditPrompt({ refs: [ref()], prompt: testCase.prompt })
+  return {
     name: testCase.name,
-    input: testCase.body,
-    expected: {
-      prompt: result.prompt,
-      presetId: result.presetId,
-      variant: result.variant || '',
-      references: result.references,
-      roles: result.roles,
-    },
-  })
-}
+    prompt: testCase.prompt,
+    references: result.references,
+    expected: result.prompt,
+  }
+})
+
+const text = TEXT_CASES.map((testCase) => ({
+  name: testCase.name,
+  size: testCase.size,
+  template: testCase.template,
+  expected: composeTextPrompt({ size: testCase.size, template: testCase.template }),
+}))
 
 const fitting = []
 for (const [label, w, h] of SOURCES) {
@@ -221,24 +169,21 @@ for (const [label, w, h] of SOURCES) {
   }
 }
 
-const rejects = []
-for (const [name, body] of REJECTS) {
+const rejects = REJECTS.map((testCase) => {
   try {
-    composeEditPrompt(body)
-    rejects.push({ name, input: body, expected: { rejected: false } })
+    composeEditPrompt({ refs: testCase.refs, prompt: testCase.prompt })
+    return { name: testCase.name, refs: testCase.refs.length, prompt: testCase.prompt, expected: { rejected: false, status: 0 } }
   } catch (error) {
-    rejects.push({ name, input: body, expected: { rejected: true, status: status(error) } })
+    return { name: testCase.name, refs: testCase.refs.length, prompt: testCase.prompt, expected: { rejected: true, status: status(error) } }
   }
-}
+})
 
 const payload = {
   generatedAt: new Date().toISOString(),
   source: 'recorded from dsh/index.js __test (offline)',
   note: 'The Android port must reproduce every expected value exactly.',
-  treatments: PRESETS.map((preset) => preset.id),
-  backgroundChoices: BG_CHOICES.map((choice) => choice.id),
-  legacyPresets: Object.keys(LEGACY_PRESET_MAP || {}),
-  compose,
+  edit,
+  text,
   fitting,
   rejects,
 }
@@ -246,6 +191,6 @@ const payload = {
 fs.mkdirSync(OUT_DIR, { recursive: true })
 fs.writeFileSync(OUT_FILE, JSON.stringify(payload, null, 2) + '\n')
 console.log(
-  `wrote ${compose.length} compose + ${fitting.length} fitting + ${rejects.length} reject vectors ` +
+  `wrote ${edit.length} edit + ${text.length} text + ${fitting.length} fitting + ${rejects.length} reject vectors ` +
     `to ${path.relative(process.cwd(), OUT_FILE)}`,
 )

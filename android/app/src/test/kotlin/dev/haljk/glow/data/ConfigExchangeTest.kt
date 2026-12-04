@@ -10,10 +10,14 @@ import org.junit.Test
 /**
  * The configuration file, as specified by `dsh/docs/CONFIG-EXCHANGE.md`.
  *
- * Both ends read the same file, so the tests here are the contract, not taste: the nine
- * settings, the truncate-before-validate rule for favourites, the two shapes of "bad
- * address", and a whole-replacement import that falls back to the default for anything the
- * file leaves out.
+ * Both ends read the same file, so the tests here are the contract, not taste: the settings
+ * this build still has, the truncate-before-validate rule for favourites, the two shapes of
+ * "bad address", and a whole-replacement import that falls back to the default for anything
+ * the file leaves out.
+ *
+ * The three prompt-assistant keys (`llmBaseUrl`, `llmModel`, `llmTimeoutMs`) are gone from
+ * this end. A file that still carries them stays readable: unknown keys are ignored, exactly
+ * as the contract says.
  */
 class ConfigExchangeTest {
 
@@ -34,15 +38,12 @@ class ConfigExchangeTest {
     }
 
     @Test
-    fun `an export carries the nine settings and the favourites, with no output directory`() {
+    fun `an export carries this end's settings and the favourites, with no output directory`() {
         val settings = Settings(
             imageApiMode = Settings.MODE_SYNC,
             imageBaseUrl = "http://100.99.63.62:9742",
             imageSyncBaseUrl = "http://100.99.63.62:9741",
-            llmBaseUrl = "http://100.99.63.62:9730",
-            llmModel = "minimax-h3-image",
             imageTimeoutSeconds = 600,
-            llmTimeoutSeconds = 120,
             keepReferenceCopies = false,
         )
         val favorites = listOf(
@@ -55,10 +56,9 @@ class ConfigExchangeTest {
         assertEquals("glow-config", exported.getString("format"))
         assertEquals(1, exported.getInt("version"))
         assertEquals("android", exported.getString("source"))
-        assertEquals(9, exported.getJSONObject("settings").length())
+        assertEquals(6, exported.getJSONObject("settings").length())
         assertEquals("", exported.getJSONObject("settings").getString("outputDir"))
         assertEquals(600_000, exported.getJSONObject("settings").getInt("imageTimeoutMs"))
-        assertEquals(120_000, exported.getJSONObject("settings").getInt("llmTimeoutMs"))
         val saved = exported.getJSONArray("favorites")
         assertEquals(2, saved.length())
         assertEquals("image2image", saved.getJSONObject(0).getString("mode"))
@@ -72,11 +72,8 @@ class ConfigExchangeTest {
         assertEquals(Settings.MODE_QUEUE, imported.settings.imageApiMode)
         assertEquals("http://100.99.63.62:9742", imported.settings.imageBaseUrl)
         assertEquals("http://100.99.63.62:9741", imported.settings.imageSyncBaseUrl)
-        assertEquals("http://100.99.63.62:9730", imported.settings.llmBaseUrl)
-        assertEquals("minimax-h3-image", imported.settings.llmModel)
         // Milliseconds in the file, seconds in the app.
         assertEquals(600, imported.settings.imageTimeoutSeconds)
-        assertEquals(120, imported.settings.llmTimeoutSeconds)
         assertEquals(false, imported.settings.keepReferenceCopies)
         assertEquals(0, imported.truncated)
     }
@@ -87,26 +84,19 @@ class ConfigExchangeTest {
 
         assertEquals(Settings.MODE_QUEUE, imported.settings.imageApiMode)
         assertEquals(Settings.DEFAULT_IMAGE_URL, imported.settings.imageBaseUrl)
-        assertEquals(Settings.DEFAULT_LLM_MODEL, imported.settings.llmModel)
-        // The contract's default for a missing timeout is 1800 s / 180 s.
+        assertEquals(Settings.DEFAULT_SYNC_URL, imported.settings.imageSyncBaseUrl)
+        // The contract's default for a missing timeout is 1800 s.
         assertEquals(1800, imported.settings.imageTimeoutSeconds)
-        assertEquals(180, imported.settings.llmTimeoutSeconds)
         assertTrue("no favourites key means none", imported.favorites.isEmpty())
     }
 
     @Test
     fun `out of range timeouts are clamped to the documented bounds`() {
-        val tiny = ConfigExchange.parse(
-            file(settings = """{"imageTimeoutMs":1,"llmTimeoutMs":1}"""),
-        )
+        val tiny = ConfigExchange.parse(file(settings = """{"imageTimeoutMs":1}"""))
         assertEquals(60, tiny.settings.imageTimeoutSeconds)
-        assertEquals(10, tiny.settings.llmTimeoutSeconds)
 
-        val huge = ConfigExchange.parse(
-            file(settings = """{"imageTimeoutMs":999999999,"llmTimeoutMs":999999999}"""),
-        )
+        val huge = ConfigExchange.parse(file(settings = """{"imageTimeoutMs":999999999}"""))
         assertEquals(7200, huge.settings.imageTimeoutSeconds)
-        assertEquals(600, huge.settings.llmTimeoutSeconds)
     }
 
     @Test
@@ -166,15 +156,15 @@ class ConfigExchangeTest {
     @Test
     fun `a broken url says whether it is not an address or the wrong protocol`() {
         val notAnAddress = assertThrows(ConfigRejected::class.java) {
-            ConfigExchange.parse(file(settings = """{"llmBaseUrl":"nope"}"""))
+            ConfigExchange.parse(file(settings = """{"imageBaseUrl":"nope"}"""))
         }
         assertTrue(notAnAddress.message!!.contains("不合法"))
 
         val wrongProtocol = assertThrows(ConfigRejected::class.java) {
-            ConfigExchange.parse(file(settings = """{"llmBaseUrl":"ftp://192.168.1.2:9739"}"""))
+            ConfigExchange.parse(file(settings = """{"imageBaseUrl":"ftp://192.168.1.2:9742"}"""))
         }
         assertTrue(wrongProtocol.message!!.contains("http 或 https"))
-        assertTrue("the key is named", wrongProtocol.message!!.contains("llmBaseUrl"))
+        assertTrue("the key is named", wrongProtocol.message!!.contains("imageBaseUrl"))
     }
 
     @Test
@@ -240,6 +230,7 @@ class ConfigExchangeTest {
         val error = assertThrows(ConfigRejected::class.java) { ConfigExchange.parse(file) }
         assertTrue(error.message!!.contains("应为列表"))
     }
+
     @Test
     fun `a file the plugin actually wrote is accepted as it stands`() {
         // Recorded from `dsh/index.js` buildConfigExport, not hand-written: the point is
@@ -253,8 +244,9 @@ class ConfigExchangeTest {
 
         assertEquals("queue", imported.settings.imageApiMode)
         assertEquals("http://100.99.63.62:9742", imported.settings.imageBaseUrl)
-        assertEquals("minimax-h3-image", imported.settings.llmModel)
+        assertEquals("http://100.99.63.62:9741", imported.settings.imageSyncBaseUrl)
         assertEquals(600, imported.settings.imageTimeoutSeconds)
+        assertTrue("the copy setting travels", imported.settings.keepReferenceCopies)
         assertEquals("dsh", imported.source)
         assertEquals("2026-12-03T19:05:00.000Z", imported.exportedAt)
         // The unnamed entry arrives under its own first words; the wording is untouched.
@@ -263,17 +255,15 @@ class ConfigExchangeTest {
         assertEquals(Favorite.MODE_EDIT, imported.favorites[0].mode)
         assertEquals(Favorite.MODE_TEXT, imported.favorites[1].mode)
     }
+
     private companion object {
         const val DEFAULT_SETTINGS = """
             {
               "imageApiMode": "queue",
               "imageBaseUrl": "http://100.99.63.62:9742",
               "imageSyncBaseUrl": "http://100.99.63.62:9741",
-              "llmBaseUrl": "http://100.99.63.62:9730",
-              "llmModel": "minimax-h3-image",
               "outputDir": "D:\\\\图片\\\\glow",
               "imageTimeoutMs": 600000,
-              "llmTimeoutMs": 120000,
               "keepReferenceCopies": false
             }
         """

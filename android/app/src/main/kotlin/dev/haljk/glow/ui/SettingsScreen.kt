@@ -105,10 +105,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
     var mode by remember(current) { mutableStateOf(current.imageApiMode) }
     var imageUrl by remember(current) { mutableStateOf(current.imageBaseUrl) }
     var syncUrl by remember(current) { mutableStateOf(current.imageSyncBaseUrl) }
-    var llmUrl by remember(current) { mutableStateOf(current.llmBaseUrl) }
-    var model by remember(current) { mutableStateOf(current.llmModel) }
     var imageTimeout by remember(current) { mutableStateOf(current.imageTimeoutSeconds.toString()) }
-    var llmTimeout by remember(current) { mutableStateOf(current.llmTimeoutSeconds.toString()) }
     var keepRefs by remember(current) { mutableStateOf(current.keepReferenceCopies) }
     var host by remember(current) { mutableStateOf(hostFrom(current.imageBaseUrl)) }
     var advancedOpen by remember { mutableStateOf(false) }
@@ -163,7 +160,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                 Column {
                     if (configConfirm) {
                         Text(
-                            "导入是整体替换，不是合并：本机的 9 项设置与全部常用提示词会被这份文件顶掉，" +
+                            "导入是整体替换，不是合并：本机的出图设置与全部常用提示词会被这份文件顶掉，" +
                                 "换完不能撤回。",
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -177,8 +174,6 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                         Text("出图方式：${preview.settings.imageApiMode}", style = MaterialTheme.typography.bodyMedium)
                         Text("队列地址：${preview.settings.imageBaseUrl}", style = MaterialTheme.typography.bodyMedium)
                         Text("直连地址：${preview.settings.imageSyncBaseUrl}", style = MaterialTheme.typography.bodyMedium)
-                        Text("提示词服务：${preview.settings.llmBaseUrl}", style = MaterialTheme.typography.bodyMedium)
-                        Text("模型：${preview.settings.llmModel}", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "常用提示词：${preview.favorites.size} 条" +
                                 if (preview.truncated > 0) "（其余 ${preview.truncated} 条超过上限，不会进来）" else "",
@@ -186,7 +181,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "导入是整体替换，会覆盖本机这 9 项设置与全部常用提示词。保存目录与「直发模式」不受影响。",
+                            "导入是整体替换，会覆盖本机这 5 项出图设置与全部常用提示词。",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -212,7 +207,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
         )
     }
 
-    LaunchedEffect(vm.probing, vm.imageProbe, vm.llmProbe) {
+    LaunchedEffect(vm.probing, vm.imageProbe) {
         if (awaitingProbe && !vm.probing) {
             awaitingProbe = false
             savedAt = System.currentTimeMillis()
@@ -223,15 +218,8 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
         imageApiMode = mode,
         imageBaseUrl = imageUrl,
         imageSyncBaseUrl = syncUrl,
-        llmBaseUrl = llmUrl,
-        llmModel = model,
         imageTimeoutSeconds = imageTimeout.toIntOrNull() ?: current.imageTimeoutSeconds,
-        llmTimeoutSeconds = llmTimeout.toIntOrNull() ?: current.llmTimeoutSeconds,
         keepReferenceCopies = keepRefs,
-        // No longer edited here: the switch lives next to the instruction field, where
-        // the decision is actually made. The value still has to travel through this
-        // copy, or saving any other setting would reset it.
-        rawInstruction = current.rawInstruction,
     )
 
     Scaffold(
@@ -265,7 +253,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                     .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
             ) {
                 Text(
-                    "阁楼自己不出图，它把活儿交给这两台服务。填你在手机上能访问到的地址。",
+                    "阁楼自己不出图，它把活儿交给这台服务。填你在手机上能访问到的地址。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp),
@@ -277,7 +265,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
         GlowCard {
             SectionHeader(
                 title = "配置导出 / 导入",
-                hint = "9 项设置与常用提示词存成一个文件，换设备时整份装回去",
+                hint = "出图设置与常用提示词存成一个文件，换设备时整份装回去",
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -301,8 +289,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "导入是整体替换：本机这 9 项设置与常用提示词会被文件里的顶掉，换完不能撤回。" +
-                    "保存目录与「直发模式」不受影响。",
+                "导入是整体替换：本机这 5 项出图设置与常用提示词会被文件里的顶掉，换完不能撤回。",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -342,12 +329,11 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                         { value ->
                             host = value
                             imageUrl = replaceHost(imageUrl, value)
-                            llmUrl = replaceHost(llmUrl, value)
                         },
                         hostFrom(Settings.DEFAULT_IMAGE_URL),
                     )
                     Text(
-                        "端口会自动带上；出图与写作助手都在这一台机器上，填一个地址就够。",
+                        "端口会自动带上；出图服务在这台机器上，填一个地址就够。",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
@@ -367,7 +353,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                         )
                         if (!advancedOpen) {
                             Text(
-                                "队列/同步模式、两个端口、回退地址与模型名",
+                                "队列/同步模式、两个端口与回退地址",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(bottom = 10.dp),
@@ -420,38 +406,18 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                             if (mode == Settings.MODE_QUEUE) Settings.DEFAULT_SYNC_URL else Settings.DEFAULT_IMAGE_URL,
                         )
                         Spacer(Modifier.height(10.dp))
-                        Field("提示词服务地址", llmUrl, { llmUrl = it }, Settings.DEFAULT_LLM_URL)
-                        Spacer(Modifier.height(10.dp))
-                        Field("模型名（一般不用改）", model, { model = it }, Settings.DEFAULT_LLM_MODEL)
-                        Text(
-                            "写作助手只认这一个模型名，写别的会被当成仓库名。",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
                     }
                 }
 
                 GroupTitle("等待时长")
                 GlowCard {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Field(
-                            "出图最长（秒）",
-                            imageTimeout,
-                            { imageTimeout = it.filter { ch -> ch.isDigit() } },
-                            "900",
-                            numeric = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Field(
-                            "助手最长（秒）",
-                            llmTimeout,
-                            { llmTimeout = it.filter { ch -> ch.isDigit() } },
-                            "180",
-                            numeric = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    Field(
+                        "出图最长（秒）",
+                        imageTimeout,
+                        { imageTimeout = it.filter { ch -> ch.isDigit() } },
+                        "900",
+                        numeric = true,
+                    )
                     Text(
                         "排队模式不按这个时间掐断：任务会一直等到服务端给出结果或失败。这个上限只管同步模式的单次请求。",
                         style = MaterialTheme.typography.labelMedium,
@@ -459,12 +425,6 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
-
-                // 精修与合成 normally get the preset sentence, one sentence per reference
-                // photo and the protection clause wrapped around what the user wrote.
-                // The switch for the user who already wrote the whole instruction now
-                // lives next to that instruction field on the workbench, not here: it is
-                // a decision about this one picture, not a machine setting.
 
                 GroupTitle("本地存储")
                 GlowCard {
@@ -517,10 +477,9 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                 )
 
                 // Order follows the reading: what happened (feedback), where it happened
-                // (two status rows with their endpoints), then the manual action. Stacking
+                // (the status row with its endpoint), then the manual action. Stacking
                 // the button between them switched alignment twice in 59px.
                 ProbeRow("出图服务", vm.imageProbe, vm.settings.imageEndpoint, vm.probing)
-                ProbeRow("提示词服务", vm.llmProbe, vm.settings.llmEndpoint, vm.probing)
 
                 // Greyed out, label unchanged: during a probe the progress belongs to the
                 // feedback line and the two status rows, not to a second purple "testing"
@@ -581,10 +540,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                     mode = defaults.imageApiMode
                     imageUrl = defaults.imageBaseUrl
                     syncUrl = defaults.imageSyncBaseUrl
-                    llmUrl = defaults.llmBaseUrl
-                    model = defaults.llmModel
                     imageTimeout = defaults.imageTimeoutSeconds.toString()
-                    llmTimeout = defaults.llmTimeoutSeconds.toString()
                     keepRefs = defaults.keepReferenceCopies
                     vm.saveSettings(defaults)
                 }) { Text("恢复默认", color = MaterialTheme.colorScheme.error) }
@@ -599,10 +555,8 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
             PairingConfig(
                 host = current.imageBaseUrl.substringAfter("://").substringBefore(':').substringBefore('/'),
                 imagePort = current.imageBaseUrl.substringAfterLast(':', "9742").takeWhile { it.isDigit() }.toIntOrNull() ?: 9742,
-                helperPort = current.llmBaseUrl.substringAfterLast(':', "9739").takeWhile { it.isDigit() }.toIntOrNull() ?: 9739,
                 legacyPort = current.imageSyncBaseUrl.substringAfterLast(':', "9741").takeWhile { it.isDigit() }.toIntOrNull() ?: 9741,
                 mode = current.imageApiMode,
-                model = current.llmModel,
                 timeout = when {
                     current.imageTimeoutSeconds <= 300 -> "fast"
                     current.imageTimeoutSeconds <= 900 -> "std"
@@ -690,10 +644,8 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
         val changes = listOf(
             Triple("电脑地址", current.imageBaseUrl, url(cfg.imagePort)),
             Triple("出图服务", current.imageBaseUrl, url(cfg.imagePort)),
-            Triple("写作助手", current.llmBaseUrl, url(cfg.helperPort)),
             Triple("回退服务", current.imageSyncBaseUrl, url(cfg.legacyPort)),
             Triple("模式", current.imageApiMode, cfg.mode),
-            Triple("模型", current.llmModel, cfg.model),
         ).distinctBy { it.second to it.third }.filter { it.second != it.third }
         AlertDialog(
             onDismissRequest = { pendingImport = null },
@@ -715,9 +667,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                         current.copy(
                             imageApiMode = cfg.mode,
                             imageBaseUrl = url(cfg.imagePort),
-                            llmBaseUrl = url(cfg.helperPort),
                             imageSyncBaseUrl = url(cfg.legacyPort),
-                            llmModel = cfg.model,
                         ),
                     )
                     pendingImport = null
@@ -842,17 +792,13 @@ private fun ProbeRow(
 private fun SaveFeedback(vm: GlowViewModel, saved: Boolean, probing: Boolean) {
     if (!saved) return
     val image = vm.imageProbe
-    val llm = vm.llmProbe
     // The address lives on the status row below, where it is being diagnosed. Keeping it
     // here as well wrapped this line onto a second one ending in an orphan, and repeated
     // "连不上" three times in two lines.
     val (text, color) = when {
         probing -> "已保存，正在测试…" to MaterialTheme.colorScheme.onSurfaceVariant
-        image?.ok == true && llm?.ok == true -> "已保存，两台服务都连上了" to MaterialTheme.glow.success
-        image?.ok == false && llm?.ok == false ->
-            "已保存，但两台服务都连不上" to MaterialTheme.colorScheme.error
+        image?.ok == true -> "已保存，出图服务连上了" to MaterialTheme.glow.success
         image?.ok == false -> "已保存，但出图服务连不上" to MaterialTheme.colorScheme.error
-        llm?.ok == false -> "已保存，但提示词服务连不上" to MaterialTheme.colorScheme.error
         else -> "已保存" to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Text(

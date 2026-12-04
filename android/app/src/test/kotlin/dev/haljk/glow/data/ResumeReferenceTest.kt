@@ -26,13 +26,12 @@ class ResumeReferenceTest {
 
     private fun edit(resumeRemoteId: String = "") = JobRequest(
         mode = JobRequest.MODE_EDIT,
-        prompt = "把<Picture 1>的背景换成咖啡馆",
+        prompt = "把图1的背景换成咖啡馆",
         note = "换个背景",
-        presetId = "bg-replace",
         size = "1024x1024",
         seed = 42L,
         count = 1,
-        referenceUris = listOf("content://media/1", "content://media/2"),
+        referenceUris = listOf("content://media/1"),
         summary = "精修 · 1 张",
         resumeRemoteId = resumeRemoteId,
     )
@@ -56,7 +55,6 @@ class ResumeReferenceTest {
             mode = JobRequest.MODE_TEXT,
             prompt = "海边的日落，宽幅",
             note = "日落",
-            presetId = "",
             size = "1024x1024",
             seed = 7L,
             count = 2,

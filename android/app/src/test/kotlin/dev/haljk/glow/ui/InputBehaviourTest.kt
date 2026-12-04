@@ -50,22 +50,24 @@ class InputBehaviourTest {
     fun `typing enables the primary action`() {
         val vm = launch()
         // Disabled while there is nothing to send.
-        compose.onNodeWithText("先写一句描述，或点「帮我写」").assertExists()
+        compose.onNodeWithText("先写一句描述").assertExists()
 
         compose.onNode(hasSetTextAction()).performTextInput("一盏暖光台灯")
         compose.waitForIdle()
 
         // The hint clears, which only happens when the action becomes available.
-        compose.onNodeWithText("先写一句描述，或点「帮我写」").assertDoesNotExist()
+        compose.onNodeWithText("先写一句描述").assertDoesNotExist()
         org.junit.Assert.assertEquals("一盏暖光台灯", vm.prompt)
     }
 
     @Test
     fun `the add-photo tile is a real target in retouch mode`() {
         launch()
-        compose.onNodeWithText("照片精修").performClick()
+        compose.onNodeWithText("拿一张图精修").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("照片").assertExists()
-        compose.onNodeWithText("① 选一张照片").assertExists()
+        compose.onNodeWithText("先选一张图").assertExists()
+        compose.onNodeWithText("② 想让这张图怎么变").assertExists()
+        // 2.0 removed the preset row; nothing on this card may offer 处理方式 again.
+        compose.onNodeWithText("处理方式").assertDoesNotExist()
     }
 }

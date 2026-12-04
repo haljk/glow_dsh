@@ -40,8 +40,6 @@ class StorageTest {
         // A queued 2K edit can wait before it even starts, so the floor moved up.
         assertEquals(60, Settings(imageTimeoutSeconds = 1).normalised().imageTimeoutSeconds)
         assertEquals(7200, Settings(imageTimeoutSeconds = 99_999).normalised().imageTimeoutSeconds)
-        assertEquals(10, Settings(llmTimeoutSeconds = 0).normalised().llmTimeoutSeconds)
-        assertEquals(600, Settings(llmTimeoutSeconds = 5_000).normalised().llmTimeoutSeconds)
     }
 
     @Test
@@ -51,8 +49,6 @@ class StorageTest {
         val saved = store.save(
             Settings(
                 imageBaseUrl = "http://192.168.1.9:9741",
-                llmBaseUrl = "http://192.168.1.9:9739",
-                llmModel = "default_model",
                 imageTimeoutSeconds = 1200,
                 keepReferenceCopies = false,
             ),
@@ -97,12 +93,13 @@ class StorageTest {
             mode = JobRequest.MODE_EDIT,
             prompt = "把背景换成海边日落；其余不变。",
             note = "海边日落",
-            presetId = "bg-replace",
             size = "1024x1024",
             seed = 42L,
             count = 1,
-            referenceUris = listOf("content://media/1", "content://media/2"),
+            referenceUris = listOf("content://media/1"),
             summary = "精修 · 把背景换成海边日落…",
+            scenario = ResultScenario.RETOUCH,
+            refRoles = listOf("subject"),
         )
         val restored = JobRequest.fromJson(request.toJson())
         assertNotNull(restored)
@@ -136,25 +133,28 @@ class StorageTest {
             pngBytes = pngBytes(1024, 768),
             prompt = "一条指令",
             note = "备注",
-            presetId = "bg-replace",
             seed = 7L,
             width = 1024,
             height = 768,
             seconds = 220.0,
             revisedPrompt = "模型改写",
-            referenceBytes = listOf(pngBytes(), pngBytes()),
+            referenceBytes = listOf(pngBytes()),
             keepReferenceCopies = true,
+            isEditResult = true,
+            scenario = ResultScenario.RETOUCH,
+            refRoles = listOf("subject"),
         )
         assertTrue(File(dir, item.name).isFile)
         assertTrue(File(dir, "20261122-101010-7.json").isFile)
-        assertEquals(2, item.refFiles.size)
+        assertEquals(1, item.refFiles.size)
         assertTrue(File(dir, item.refFiles[0]).isFile)
 
         val listed = store.list(archived = false)
         assertEquals(1, listed.size)
         assertEquals("备注", listed[0].note)
         assertEquals(1024, listed[0].width)
-        assertEquals("bg-replace", listed[0].presetId)
+        assertEquals("the sidecar keeps which mode made it", ResultScenario.RETOUCH, listed[0].scenario)
+        assertEquals("and the job each copy was given", listOf("subject"), listed[0].refRoles)
         assertEquals(220.0, listed[0].seconds, 0.001)
     }
 
@@ -163,7 +163,7 @@ class StorageTest {
         val dir = temp.newFolder("archive")
         val store = GalleryStore(dir).also { it.ensureDir() }
         val item = store.save(
-            "x-1", pngBytes(), "p", "", "", 1L, 64, 48, 10.0, "", emptyList(), keepReferenceCopies = false,
+            "x-1", pngBytes(), "p", "", 1L, 64, 48, 10.0, "", emptyList(), keepReferenceCopies = false,
         )
         store.setArchived(item.name, true)
 
@@ -182,7 +182,7 @@ class StorageTest {
         val dir = temp.newFolder("delete")
         val store = GalleryStore(dir).also { it.ensureDir() }
         val item = store.save(
-            "y-2", pngBytes(), "p", "", "", 2L, 64, 48, 10.0, "", listOf(pngBytes()), keepReferenceCopies = true,
+            "y-2", pngBytes(), "p", "", 2L, 64, 48, 10.0, "", listOf(pngBytes()), keepReferenceCopies = true,
         )
         assertTrue(store.delete(item.name))
         assertFalse(File(dir, item.name).exists())
@@ -195,7 +195,7 @@ class StorageTest {
     fun `favorites file is never mistaken for a result`() {
         val dir = temp.newFolder("mixed")
         val store = GalleryStore(dir).also { it.ensureDir() }
-        store.save("z-3", pngBytes(), "p", "", "", 3L, 64, 48, 1.0, "", emptyList(), keepReferenceCopies = false)
+        store.save("z-3", pngBytes(), "p", "", 3L, 64, 48, 1.0, "", emptyList(), keepReferenceCopies = false)
         FavoriteStore(dir).save("一条常用提示词", "名字")
         assertEquals(1, store.list(archived = false).size)
     }

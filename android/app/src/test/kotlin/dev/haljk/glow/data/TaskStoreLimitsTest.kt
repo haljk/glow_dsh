@@ -74,21 +74,21 @@ class TaskStoreLimitsTest {
     }
 
     @Test
-    fun `a record keeps the round's roles and the verbatim flag`() {
+    fun `a record keeps the round's roles, including ones an older build wrote`() {
         val dir = temp.newFolder("roles")
+        // 2.0 dropped multi-picture edits, so a record can no longer be written with a second
+        // role — but records written before that still say so, and they must not lose it.
         TaskStore(dir).upsert(
             record("t-1", at = 1L).copy(
                 isEdit = true,
                 scenario = "combine",
                 refRoles = listOf("subject", "scene"),
-                verbatim = true,
             ),
         )
 
         val reloaded = requireNotNull(TaskStore(dir).find("t-1"))
-        assertEquals("a 合成 record must not come back as 精修", "combine", reloaded.scenario)
+        assertEquals("an old record must not come back as the wrong scenario", "combine", reloaded.scenario)
         assertEquals(listOf("subject", "scene"), reloaded.refRoles)
-        assertTrue("a resumed edit must keep its verbatim switch", reloaded.verbatim)
     }
 
     @Test

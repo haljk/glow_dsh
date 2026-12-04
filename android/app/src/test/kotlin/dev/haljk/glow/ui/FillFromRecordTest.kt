@@ -19,7 +19,7 @@ import org.robolectric.annotation.Config
  *
  * The point of the feature is that a failed task is not a dead end. The record is the only
  * thing that survives a restart, so what it can and cannot restore is the whole contract:
- * wording, treatment, size and the photos copied with the task — but not the seed, and not a
+ * wording, mode, size and the photo copied with the task — but not the seed, and not a
  * resubmission of the original request.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -33,8 +33,7 @@ class FillFromRecordTest {
         note: String,
         size: String,
         roles: List<String>,
-        presetId: String = "",
-        verbatim: Boolean = false,
+        files: List<String> = emptyList(),
     ) = TaskRecord(
         id = "t-1",
         createdAt = 1L,
@@ -42,35 +41,38 @@ class FillFromRecordTest {
         status = TaskRecord.STATUS_FAILED,
         note = note,
         prompt = "拼好的整段指令",
-        presetId = presetId,
         size = size,
         scenario = scenario,
         isEdit = scenario != ResultScenario.TEXT,
         refRoles = roles,
-        verbatim = verbatim,
-        referenceFiles = listOf("ref-1.png", "ref-2.png"),
+        referenceFiles = files,
     )
 
     @Test
-    fun `a failed edit comes back with its treatment, wording and photos`() {
+    fun `a failed edit comes back with its wording and its photo`() {
         val app = app()
         val tasks = TaskStore(File(app.filesDir, "tasks"))
         val dir = File(File(app.filesDir, "tasks"), "t-1").apply { mkdirs() }
         File(dir, "ref-1.png").writeBytes(ByteArray(24))
-        File(dir, "ref-2.png").writeBytes(ByteArray(24))
-        tasks.upsert(record(ResultScenario.RETOUCH, "换成咖啡馆背景", "896x1216", listOf("subject", "background"), "bg-replace"))
+        tasks.upsert(
+            record(
+                ResultScenario.RETOUCH,
+                "换成咖啡馆背景",
+                "896x1216",
+                listOf("subject"),
+                files = listOf("ref-1.png"),
+            ),
+        )
 
         val vm = GlowViewModel(app)
         vm.fillFromRecord(requireNotNull(tasks.find("t-1")))
 
         assertEquals(Scenario.RETOUCH, vm.scenario)
         assertEquals("换成咖啡馆背景", vm.prompt)
-        assertEquals("bg-replace", vm.presetId)
         assertTrue("an edit keeps following its photo", vm.autoSize)
         assertEquals(Density.NORMAL, vm.quality)
-        assertEquals(2, vm.refs.size)
+        assertEquals(1, vm.refs.size)
         assertEquals(Role.SUBJECT, vm.refs[0].role)
-        assertEquals(Role.BACKGROUND, vm.refs[1].role)
         assertEquals("a redo never replays the seed", "", vm.seedText)
     }
 
@@ -93,13 +95,47 @@ class FillFromRecordTest {
     fun `a record with no copies left still restores the words`() {
         val app = app()
         val tasks = TaskStore(File(app.filesDir, "tasks"))
-        tasks.upsert(record(ResultScenario.COMBINE, "把图1的人放进图2的街道", "1536x864", listOf("subject", "background")))
+        tasks.upsert(record(ResultScenario.RETOUCH, "去掉右下角的日期", "1536x864", listOf("subject")))
 
         val vm = GlowViewModel(app)
         vm.fillFromRecord(requireNotNull(tasks.find("t-1")))
 
-        assertEquals(Scenario.COMBINE, vm.scenario)
-        assertEquals("把图1的人放进图2的街道", vm.prompt)
+        assertEquals(Scenario.RETOUCH, vm.scenario)
+        assertEquals("去掉右下角的日期", vm.prompt)
         assertTrue("nothing to restore, and nothing invented", vm.refs.isEmpty())
+    }
+
+    /**
+     * A 合成 record kept several photos. 精修 takes one, so exactly one comes back and the
+     * other is named in the notice instead of silently joined to the form.
+     */
+    @Test
+    fun `a retired 合成 record comes back as one picture and says what was dropped`() {
+        val app = app()
+        val tasks = TaskStore(File(app.filesDir, "tasks"))
+        val dir = File(File(app.filesDir, "tasks"), "t-1").apply { mkdirs() }
+        File(dir, "ref-1.png").writeBytes(ByteArray(24))
+        File(dir, "ref-2.png").writeBytes(ByteArray(24))
+        tasks.upsert(
+            record(
+                "combine",
+                "把图1的人放进图2的街道",
+                "1536x864",
+                listOf("subject", "background"),
+                files = listOf("ref-1.png", "ref-2.png"),
+            ),
+        )
+
+        val vm = GlowViewModel(app)
+        vm.fillFromRecord(requireNotNull(tasks.find("t-1")))
+
+        assertEquals(Scenario.RETOUCH, vm.scenario)
+        assertEquals("把图1的人放进图2的街道", vm.prompt)
+        assertEquals(1, vm.refs.size)
+        assertEquals(Role.SUBJECT, vm.refs[0].role)
+        assertEquals(
+            "已把当时的要求填回工作台；另外 1 张没填回来（精修只用一张图）",
+            vm.message,
+        )
     }
 }

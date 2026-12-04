@@ -23,10 +23,10 @@ import org.robolectric.annotation.Config
 /**
  * Bringing a finished result back into the next round.
  *
- * 按这张重做 restores the wording, the size and the photos with the jobs they were given.
- * The seed deliberately stays empty (DSH §9.2): carrying it would faithfully draw the
- * rejected picture again. 继续改这张 only has to put the picture in as material. Both are
- * checked here against real files, so the "copies are gone" branch is exercised too.
+ * 按这张重做 restores the wording, the size and the picture. The seed deliberately stays
+ * empty (DSH §9.2): carrying it would faithfully draw the rejected picture again.
+ * 继续改这张 only has to put the picture in as material. Both are checked here against real
+ * files, so the "copy is gone" branch is exercised too.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -44,20 +44,18 @@ class RedoTest {
     ): GalleryItem = store.save(
         baseName = name,
         pngBytes = ByteArray(24),
-        prompt = "以 <Picture 1> 为主体……；另外，换成咖啡馆背景；除上述之外一切不变。",
+        prompt = "换成咖啡馆背景",
         note = "换成咖啡馆背景",
-        presetId = "bg-replace",
         seed = 12_345L,
         width = 896,
         height = 1216,
         seconds = 63.0,
         revisedPrompt = "",
-        referenceBytes = listOf(ByteArray(24), ByteArray(24)),
+        referenceBytes = listOf(ByteArray(24)),
         keepReferenceCopies = keepCopies,
         isEditResult = true,
         scenario = ResultScenario.RETOUCH,
-        refRoles = listOf(Role.SUBJECT.id, Role.SCENE.id),
-        verbatim = true,
+        refRoles = listOf(Role.SUBJECT.id),
     )
 
     private fun seedText(store: GalleryStore): GalleryItem = store.save(
@@ -65,7 +63,6 @@ class RedoTest {
         pngBytes = ByteArray(24),
         prompt = "海边的日落，宽幅",
         note = "日落",
-        presetId = "",
         seed = 777L,
         width = 1024,
         height = 1024,
@@ -78,7 +75,7 @@ class RedoTest {
     )
 
     @Test
-    fun `redo puts back the wording, the size and the photos, but not the seed`() {
+    fun `redo puts back the wording, the size and the picture, but not the seed`() {
         val app = app()
         seedEdit(store(app), "a-1")
         val vm = GlowViewModel(app)
@@ -88,17 +85,14 @@ class RedoTest {
         vm.redoWith(item)
 
         assertEquals(Scenario.RETOUCH, vm.scenario)
-        assertEquals("the user's own words, not the composed instruction", "换成咖啡馆背景", vm.prompt)
+        assertEquals("the user's own words, not a composed instruction", "换成咖啡馆背景", vm.prompt)
         assertEquals("a redo must not replay the rejected picture", "", vm.seedText)
-        assertEquals("bg-replace", vm.presetId)
         assertTrue("an edit result keeps following the photo", vm.autoSize)
         assertEquals(Density.NORMAL, vm.quality)
-        assertTrue("the verbatim switch has to come back as it was", vm.settings.rawInstruction)
-        assertEquals(2, vm.refs.size)
+        assertEquals(1, vm.refs.size)
         assertEquals(Role.SUBJECT, vm.refs[0].role)
-        assertEquals(Role.SCENE, vm.refs[1].role)
-        assertTrue("the photos are handed back as local files", vm.refs.all { it.uri.startsWith("file://") })
-        assertTrue("and they exist", vm.refs.all { File(java.net.URI(it.uri)).isFile })
+        assertTrue("the photo is handed back as a local file", vm.refs[0].uri.startsWith("file://"))
+        assertTrue("and it exists", File(java.net.URI(vm.refs[0].uri)).isFile)
     }
 
     @Test
@@ -121,12 +115,12 @@ class RedoTest {
     }
 
     @Test
-    fun `redo with no copies in hand says so and leaves the attached photos alone`() {
+    fun `redo with no copy in hand says so and leaves the attached photo alone`() {
         val app = app()
         seedEdit(store(app), "c-1", keepCopies = false)
         val vm = GlowViewModel(app)
         vm.refreshGallery()
-        vm.addRefs(listOf("content://what-the-user-picked"))
+        vm.pickRef(listOf("content://what-the-user-picked"))
         val item = requireNotNull(vm.activeItems.firstOrNull { it.name == "c-1.png" })
 
         vm.redoWith(item)
@@ -134,28 +128,43 @@ class RedoTest {
         assertEquals("the user's own photo must survive a failed restore", 1, vm.refs.size)
         assertEquals("content://what-the-user-picked", vm.refs.single().uri)
         assertTrue(
-            "it has to say the photos need picking again, not pretend it worked",
+            "it has to say the photo needs picking again, not pretend it worked",
             vm.message.orEmpty().contains("照片需要你重新选一次"),
         )
     }
 
     @Test
-    fun `redo with one copy missing reports how many are still missing`() {
+    fun `redo reports a copy the new rule leaves out`() {
         val app = app()
+        // An old 合成-style result: two copies on disk, but 精修 takes one.
         val store = store(app)
-        seedEdit(store, "d-1")
+        store.save(
+            baseName = "d-1",
+            pngBytes = ByteArray(24),
+            prompt = "把图1的人放进图2的街道",
+            note = "把图1的人放进图2的街道",
+            seed = 1L,
+            width = 896,
+            height = 1216,
+            seconds = 1.0,
+            revisedPrompt = "",
+            referenceBytes = listOf(ByteArray(24), ByteArray(24)),
+            keepReferenceCopies = true,
+            isEditResult = true,
+            scenario = "combine",
+            refRoles = listOf(Role.SUBJECT.id, Role.SCENE.id),
+        )
         val vm = GlowViewModel(app)
         vm.refreshGallery()
         val item = requireNotNull(vm.activeItems.firstOrNull { it.name == "d-1.png" })
         assertEquals(2, item.refFiles.size)
-        // One of the two copies is gone; the record still lists both.
-        File(File(app.filesDir, "gallery"), item.refFiles[1]).delete()
 
         vm.redoWith(item)
 
-        assertEquals("only the copy that still exists", 1, vm.refs.size)
+        assertEquals("only one picture comes back", 1, vm.refs.size)
+        assertEquals(Role.SUBJECT, vm.refs.single().role)
         assertEquals(
-            "已取回 1 张参考图，还差 1 张需要你重新选",
+            "已把当时的要求、参考图、尺寸填回来（编号不沿用）；另外 1 张没填回来（精修只用一张图）",
             vm.message,
         )
     }
@@ -174,14 +183,30 @@ class RedoTest {
         assertEquals(1, vm.refs.size)
         assertEquals(Role.SUBJECT, vm.refs.single().role)
         assertTrue(vm.refs.single().uri.startsWith("file://"))
-        assertEquals("已作为素材加入，可以继续在这张图上改", vm.message)
+        assertEquals("已作为素材加入，可以在这张图上改", vm.message)
+    }
+
+    @Test
+    fun `continue editing replaces the photo already in hand`() {
+        val app = app()
+        seedText(store(app))
+        val vm = GlowViewModel(app)
+        vm.refreshGallery()
+        vm.pickRef(listOf("content://what-the-user-picked"))
+        val item = requireNotNull(vm.activeItems.firstOrNull { it.name == "b-1.png" })
+
+        vm.continueEditing(item)
+
+        assertEquals("still one picture", 1, vm.refs.size)
+        assertTrue(vm.refs.single().uri.startsWith("file://"))
+        assertEquals("已换成这张图，可以继续改", vm.message)
     }
 
     @Test
     fun `a missing copy falls back to the one kept with the task`() {
         val app = app()
         val item0 = seedEdit(store(app), "e-1")
-        // The task that produced it, with its own copies taken at submit time.
+        // The task that produced it, with its own copy taken at submit time.
         val tasks = TaskStore(File(app.filesDir, "tasks"))
         tasks.upsert(
             TaskRecord(
@@ -192,17 +217,16 @@ class RedoTest {
                 status = TaskRecord.STATUS_DONE,
                 resultNames = listOf(item0.name),
                 isEdit = true,
-                refRoles = listOf(Role.SUBJECT.id, Role.SCENE.id),
+                refRoles = listOf(Role.SUBJECT.id),
             ),
         )
         val taskDir = File(File(app.filesDir, "tasks"), "t-1").apply { mkdirs() }
         File(taskDir, "ref-1.png").writeBytes(ByteArray(24))
-        File(taskDir, "ref-2.png").writeBytes(ByteArray(24))
 
         val vm = GlowViewModel(app)
         vm.refreshGallery()
         val item = requireNotNull(vm.activeItems.firstOrNull { it.name == "e-1.png" })
-        // Both gallery copies are gone; the task kept the same photos by position.
+        // The gallery copy is gone; the task kept the same photo by position.
         item.refFiles.forEach {
             val copy = File(File(app.filesDir, "gallery"), it)
             assertTrue("the copy should exist before we delete it: ${copy.path}", copy.isFile)
@@ -211,39 +235,35 @@ class RedoTest {
 
         vm.redoWith(item)
 
-        assertEquals(2, vm.refs.size)
+        assertEquals(1, vm.refs.size)
         assertTrue(
             // Percent-encoded and backslash-separated on Windows: compare a normalised path
             // rather than the raw URI string.
-            "the copies come from the task directory, got ${vm.refs.map { it.uri }}",
-            vm.refs.all {
-                java.net.URI(it.uri).path.replace('\\', '/').contains("/tasks/t-1/")
-            },
+            "the copy comes from the task directory, got ${vm.refs.map { it.uri }}",
+            java.net.URI(vm.refs[0].uri).path.replace('\\', '/').contains("/tasks/t-1/"),
         )
         assertEquals(Role.SUBJECT, vm.refs[0].role)
-        assertEquals(Role.SCENE, vm.refs[1].role)
     }
 
     @Test
-    fun `roles come back from the task record when the result kept no copies`() {
+    fun `the role comes back from the task record when the result kept no copy`() {
         val app = app()
-        // A 合成-style result whose copies were never kept (「保留参考图副本」 off).
+        // A result whose copy was never kept (「保留参考图副本」 off).
         val item0 = store(app).save(
             baseName = "f-1",
             pngBytes = ByteArray(24),
             prompt = "p",
             note = "n",
-            presetId = "",
             seed = 1L,
             width = 1024,
             height = 1024,
             seconds = 1.0,
             revisedPrompt = "",
-            referenceBytes = listOf(ByteArray(24), ByteArray(24)),
+            referenceBytes = listOf(ByteArray(24)),
             keepReferenceCopies = false,
             isEditResult = true,
-            scenario = ResultScenario.COMBINE,
-            refRoles = listOf(Role.SUBJECT.id, Role.STYLE.id),
+            scenario = ResultScenario.RETOUCH,
+            refRoles = listOf(Role.OUTFIT.id),
         )
         val tasks = TaskStore(File(app.filesDir, "tasks"))
         tasks.upsert(
@@ -254,14 +274,13 @@ class RedoTest {
                 status = TaskRecord.STATUS_DONE,
                 resultNames = listOf(item0.name),
                 isEdit = true,
-                scenario = ResultScenario.COMBINE,
-                refRoles = listOf(Role.SUBJECT.id, Role.STYLE.id),
-                referenceFiles = listOf("ref-1.png", "ref-2.png"),
+                scenario = ResultScenario.RETOUCH,
+                refRoles = listOf(Role.OUTFIT.id),
+                referenceFiles = listOf("ref-1.png"),
             ),
         )
         val taskDir = File(File(app.filesDir, "tasks"), "t-2").apply { mkdirs() }
         File(taskDir, "ref-1.png").writeBytes(ByteArray(24))
-        File(taskDir, "ref-2.png").writeBytes(ByteArray(24))
 
         val vm = GlowViewModel(app)
         vm.refreshGallery()
@@ -269,27 +288,24 @@ class RedoTest {
 
         vm.redoWith(item)
 
-        assertEquals(Scenario.COMBINE, vm.scenario)
-        assertEquals(2, vm.refs.size)
-        assertEquals("the jobs come from the record, not from the default", Role.SUBJECT, vm.refs[0].role)
-        assertEquals(Role.STYLE, vm.refs[1].role)
+        assertEquals(Scenario.RETOUCH, vm.scenario)
+        assertEquals(1, vm.refs.size)
+        assertEquals("the role comes from the record, not from a default", Role.OUTFIT, vm.refs[0].role)
     }
 
     @Test
     fun `a request carries its round's conditions through the intent json`() {
         val request = JobRequest(
             mode = JobRequest.MODE_EDIT,
-            prompt = "以 <Picture 1> 为主体……",
+            prompt = "换成咖啡馆背景",
             note = "换成咖啡馆背景",
-            presetId = "bg-replace",
             size = "896x1216",
             seed = 12_345L,
             count = 1,
             referenceUris = listOf("file:///data/user/0/dev.haljk.glow/files/gallery/a-1.ref-1.png"),
             summary = "精修 · 1 张",
-            scenario = ResultScenario.COMBINE,
-            refRoles = listOf(Role.SUBJECT.id, Role.SCENE.id),
-            verbatim = true,
+            scenario = ResultScenario.RETOUCH,
+            refRoles = listOf(Role.SUBJECT.id),
         )
 
         assertEquals(request, JobRequest.fromJson(request.toJson()))

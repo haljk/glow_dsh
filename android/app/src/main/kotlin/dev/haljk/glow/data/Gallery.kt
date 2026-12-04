@@ -13,15 +13,18 @@ import java.util.Locale
  * the two without a migration step.
  */
 /**
- * Which of the three scenarios produced a result.
+ * Which of the two scenarios produced a result.
  *
  * Kept on disk because 「按这张的参数重做」 has to put the user back in the same mode; guessing
- * it from the stored prompt would send a 合成 result back into 精修.
+ * it from the stored prompt would send a 精修 result back into 文生图.
+ *
+ * A third id, `combine` (多图合成), was written by older builds. It is not a scenario any
+ * more, so it reads back through [effective] as 精修 — the closer of the two, and the one
+ * that can still carry a picture.
  */
 object ResultScenario {
     const val TEXT = "text"
     const val RETOUCH = "retouch"
-    const val COMBINE = "combine"
 
     /**
      * The mode to record for a result, tolerating a record that never named one.
@@ -29,12 +32,13 @@ object ResultScenario {
      * An empty value means "unknown": sidecars written before this field existed, and the
      * pending file of a job that was resumed. Falling back to the job's own mode keeps a
      * recovered 精修 result from being remembered as 文生图 — which would make 按这张重做
-     * drop the photos and re-send a composed instruction as a plain description.
-     * 精修 and 合成 cannot be told apart from the flag alone, so an unknown edit is recorded
-     * as 精修: the closer of the two, and the one reachable by a single tap.
+     * drop the photo and re-send a composed instruction as a plain description.
      */
     fun effective(scenario: String, isEdit: Boolean): String = when (scenario) {
-        TEXT, RETOUCH, COMBINE -> scenario
+        TEXT, RETOUCH -> scenario
+        // A record from before 2.0 can still say `combine`. It was an edit with a photo, so
+        // it reads back as the only edit this build has — whatever the flag happens to say.
+        "combine" -> RETOUCH
         else -> if (isEdit) RETOUCH else TEXT
     }
 }
@@ -43,7 +47,6 @@ data class GalleryItem(
     val name: String,
     val prompt: String,
     val note: String,
-    val presetId: String,
     val seed: Long,
     val width: Int,
     val height: Int,
@@ -61,17 +64,15 @@ data class GalleryItem(
      * edit whose copy was deleted; both look like a missing feature.
      */
     val isEdit: Boolean = false,
-    /** text / retouch / combine; see [ResultScenario]. */
+    /** text / retouch; see [ResultScenario]. */
     val scenario: String = ResultScenario.TEXT,
     /**
      * How each reference copy was meant to be used, aligned with [refFiles].
      *
-     * Redoing an edit means putting the same photos back *with the same jobs*; without this
-     * the second photo silently becomes a second 主体 instead of context.
+     * Older results list one role per photo. 精修 now carries a single picture, so a redo
+     * only ever reads the first entry; the rest is kept so old results can still be read.
      */
     val refRoles: List<String> = emptyList(),
-    /** True when the instruction was sent verbatim, so a redo must not wrap it again. */
-    val verbatim: Boolean = false,
 ) {
     val file: File? = null
 
@@ -102,7 +103,6 @@ class GalleryStore(private val directory: File) {
         pngBytes: ByteArray,
         prompt: String,
         note: String,
-        presetId: String,
         seed: Long,
         width: Int,
         height: Int,
@@ -114,7 +114,6 @@ class GalleryStore(private val directory: File) {
         isEditResult: Boolean = referenceBytes.isNotEmpty(),
         scenario: String = ResultScenario.TEXT,
         refRoles: List<String> = emptyList(),
-        verbatim: Boolean = false,
     ): GalleryItem {
         directory.mkdirs()
         val imageName = "$baseName.png"
@@ -133,7 +132,6 @@ class GalleryStore(private val directory: File) {
             name = imageName,
             prompt = prompt,
             note = note,
-            presetId = presetId,
             seed = seed,
             width = width,
             height = height,
@@ -146,7 +144,6 @@ class GalleryStore(private val directory: File) {
             queueJobId = queueJobId,
             scenario = scenario,
             refRoles = refRoles,
-            verbatim = verbatim,
         )
         writeSidecar(item)
         return item
@@ -156,7 +153,6 @@ class GalleryStore(private val directory: File) {
         val json = JSONObject().apply {
             put("prompt", item.prompt)
             put("note", item.note)
-            put("presetId", item.presetId)
             put("seed", item.seed)
             put("width", item.width)
             put("height", item.height)
@@ -168,7 +164,6 @@ class GalleryStore(private val directory: File) {
         put("isEdit", item.isEdit)
         put("scenario", item.scenario)
         put("refRoles", JSONArray(item.refRoles))
-        put("verbatim", item.verbatim)
             put("queueJobId", item.queueJobId)
         }
         File(directory, sidecarName(item.name)).writeText(json.toString(2))
@@ -246,7 +241,6 @@ class GalleryStore(private val directory: File) {
             name = name,
             prompt = promptText,
             note = json?.optString("note", "") ?: "",
-            presetId = json?.optString("presetId", "") ?: "",
             seed = json?.optLong("seed", 0L) ?: 0L,
             width = json?.optInt("width", width) ?: width,
             height = json?.optInt("height", height) ?: height,
@@ -264,7 +258,6 @@ class GalleryStore(private val directory: File) {
             refRoles = json?.optJSONArray("refRoles")?.let { array ->
                 buildList { for (i in 0 until array.length()) add(array.optString(i)) }
             } ?: emptyList(),
-            verbatim = json?.optBoolean("verbatim", false) ?: false,
             revisedPrompt = json?.optString("revisedPrompt", "") ?: "",
             queueJobId = json?.optString("queueJobId", "") ?: "",
         )

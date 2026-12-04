@@ -32,7 +32,6 @@ data class TaskRecord(
     val summary: String = "",
     val note: String = "",
     val prompt: String = "",
-    val presetId: String = "",
     val size: String = "",
     val count: Int = 1,
     val percent: Int = 0,
@@ -50,12 +49,10 @@ data class TaskRecord(
      * written before this flag existed read as false, which is how they were treated.
      */
     val isEdit: Boolean = false,
-    /** text / retouch / combine; empty on records written before it was stored. */
+    /** text / retouch; empty on records written before it was stored. */
     val scenario: String = "",
     /** How each reference copy was meant to be used, aligned with [referenceFiles]. */
     val refRoles: List<String> = emptyList(),
-    /** True when the instruction was sent verbatim, so a redo must not wrap it again. */
-    val verbatim: Boolean = false,
 ) {
     fun encode(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -66,7 +63,6 @@ data class TaskRecord(
         put("summary", summary)
         put("note", note)
         put("prompt", prompt)
-        put("presetId", presetId)
         put("size", size)
         put("count", count)
         put("percent", percent)
@@ -77,7 +73,6 @@ data class TaskRecord(
         put("isEdit", isEdit)
         put("scenario", scenario)
         put("refRoles", JSONArray(refRoles))
-        put("verbatim", verbatim)
     }
 
     companion object {
@@ -105,7 +100,6 @@ data class TaskRecord(
             summary = json.optString("summary", ""),
             note = json.optString("note", ""),
             prompt = json.optString("prompt", ""),
-            presetId = json.optString("presetId", ""),
             size = json.optString("size", ""),
             count = json.optInt("count", 1),
             percent = json.optInt("percent", 0),
@@ -116,7 +110,6 @@ data class TaskRecord(
             isEdit = json.optBoolean("isEdit", false),
             scenario = json.optString("scenario", ""),
             refRoles = json.optJSONArray("refRoles")?.toStringList() ?: emptyList(),
-            verbatim = json.optBoolean("verbatim", false),
         )
 
         private fun JSONArray.toStringList(): List<String> =

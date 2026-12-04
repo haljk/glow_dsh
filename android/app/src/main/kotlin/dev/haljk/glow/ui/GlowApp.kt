@@ -103,10 +103,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import dev.haljk.glow.core.AspectRatio
 import dev.haljk.glow.core.Density
-import dev.haljk.glow.core.Preset
-import dev.haljk.glow.core.Presets
-import dev.haljk.glow.core.Preserve
-import dev.haljk.glow.core.Role
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import dev.haljk.glow.data.Favorite
@@ -197,18 +193,16 @@ private fun WorkbenchScreen(
     onOpenJobs: () -> Unit,
 ) {
     val job by JobRegistry.current.collectAsState()
-    var showPresetSheet by remember { mutableStateOf(false) }
-    var showRoleSheetFor by remember { mutableStateOf<String?>(null) }
     var showInstructionSheet by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(false) }
     var showOutputSheet by remember { mutableStateOf(false) }
     var showFavoriteName by remember { mutableStateOf(false) }
     var favoriteToDelete by remember { mutableStateOf<Favorite?>(null) }
 
+    // 精修 only ever has one picture: picking again replaces it, it never appends.
     val pickImages = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(5),
-    ) { uris ->
-        if (uris.isNotEmpty()) vm.addRefs(uris.map { it.toString() })
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) vm.pickRef(listOf(uri.toString()))
     }
     val requestNotifications = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -224,7 +218,6 @@ private fun WorkbenchScreen(
         if (!snapshot.isActive) vm.onJobFinished()
     }
 
-    val selectedPreset: Preset? = vm.presetId?.let { id -> vm.presets.firstOrNull { it.id == id } }
     val busy = job?.isActive == true
     val blocked = vm.submitBlockedReason()
     // 后台继续 hides the progress surface; a new job shows it again.
@@ -277,7 +270,6 @@ private fun WorkbenchScreen(
                             }
                             ConnectionPill(
                                 imageOk = vm.imageProbe?.ok,
-                                llmOk = vm.llmProbe?.ok,
                                 probing = vm.probing,
                                 onClick = onOpenSettings,
                             )
@@ -349,10 +341,9 @@ private fun WorkbenchScreen(
                                 Spacer(Modifier.height(6.dp))
                             }
                             PrimaryAction(
-                                label = when {
-                                    vm.scenario == Scenario.TEXT -> "生成图片"
-                                    vm.scenario == Scenario.RETOUCH -> "开始精修"
-                                    else -> "开始合成"
+                                label = when (vm.scenario) {
+                                    Scenario.TEXT -> "生成图片"
+                                    Scenario.RETOUCH -> "开始精修"
                                 },
                                 enabled = blocked == null,
                                 busy = false,
@@ -391,117 +382,30 @@ private fun WorkbenchScreen(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     ScenarioRow(current = vm.scenario, compact = compact) { picked ->
                         vm.scenario = picked
-                        if (picked == Scenario.COMBINE) vm.presetId = null
                     }
                 }
 
 
-                if (vm.scenario != Scenario.TEXT) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        GlowCard {
-                            val limit = vm.maxRefs
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    GlowCard {
+                        // 精修 starts with the picture it works on: exactly one, and picking
+                        // again replaces it rather than adding a second.
+                        if (vm.scenario == Scenario.RETOUCH) {
                             SectionHeader(
-                                title = if (vm.scenario == Scenario.RETOUCH) "① 选一张照片" else "① 放入参考图",
-                                hint = if (vm.scenario == Scenario.RETOUCH) {
-                                    "最多 $limit 张；第 1 张是要改的照片"
-                                } else {
-                                    "最多 $limit 张，每张说明用途"
-                                },
-                                action = if (vm.refs.isEmpty()) null else "更换",
-                                onAction = if (vm.refs.isEmpty()) null else {
-                                    { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                                },
+                                title = "① 要修改的这张图",
+                                hint = "只用一张图：再选一次会换掉现在这张，不会多出来一张。",
                             )
-                            RefStrip(
-                                refs = vm.refs,
-                                onAdd = {
+                            RefPicker(
+                                slot = vm.refs.firstOrNull(),
+                                onPick = {
                                     pickImages.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                     )
                                 },
                                 onRemove = { vm.removeRef(it) },
-                                onPickRole = { showRoleSheetFor = it },
-                                showRoles = vm.scenario == Scenario.COMBINE,
-                                rolesEditable = !vm.settings.rawInstruction && vm.scenario != Scenario.RETOUCH,
                             )
+                            Spacer(Modifier.height(14.dp))
                         }
-                    }
-                }
-
-                if (vm.scenario == Scenario.RETOUCH) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        if (vm.settings.rawInstruction) {
-                            // The preset card is hidden rather than left inert: a control
-                            // that can be tapped and changes nothing is worse than absent.
-                            GlowCard {
-                                Text("直发模式：预设这次不参与", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    "下面写清要改什么，写什么就发什么；「图 1」会自动换成出图服务认的写法。",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else {
-                        GlowCard {
-                            SectionHeader(
-                                title = "② 要做什么",
-                                hint = if (selectedPreset == null) "可以跳过，下面直接写要求" else null,
-                                action = if (selectedPreset == null) "选择" else "更换",
-                                onAction = { showPresetSheet = true },
-                            )
-                            if (selectedPreset != null) {
-                                Text(
-                                    "已选：${selectedPreset.label}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    selectedPreset.summary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    "会改动：" + Preserve.describeChanges(selectedPreset.mayChange).joinToString("、"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                                Text(
-                                    selectedPreset.caution,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                                // 换背景 is four jobs in one card. Without this row the two flat
-                                // colour ones were unreachable from the panel at all.
-                                if (selectedPreset.id == "bg-replace") {
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(top = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Presets.BG_CHOICES.forEach { choice ->
-                                            FilterChip(
-                                                selected = vm.editVariantChoice() == choice.id,
-                                                onClick = { vm.bgVariant = choice.id },
-                                                label = { Text(choice.label) },
-                                            )
-                                        }
-                                    }
-                                }
-                                TextButton(
-                                    onClick = { vm.presetId = null },
-                                    modifier = Modifier.heightIn(min = 44.dp),
-                                ) { Text("不用预设") }
-                            }
-                        }
-                        }
-                    }
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    GlowCard {
                         // 文生图 has two ways to say the same thing: one sentence of your own, or
                         // five boxes that get composed. The switch sits above so the choice is
                         // made before the boxes appear.
@@ -528,94 +432,33 @@ private fun WorkbenchScreen(
                         if (vm.scenario == Scenario.TEXT && vm.useTemplate) {
                             TextTemplateFields(vm)
                         } else {
-                        val title = when (vm.scenario) {
-                            Scenario.TEXT -> "写一句描述"
-                            // 直发模式 hides the preset card, so the wording section becomes
-                            // the second step instead of the third.
-                            Scenario.RETOUCH ->
-                                if (vm.settings.rawInstruction) "② 写完整指令" else "③ 补充要求"
-                            Scenario.COMBINE ->
-                                if (vm.settings.rawInstruction) "② 写完整指令" else "② 想怎么合"
-                        }
-                        val hint = when (vm.scenario) {
-                            Scenario.TEXT -> "大白话就行，例如「雨后的旧书店，暖黄吊灯」"
-                            Scenario.RETOUCH -> when {
-                                vm.settings.rawInstruction -> "直发模式：要把要求写全，预设不参与"
-                                selectedPreset != null -> "可以不写"
-                                else -> "写清只改哪里，例如「背景换成浅灰 studio」"
-                            }
-                            Scenario.COMBINE -> "例如「把图 1 的人放进图 2 的咖啡馆」"
-                        }
-                        SectionHeader(
-                            title = title,
-                            action = "帮我写",
-                            onAction = { vm.sharpenPrompt { vm.prompt = it } },
-                        )
-                        OutlinedTextField(
-                            value = vm.prompt,
-                            onValueChange = { vm.prompt = it },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 104.dp),
-                            placeholder = { Text(hint, style = MaterialTheme.typography.bodyMedium) },
-                            textStyle = MaterialTheme.typography.bodyLarge,
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        // The switch sits with the text it governs, not in the settings
-                        // screen: it is a decision about this picture, and hunting for it
-                        // in another screen while typing is the wrong trade.
-                        if (vm.scenario != Scenario.TEXT) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("直发模式", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        if (vm.settings.rawInstruction) {
-                                            "只发我写的这段，不套模板，连「图 1」也不改。"
-                                        } else {
-                                            "打开后只发我写的这段，不加处理方式句式和保真约束"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = vm.settings.rawInstruction,
-                                    onCheckedChange = { vm.setRawInstruction(it) },
-                                    modifier = Modifier.padding(start = 12.dp),
+                            if (vm.scenario == Scenario.TEXT) {
+                                SectionHeader(title = "写一句描述")
+                            } else {
+                                SectionHeader(
+                                    title = "② 想让这张图怎么变",
+                                    hint = "写什么就发什么：不套模板、不改写，用「图1」指代这张图也认。",
                                 )
                             }
-                        }
-                        // 合成 can be asked for in words: three boxes that fill a role nobody
-                        // photographed. Empty boxes are ignored.
-                        if (vm.scenario == Scenario.COMBINE && !vm.settings.rawInstruction) {
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                "缺哪一块就用一句话补上（都可以留空）",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            OutlinedTextField(
+                                value = vm.prompt,
+                                onValueChange = { vm.prompt = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 104.dp),
+                                placeholder = {
+                                    Text(
+                                        if (vm.scenario == Scenario.TEXT) {
+                                            "大白话就行，例如「雨后的旧书店，暖黄吊灯」"
+                                        } else {
+                                            "例如：背景换成海边日落，保持原来的光线和肤色"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                shape = RoundedCornerShape(12.dp),
                             )
-                            TemplateBox(
-                                label = "缺人物参考",
-                                placeholder = "例如：三十岁左右、短发的女性",
-                                value = vm.missingPerson,
-                                onChange = { vm.missingPerson = it },
-                            )
-                            TemplateBox(
-                                label = "缺场景参考",
-                                placeholder = "例如：老城区的街道，傍晚",
-                                value = vm.missingPlace,
-                                onChange = { vm.missingPlace = it },
-                            )
-                            TemplateBox(
-                                label = "缺姿态参考",
-                                placeholder = "例如：坐在窗边，侧身",
-                                value = vm.missingAction,
-                                onChange = { vm.missingAction = it },
-                            )
-                        }
                         }
                         if (vm.favorites.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
@@ -744,15 +587,6 @@ private fun WorkbenchScreen(
         }
     }
 
-    if (showPresetSheet) {
-        PresetSheet(
-            presets = vm.presets,
-            current = vm.presetId,
-            onPick = { vm.presetId = it; showPresetSheet = false },
-            onDismiss = { showPresetSheet = false },
-        )
-    }
-
     if (showFavoriteName) {
         FavoriteNameDialog(
             onDismiss = { showFavoriteName = false },
@@ -793,15 +627,6 @@ private fun WorkbenchScreen(
         )
     }
 
-    val roleTarget = showRoleSheetFor
-    if (roleTarget != null) {
-        RoleSheet(
-            current = vm.refs.firstOrNull { it.uri == roleTarget }?.role ?: Role.SUBJECT,
-            onPick = { vm.setRole(roleTarget, it); showRoleSheetFor = null },
-            onDismiss = { showRoleSheetFor = null },
-        )
-    }
-
     if (showOutputSheet) {
         ModalBottomSheet(
             onDismissRequest = { showOutputSheet = false },
@@ -829,12 +654,13 @@ private fun WorkbenchScreen(
             ) {
                 Text("会发送的指令", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
+                val (typed, sent) = vm.previewParts()
+                // 精修 sends the sentence exactly as written, so there is nothing around it to
+                // point at; 文生图's five boxes are the only case where the two differ.
+                val asWritten = sent == typed || typed == "（还没写）"
                 Text(
-                    if (vm.settings.rawInstruction) {
-                        // Says what it does and does what it says: the only edit left in this
-                        // mode is the picture token, and hiding that would be the same kind of
-                        // half-truth this panel exists to prevent.
-                        "直发模式：只发你写的这段文字，模板一个字都不加。「图 1」这类写法会换成出图服务认的写法。"
+                    if (asWritten) {
+                        "这就是发出去的全部内容：模板一个字都不加，「图1」也原样发。"
                     } else {
                         "紫色是你写的那句，其余是应用补的约束。"
                     },
@@ -842,12 +668,11 @@ private fun WorkbenchScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
-                val (typed, sent) = vm.previewParts()
                 val accent = MaterialTheme.colorScheme.primary
                 val accentBg = MaterialTheme.colorScheme.primaryContainer
                 val marked = remember(typed, sent) {
                     buildAnnotatedString {
-                        val needle = typed.takeIf { it.isNotBlank() && it != "（还没写）" }
+                        val needle = typed.takeIf { !asWritten && it.isNotBlank() && it != "（还没写）" }
                         if (needle == null) {
                             append(sent)
                         } else {
@@ -973,105 +798,88 @@ private fun OutputSheet(vm: GlowViewModel, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * The one picture a 精修 works on.
+ *
+ * Empty: a full-width dashed target that says what to do. Chosen: the thumbnail, the size
+ * it came from, and 换一张 — picking again replaces it, because a second photo would be a
+ * request the service refuses.
+ */
 @Composable
-private fun RefStrip(
-    refs: List<RefSlot>,
-    onAdd: () -> Unit,
+private fun RefPicker(
+    slot: RefSlot?,
+    onPick: () -> Unit,
     onRemove: (String) -> Unit,
-    onPickRole: (String) -> Unit,
-    showRoles: Boolean,
-    /** 直发模式不拼角色句，角色表就不该还能点开——点了一点作用都没有。 */
-    rolesEditable: Boolean = true,
 ) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(refs) { slot ->
-            val bitmap = rememberUriBitmap(slot.uri, targetPx = 360)
-            Column(Modifier.width(92.dp)) {
-                val index = refs.indexOf(slot) + 1
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .then(if (rolesEditable) Modifier.clickable { onPickRole(slot.uri) } else Modifier),
-                    ) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopStart)
-                            .padding(4.dp)
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.glow.scrim.copy(alpha = 0.62f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "$index",
-                            color = MaterialTheme.glow.onScrim,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    if (bitmap != null) {
-                        androidx.compose.foundation.Image(
-                            bitmap = bitmap,
-                            contentDescription = "参考图",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(4.dp)
-                            .size(24.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.glow.scrim.copy(alpha = 0.55f))
-                            .clickable { onRemove(slot.uri) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("×", color = MaterialTheme.glow.onScrim, style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
+    if (slot == null) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 104.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                .clickable { onPick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    if (!rolesEditable) "只当参考图用" else if (showRoles) slot.role.label else "作为：" + slot.role.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "＋",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    "先选一张图",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
         }
-        item {
-            Column(
+        return
+    }
+    val bitmap = rememberUriBitmap(slot.uri, targetPx = 360)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(96.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (bitmap != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = bitmap,
+                    contentDescription = "要修改的这张图",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                )
+            }
+            Box(
                 Modifier
-                    .width(92.dp)
-                    .aspectRatio(1f)
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(24.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                    .clickable { onAdd() },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                    .background(MaterialTheme.glow.scrim.copy(alpha = 0.55f))
+                    .clickable { onRemove(slot.uri) },
+                contentAlignment = Alignment.Center,
             ) {
-                Text("＋", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-                Text("照片", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("×", color = MaterialTheme.glow.onScrim, style = MaterialTheme.typography.labelLarge)
             }
         }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("要修改的这张", style = MaterialTheme.typography.titleSmall)
+            Text(
+                if (slot.hasSize) "${slot.width}×${slot.height}" else "正在读取原图尺寸…",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        TextButton(onClick = onPick, modifier = Modifier.heightIn(min = 44.dp)) { Text("换一张") }
     }
 }
 
 /**
- * The five treatments, listed flat in the order the panel uses.
- *
- * They used to be grouped (改外观 / 修瑕疵 / 出图用途), which made sense with nine presets and
- * does not with five: two headings outnumber the items under them. An empty title means
- * "no heading", so the sheet stays one list.
- */
-private val PRESET_GROUPS = listOf(
-    "" to listOf("bg-replace", "outfit-replace", "clean-up", "restore", "to-real"),
-)
-
-/** The five styles 文生图 offers. Empty means "no style promised". */
+ * The five styles 文生图 offers. Empty means "no style promised". */
 private val TEXT_STYLES = listOf(
     "" to "默认",
     "温暖" to "温暖",
@@ -1164,128 +972,12 @@ private fun TemplateBox(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PresetSheet(
-    presets: List<Preset>,
-    current: String?,
-    onPick: (String?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state) {
-        androidx.compose.foundation.lazy.LazyColumn(
-            Modifier.fillMaxWidth().heightIn(max = 560.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
-        ) {
-            item {
-                Text("要做什么", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-            }
-            PRESET_GROUPS.forEach { (groupTitle, ids) ->
-                if (groupTitle.isNotBlank()) {
-                    item {
-                        Text(
-                            groupTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
-                        )
-                    }
-                }
-                items(ids.size) { index ->
-                    val preset = presets.firstOrNull { it.id == ids[index] } ?: return@items
-                    val selected = preset.id == current
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 60.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                            .clickable { onPick(preset.id) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(preset.label, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                preset.summary,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-            item {
-                TextButton(onClick = { onPick(null) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("不用预设，直接写要求")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun RoleSheet(current: Role, onPick: (Role) -> Unit, onDismiss: () -> Unit) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state) {
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            Text("这张图当作什么", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "说清用途，模型才知道哪张该保留、哪张该借用",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            Role.uiChoices.forEach { role ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (role == current) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                        .clickable { onPick(role) }
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(role.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    if (role == current) Text("✓", color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
     // 归档箱 is not a separate place: it is the same list with a filter, so a result has
     // one home instead of two screens that both claim to show "what you made".
     var archivedOnly by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
-    // The export writes the PDFs, then the system share sheet takes over: mail, chat, or a
-    // file manager. Nothing leaves the phone until the user picks a destination.
-    val shareContext = LocalContext.current
-    LaunchedEffect(vm.pendingShare) {
-        val files = vm.pendingShare
-        if (files.isEmpty()) return@LaunchedEffect
-        val uris = files.mapNotNull { file ->
-            runCatching {
-                FileProvider.getUriForFile(shareContext, "${shareContext.packageName}.files", file)
-            }.getOrNull()
-        }
-        if (uris.isNotEmpty()) {
-            val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "application/pdf"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            shareContext.startActivity(Intent.createChooser(send, "发送 PDF"))
-        }
-        vm.pendingShare = emptyList()
-    }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<Set<String>>(emptySet()) }
     val list = if (archivedOnly) vm.archivedItems else vm.activeItems
@@ -1325,11 +1017,6 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
                                 onClick = { selected = list.map { it.name }.toSet() },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) { Text("全选") }
-                            TextButton(
-                                onClick = { vm.exportPdf(list.filter { it.name in selected }) },
-                                enabled = selected.isNotEmpty() && !vm.exporting,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text(if (vm.exporting) "导出中…" else "导出 PDF") }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(

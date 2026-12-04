@@ -28,7 +28,7 @@ class QueueClientTest {
         server.start()
         val base = server.url("/").toString().trimEnd('/')
         client = ModelClient(
-            Settings(imageApiMode = Settings.MODE_QUEUE, imageBaseUrl = base, llmBaseUrl = base),
+            Settings(imageApiMode = Settings.MODE_QUEUE, imageBaseUrl = base),
             busyRetryDelayMs = 0,
         )
     }

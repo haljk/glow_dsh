@@ -6,44 +6,55 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Proves the Android port reproduces the shipped Node implementation exactly.
+ * Proves the Android port reproduces the shipped implementation exactly.
  *
- * The vectors were recorded from the running plugin, not written by hand, so a
- * green test means "same behaviour", not "same as what I remember writing".
+ * The vectors were recorded from the running plugin, not written by hand, so a green test
+ * means "same behaviour", not "same as what I remember writing".
+ *
+ * Two shapes of instruction, two groups of vectors:
+ *  - [ConformanceVectors.edit] — 精修 sends the user's sentence untouched, 「图1」 included;
+ *  - [ConformanceVectors.text] — 文生图 turns five boxes into one sentence.
+ * [ConformanceVectors.rejects] is the list of requests the service itself refuses, and
+ * there is no exception list any more: every recorded one must be refused here too.
  */
 class ConformanceTest {
 
-    private fun requestFor(case: ConformanceVectors.ComposeCase): EditInstructionRequest =
-        EditInstructionRequest(
-            refs = case.roles.map { ReferenceSpec(Role.fromId(it)) },
-            presetId = case.presetId,
-            variant = case.variant,
-            note = case.note,
-            raw = case.verbatim,
-            prompt = case.prompt,
-            missing = Missing(
-                person = case.missingPerson,
-                place = case.missingPlace,
-                action = case.missingAction,
-            ),
-        )
+    @Test
+    fun `an edit is sent exactly as written`() {
+        assertTrue("no edit vectors loaded", ConformanceVectors.edit.isNotEmpty())
+        for (case in ConformanceVectors.edit) {
+            val sent = InstructionComposer.composeEdit(case.references, prompt = case.prompt)
+            assertEquals("prompt for '${case.name}'", case.expected, sent)
+        }
+    }
 
     @Test
-    fun `instruction composition matches the recorded implementation`() {
-        assertTrue("no compose vectors loaded", ConformanceVectors.compose.isNotEmpty())
-        for (case in ConformanceVectors.compose) {
-            val result = InstructionComposer.compose(requestFor(case))
-            assertEquals("prompt for '${case.name}'", case.expectedPrompt, result.prompt)
-            assertEquals("presetId for '${case.name}'", case.expectedPresetId, result.presetId)
-            assertEquals("variant for '${case.name}'", case.expectedVariant, result.variant)
-            assertEquals("reference count for '${case.name}'", case.expectedReferences, result.references)
-            assertEquals(
-                "role order for '${case.name}'",
-                case.expectedRoles,
-                result.roles.map { it.id },
+    fun `a text template composes exactly as recorded`() {
+        assertTrue("no text vectors loaded", ConformanceVectors.text.isNotEmpty())
+        for (case in ConformanceVectors.text) {
+            val (width, height) = dimensions(case.size, case.name)
+            val sent = InstructionComposer.composeText(
+                ratioLabel = InstructionComposer.ratioLabel(width, height),
+                template = TextTemplate(
+                    mood = case.mood,
+                    hero = case.hero,
+                    look = case.look,
+                    scene = case.scene,
+                    text = case.text,
+                ),
             )
-            assertEquals("verbatim flag for '${case.name}'", case.verbatim, result.verbatim)
+            assertEquals("prompt for '${case.name}'", case.expected, sent)
         }
+    }
+
+    /**
+     * The vector's `size` is the frame the panel asked for, e.g. "1440x1920". Parsing it
+     * here rather than storing a second ratio label keeps the file the only source.
+     */
+    private fun dimensions(size: String, caseName: String): Pair<Int, Int> {
+        val parts = size.split("x").mapNotNull { it.trim().toIntOrNull() }
+        assertEquals("size of '$caseName' must be WxH", 2, parts.size)
+        return parts[0] to parts[1]
     }
 
     @Test
@@ -77,120 +88,49 @@ class ConformanceTest {
         }
     }
 
-    /**
-     * Reject cases whose recorded outcome is "accepted".
-     *
-     * `vectors.json` stores `expected.rejected` per case, but the Kotlin projection
-     * drops that flag (it emits only the inputs). A retired or unknown preset id is
-     * not an error in the shipped implementation — it simply means "no treatment" —
-     * so `unknown-preset` is listed here. The recorded flag is the authority; when a
-     * re-recording adds another accepted case this set has to grow, and
-     * `every recorded reject case is accounted for` fails until it does.
-     */
-    private val acceptedRejects = setOf("unknown-preset")
-
     @Test
-    fun `every recorded reject case is accounted for`() {
-        val recorded = ConformanceVectors.rejects.map { it.name }.toSet()
-        val unknown = acceptedRejects - recorded
-        assertTrue("acceptedRejects names a case that is not in the vectors: $unknown", unknown.isEmpty())
-    }
-
-    @Test
-    fun `invalid requests are rejected with a reason`() {
+    fun `every recorded rejection is refused here too`() {
         assertTrue("no reject vectors loaded", ConformanceVectors.rejects.isNotEmpty())
         for (case in ConformanceVectors.rejects) {
-            val request = EditInstructionRequest(
-                refs = case.roles.map { ReferenceSpec(Role.fromId(it)) },
-                presetId = case.presetId,
-                note = case.note,
-                raw = case.verbatim,
-                prompt = case.prompt,
+            // The recorded outcome is a client error (400): the request is the user's
+            // mistake, not a service failure, so it has to be refused before anything is
+            // sent — and with a sentence the user can act on.
+            assertEquals("recorded status for '${case.name}'", 400, case.status)
+            val error = assertThrows(
+                "expected rejection for '${case.name}'",
+                InstructionRejected::class.java,
+            ) {
+                InstructionComposer.composeEdit(case.references, prompt = case.prompt)
+            }
+            assertTrue(
+                "rejection for '${case.name}' must say why",
+                !error.message.isNullOrBlank(),
             )
-            if (case.name in acceptedRejects) {
-                // The recorded outcome says this one is accepted: a preset id that no
-                // treatment answers must compose like a plain edit, not throw.
-                val result = InstructionComposer.compose(request)
-                assertEquals("a retired id must not survive as a preset", "", result.presetId)
-            } else {
-                val error = assertThrows(
-                    "expected rejection for '${case.name}'",
-                    InstructionRejected::class.java,
-                ) {
-                    InstructionComposer.compose(request)
-                }
-                assertTrue(
-                    "rejection for '${case.name}' must say why",
-                    !error.message.isNullOrBlank(),
-                )
-            }
         }
     }
 
     @Test
-    fun `a preset never freezes what it is allowed to change`() {
-        // The defect this guards against shipped once: "change the lighting" sat
-        // next to "lighting stays the same". Both halves come from mayChange now.
-        for (preset in Presets.ALL) {
-            val clause = Preserve.clause(preset.mayChange, Preserve.SUBJECT_SAID)
-            assertTrue("preset '${preset.id}' never states what stays", clause.isNotEmpty())
-
-            val prompt = InstructionComposer.compose(
-                EditInstructionRequest(
-                    refs = listOf(ReferenceSpec(Role.SUBJECT)),
-                    presetId = preset.id,
-                    note = "",
-                ),
-            ).prompt
-            assertTrue("preset '${preset.id}' does not carry its keep clause", prompt.contains(clause))
-
-            for (changed in Preserve.describeChanges(preset.mayChange)) {
-                assertTrue(
-                    "preset '${preset.id}' claims to change '$changed' but freezes it too",
-                    !clause.contains(changed),
-                )
-            }
+    fun `an edit never carries more than one picture`() {
+        // One picture is the rule, not a ceiling: the recorded two-picture case is refused
+        // above, and the message has to name the count that was actually sent.
+        val error = assertThrows(InstructionRejected::class.java) {
+            InstructionComposer.composeEdit(references = 2, prompt = "把两张合起来")
         }
-    }
-
-    @Test
-    fun `the subject sentence never promises to keep what the preset changes`() {
-        // 证件照 is allowed to square the shoulders, so the pose leaves the protected
-        // list instead of sitting next to a sentence that keeps it.
-        val idPhoto = InstructionComposer.compose(
-            EditInstructionRequest(
-                refs = listOf(ReferenceSpec(Role.SUBJECT)),
-                presetId = "bg-replace",
-                variant = "id-photo",
-            ),
-        ).prompt
-        assertTrue("the pose must not be frozen by the id-photo variant", !idPhoto.contains("姿态"))
-
-        // 转真实世界 is a whole-frame redraw: "keep the proportions" is exactly what
-        // makes a drawn face come back as a drawn face inside a photo.
-        val redraw = InstructionComposer.compose(
-            EditInstructionRequest(refs = listOf(ReferenceSpec(Role.SUBJECT)), presetId = "to-real"),
-        ).prompt
-        assertTrue("the redraw opening is missing", redraw.contains(InstructionComposer.REDRAW_SENTENCE))
         assertTrue(
-            "a redraw must not promise to keep the face",
-            redraw.contains(InstructionComposer.SUBJECT_SENTENCE_REDRAW),
+            "the refusal must say how many were sent",
+            error.message.orEmpty().contains("2"),
         )
-        assertTrue("a redraw must not promise 完整保留其…", !redraw.contains("完整保留其"))
     }
 
     @Test
-    fun `reference numbering follows submit order`() {
-        val forward = InstructionComposer.compose(
-            EditInstructionRequest(listOf(ReferenceSpec(Role.SUBJECT), ReferenceSpec(Role.BACKGROUND))),
-        ).prompt
-        assertTrue(forward.contains("以 <Picture 1> 为主体"))
-        assertTrue(forward.contains("背景替换为 <Picture 2> 的场景"))
-
-        val flipped = InstructionComposer.compose(
-            EditInstructionRequest(listOf(ReferenceSpec(Role.BACKGROUND), ReferenceSpec(Role.SUBJECT))),
-        ).prompt
-        assertTrue(flipped.contains("背景替换为 <Picture 1> 的场景"))
-        assertTrue(flipped.contains("以 <Picture 2> 为主体"))
+    fun `an edit adds nothing around the sentence`() {
+        // Guards the whole point of the prune: no template, no keep clause, no closing
+        // sentence, and no rewriting of 「图1」 either. The vectors say the same thing case
+        // by case; this one says it in one place, from the other direction.
+        val typed = "把图1的人放到左边，别加文字。"
+        val sent = InstructionComposer.composeEdit(references = 1, prompt = typed)
+        assertEquals(typed, sent)
+        assertTrue("图1 must stay as the user typed it", sent.contains("图1"))
+        assertTrue("no picture token may be invented", !sent.contains("<Picture"))
     }
 }

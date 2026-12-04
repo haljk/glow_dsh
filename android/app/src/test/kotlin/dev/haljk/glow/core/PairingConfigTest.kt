@@ -9,10 +9,8 @@ class PairingConfigTest {
     private val sample = PairingConfig(
         host = "100.99.63.62",
         imagePort = 9742,
-        helperPort = 9739,
         legacyPort = 9741,
         mode = "queue",
-        model = "default_model",
         timeout = "std",
     )
 
@@ -40,6 +38,7 @@ class PairingConfigTest {
         val decoded = PairingConfig.decode("glow://config?v=1&host=10.0.0.5").getOrThrow()
         assertEquals("10.0.0.5", decoded.host)
         assertEquals(9742, decoded.imagePort)
+        assertEquals(9741, decoded.legacyPort)
         assertEquals("queue", decoded.mode)
         assertEquals("std", decoded.timeout)
     }
@@ -47,9 +46,23 @@ class PairingConfigTest {
     @Test
     fun ignoresUnknownFieldsAndBadPorts() {
         val decoded = PairingConfig.decode(
-            "glow://config?v=1&host=10.0.0.5&img=abc&llm=70000&future=x",
+            "glow://config?v=1&host=10.0.0.5&img=abc&legacy=70000&future=x",
         ).getOrThrow()
         assertEquals(9742, decoded.imagePort)
-        assertEquals(9739, decoded.helperPort)
+        assertEquals(9741, decoded.legacyPort)
+    }
+
+    /** A code written by a build that still had the prompt assistant reads back fine. */
+    @Test
+    fun readsCodesThatStillCarryTheAssistantFields() {
+        val decoded = PairingConfig.decode(
+            "glow://config?v=1&host=10.0.0.5&img=9742&llm=9739&legacy=9741&mode=sync&model=default_model&timeout=fast",
+        ).getOrThrow()
+        assertEquals("10.0.0.5", decoded.host)
+        assertEquals(9742, decoded.imagePort)
+        assertEquals(9741, decoded.legacyPort)
+        assertEquals("sync", decoded.mode)
+        assertEquals("fast", decoded.timeout)
+        assertTrue(!decoded.encode().contains("llm="))
     }
 }
