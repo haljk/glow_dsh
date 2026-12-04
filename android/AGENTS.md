@@ -28,7 +28,7 @@
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 52 个 Kotlin 文件、12310 行（main 24 / 8490，test 28 / 3820） |
+| 代码规模 | 52 个 Kotlin 文件、12312 行（main 24 / 8492，test 28 / 3820） |
 | 单元测试 | 157 例，28 个测试类 |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），一次一个任务，带常驻通知 |
