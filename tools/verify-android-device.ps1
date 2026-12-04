@@ -163,6 +163,13 @@ Step '导出一份配置文件' {
     $ui = Get-Ui
     Tap-Node (Find-Node $ui '导出配置文件')
     Start-Sleep -Seconds 3
+    # Capture the share sheet itself: "the file was written" and "the system offered a way
+    # to send it" are two different claims, and only the second one is why this is a share.
+    $focus = Adb shell dumpsys window | Select-String 'mCurrentFocus'
+    if (-not ($focus -and ($focus.Line -match 'intentresolver|ChooserActivity'))) {
+        throw '点了导出，但系统的分享面板没有起来'
+    }
+    Shot '03-share-sheet'
     $before = (Adb shell run-as dev.haljk.glow ls cache/config) -split "`n" | Where-Object { $_ -match 'glow-config-' }
     # 分享面板起来后返回，文件已经写进 cache/config 了
     Adb shell input keyevent KEYCODE_BACK | Out-Null
@@ -175,7 +182,7 @@ Step '导出一份配置文件' {
     if ($body -notmatch '"source":\s*"android"') { throw '导出的文件里没有 source' }
     if ($body -match '\\/') { throw '导出的文件里 / 仍被转义成 \/，人工核对方便不起来' }
     Set-Content -Path (Join-Path $outPath 'exported-config.json') -Value $body -Encoding utf8
-    Shot '03-after-export'
+    Shot '03b-after-export'
     Write-Host "   $latest"
 }
 
@@ -193,7 +200,7 @@ Step '回到工作台并进入全部作品' {
     Start-Sleep -Seconds 1
     $gallery = Get-Ui
     Require-Texts $gallery '全部作品' @('全部作品')
-    Shot '04-gallery'
+    Shot '05-gallery'
 }
 
 # ---------------------------------------------------------------------------
