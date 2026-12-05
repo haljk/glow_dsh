@@ -8,7 +8,7 @@
 | 包名 | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 54 个 Kotlin 文件、12515 行（main 24 / 8555，test 30 / 3960） |
+| 代码规模 | 54 个 Kotlin 文件、12524 行（main 24 / 8564，test 30 / 3960） |
 | 单元测试 | 163 例 |
 
 ---
