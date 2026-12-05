@@ -133,7 +133,7 @@ expect(
 )
 expect(
   'DESIGN documents the device gate',
-  design.includes('11.2 交付前的设备验收') && design.includes('verify-android-device.ps1'),
+  design.includes('11.1 交付前的设备验收') && design.includes('verify-android-device.ps1'),
 )
 expect(
   'the device verification script exists',

@@ -75,6 +75,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -239,7 +240,15 @@ private fun WorkbenchScreen(
         when (job?.stage) {
             JobRegistry.Stage.FAILED -> {
                 val reason = job?.message?.takeIf { it.isNotBlank() } ?: "这次没生成成功"
-                snackbar.showSnackbar(message = reason, actionLabel = "重试", duration = SnackbarDuration.Long)
+                // The action used to be decoration: the result of showSnackbar was dropped,
+                // so 重试 could be tapped and nothing happened. It now re-sends what is still
+                // in the panel, with a fresh key and seed — a new task, not a re-used one.
+                val answer = snackbar.showSnackbar(
+                    message = reason,
+                    actionLabel = "重试",
+                    duration = SnackbarDuration.Long,
+                )
+                if (answer == SnackbarResult.ActionPerformed) vm.submit()
                 JobRegistry.clear()
             }
             // 已生成 withdraws by itself: the message said everything it had to say, and
