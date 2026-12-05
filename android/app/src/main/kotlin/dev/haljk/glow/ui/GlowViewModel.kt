@@ -791,6 +791,21 @@ class GlowViewModel(
     fun refFileOf(item: GalleryItem, index: Int): File? =
         item.refFiles.getOrNull(index)?.let { galleryStore.fileOf(it) }
 
+    /**
+     * The pictures the viewer's thumbnail strip may walk through.
+     *
+     * Only the list this result belongs to: a 我的作品 picture must not lead into 归档箱, or
+     * "browse the newest" quietly turns into "everything I ever put away".
+     */
+    fun viewerStrip(
+        item: GalleryItem,
+        active: List<GalleryItem> = activeItems,
+        archived: List<GalleryItem> = archivedItems,
+    ): List<GalleryItem> {
+        val source = if (item.archived) archived else active
+        return source.ifEmpty { listOf(item) }
+    }
+
     fun archive(item: GalleryItem, archived: Boolean) {
         galleryStore.setArchived(item.name, archived)
         refreshGallery()

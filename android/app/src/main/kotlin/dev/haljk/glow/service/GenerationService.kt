@@ -208,6 +208,10 @@ class GenerationService : Service() {
         if (request.requiresReferences && references.isEmpty()) {
             throw ModelException("没能读取参考图，请重新选择")
         }
+        // Copy the originals now, while the picker grant still works. Waiting until the image
+        // was saved was the hole: a 精修 runs for minutes, the process can die, and the resumed
+        // job has no bytes left to store — the result then arrived with no original at all.
+        rememberReferences(references)
 
         var remoteId = request.resumeRemoteId
         // True once the server refused to cancel. It ends the waiting, not the job: the
@@ -476,6 +480,31 @@ class GenerationService : Service() {
         return read.mapNotNull { it.second }
     }
 
+    /**
+     * Keep the originals in the task directory at submit time.
+     *
+     * This is the only moment the picker grant is reliably alive. Saving them only when the
+     * image arrives left a hole for anything that outlived the process: the resumed job could
+     * not read the granted URIs any more, so the result was stored with no original and the
+     * comparison view had nothing to show.
+     */
+    private fun rememberReferences(references: List<RefImage>) {
+        if (references.isEmpty()) return
+        val store = JobRegistry.tasks ?: return
+        val taskId = JobRegistry.current.value?.id ?: return
+        val names = store.saveReferences(taskId, references.map { it.bytes })
+        if (names.isNotEmpty()) store.update(taskId) { it.copy(referenceFiles = names) }
+    }
+
+    /** Bytes remembered at submit time, for a save whose in-memory copies are gone. */
+    private fun rememberedReferenceBytes(): List<ByteArray> {
+        val store = JobRegistry.tasks ?: return emptyList()
+        val taskId = JobRegistry.current.value?.id ?: return emptyList()
+        return store.referenceFiles(taskId).mapNotNull { file ->
+            runCatching { file.readBytes() }.getOrNull()
+        }
+    }
+
     private suspend fun saveImages(
         request: JobRequest,
         settings: Settings,
@@ -490,7 +519,13 @@ class GenerationService : Service() {
         referenceBytes: List<ByteArray> = emptyList(),
     ): List<String> {
         val gallery = GalleryStore(File(filesDir, "gallery")).also { it.ensureDir() }
-        val references = if (request.isEdit) referenceBytes else emptyList()
+        // Last line of defence: a resumed job whose grant expired still has the copies taken
+        // at submit time, so its result is not stored bare.
+        val references = if (request.isEdit) {
+            referenceBytes.ifEmpty { rememberedReferenceBytes() }
+        } else {
+            emptyList()
+        }
         var produced = 0
         val savedNames = mutableListOf<String>()
         items.forEachIndexed { index, item ->

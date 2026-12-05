@@ -348,9 +348,7 @@ fun ViewerScreen(
         // Moving to the next picture used to mean closing the viewer and finding it in the
         // list. A strip of every result keeps the "which one is this" question answerable
         // without losing your place.
-        val strip = remember(vm.activeItems, vm.archivedItems) {
-            (vm.activeItems + vm.archivedItems).distinctBy { it.name }
-        }
+        val strip = remember(vm.activeItems, vm.archivedItems, item.name) { vm.viewerStrip(item) }
         if (strip.size > 1) {
             LazyRow(
                 Modifier
@@ -394,11 +392,14 @@ fun ViewerScreen(
             ModeSegments(current = mode, chrome = chrome, onChrome = onChrome) { mode = it }
         } else {
             // A missing comparison used to be silent: the controls simply were not there,
-            // which reads as "the feature disappeared". Say which of the three cases it is.
+            // which reads as "the feature disappeared". Name the actual reason — "no copy"
+            // and "copies are switched off" look identical on screen and need different fixes.
             Text(
                 when {
                     item.isEdit && item.refFiles.isNotEmpty() -> "原图副本已经不在了，所以没法对比"
-                    item.isEdit -> "这次没有保留原图副本，设置里打开「保留参考图副本」后新任务就能对比"
+                    item.isEdit && !vm.settings.keepReferenceCopies ->
+                        "「保留参考图副本」是关着的，这张的原图没有被存下来；打开它之后的新任务就能对比"
+                    item.isEdit -> "这张的原图副本没有存下来（可能是取回时授权过期），只能看结果"
                     else -> "这是文生图结果，没有原图可对比"
                 },
                 color = onChrome.copy(alpha = 0.7f),
