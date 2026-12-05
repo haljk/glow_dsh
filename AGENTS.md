@@ -85,7 +85,43 @@ npm run test:e2e      # 直发 46 + 取消/取回 32 + 通知 18 + 通知 26
 - **列表分页**：`/history` 支持 `offset`（非负整数，小数向下取整）、`limit` 夹到 200、`counts` 永远给全量；
   归档箱首屏 200 + “已显示 X / 共 N 张” + “加载更多”；批量导出逐页读到读不满为止（硬上限 20 页）。
 
-## 6. 干活方式
+## 6. 安卓版：代码在哪，各管什么
+
+```
+app/src/main/kotlin/dev/haljk/glow/
+├─ core/     纯 Kotlin，无 Android 依赖：文生图五格模板、尺寸表、词表、配对串
+├─ data/     OkHttp、任务注册表（一组任务）、任务落盘、作品 sidecar、设置、常用提示词、配置交换
+├─ service/  GenerationService：提交 → 排队轮询 → 取图 → 落盘（可同时跟多个任务）
+└─ ui/       工作台 / 全部作品 / 任务 / 设置，查看器，扫码与配对码
+```
+
+**产品口径与插件同源**：只剩两个场景（写一句话出图 / 拿一张图精修）；精修永远直发、不拼模板；
+「加点风格」三排词 6/6/7；常用提示词上限 10 条、删除只在管理弹层里；配置交换 6 项
+（契约 `dsh/docs/CONFIG-EXCHANGE.md`）；**批量导出 PDF 安卓不跟进**。
+金标准：`app/src/test/resources/conformance/vectors.json`（`tools/record-conformance.mjs` 录制），
+`core/` 的用例逐条比对字符串——改产品规则的文案就两边一起核。
+
+**验证（交付前必须做完）**
+
+```powershell
+cd D:\JKWorkSpace\glow
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-android.ps1 -Test   # 单测 + 出包 → dist\glow-debug.apk
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.ps1 # 设备门禁（硬性）
+```
+
+- 门禁会起 AVD `glow`、装本次 APK、逐屏断言、把截图与报告写到 `build/device-verify/`（不入库），任一步不过非零退出。
+- **没跑门禁就不算验过**；真手机未接入，触屏手感、各家文件管理器、分享面板里各 App 的表现只能人工确认。
+- 服务不可达时用 `tools/stub-queue.mjs` 假队列跑完整链路（真 HTTP、真任务号）：连提三次能验队列、
+  改 pending 里的参考图地址能验「授权过期后仍保住原图」。
+- 文档数字自查：`node tools/check-android-docs.mjs`（用例数、文件行数、场景数、词表数量、配置项都会被比对）。
+
+**安卓侧红线**
+
+- **不要新增自动删除作品文件的路径**：归档只是改字段；记录淘汰、清空记录都不得碰作品目录（有专门的回归用例盯着）。
+- 安卓版本号由构建脚本按提交数推导，**不要手写**；先提交再构建，否则打出的号落后一条。
+- 详细基线与已修问题清单在 `android/AGENTS.md`，界面规则在 `android/DESIGN.md`。
+
+## 7. 干活方式
 
 1. **开工先锁目标与验收口径**，把任务拆成可勾的清单（todo），中途不换目标、不缩范围。
 2. **大改（>2 个区域）派子 Agent 并行**，按文件划分互不重叠的写入范围：
@@ -97,7 +133,7 @@ npm run test:e2e      # 直发 46 + 取消/取回 32 + 通知 18 + 通知 26
 4. **每处修复配“反向验证”**：把行为改回去，确认对应断言会红——否则断言是空的。
 5. **UI 任务先用 `modern-web-guidance`** 技能检索（`dialog`、`drag-and-drop`、`dynamic-sort`、`accessibility` 等），交付时按技能要求写一段 `### Modern Web Guidance` 说明用到的规则原文。
 
-## 7. 已经踩过的坑
+## 8. 已经踩过的坑
 
 | 坑 | 表现 | 正确做法 |
 | --- | --- | --- |
@@ -110,15 +146,18 @@ npm run test:e2e      # 直发 46 + 取消/取回 32 + 通知 18 + 通知 26
 | 时序类断言偶发红 | 取消状态、重试取图读一次就断言 | 改成 `waitFor` 等状态落地，别放宽断言 |
 | 文档数字漂移 | 同一文档前后两处数字不同 | `docs:check` + 交付前跑一次完整审查 |
 | 未升版提交 | 钩子拦下 | 一次迭代一个版本，`CHANGELOG` 写清“去掉了什么/改成了什么/断言变化” |
+| `… \| Select-Object -First N` 截流构建输出 | PowerShell 收满 N 条就掐断上游，命令返回成功、包还是旧的 | 重定向到日志文件再筛 |
+| PowerShell 5.1 读无 BOM 的 `.ps1` | 中文注释变乱码或解析失败 | 工具改过脚本后确认 BOM 还在（`UTF8Encoding($true)`） |
+| 单个对象上 `.Count` 为空 | 断言恒过，累计数永远 0 | 先 `@(...)` 包成数组再计数 |
 
-## 8. 交付话术
+## 9. 交付话术
 
 - 受众是**不懂技术的业务负责人**：先说结论（能/不能、结果、建议），再说数据与影响，最后才是“需要你做什么”。
 - 不写客套、不复述问题、不贴大段代码；必须出现的术语紧跟一句大白话。
 - 完成的默认交付：**结论 → 交付了什么 → 验收结论 → 需要用户做的动作**。
 - 没有真机验证、没有做某件事，就直说“没做/未验证”，不要用“应该没问题”代替。
 
-## 9. 一页速查
+## 10. 一页速查
 
 ```powershell
 cd D:\JKWorkSpace\glow\dsh
@@ -130,4 +169,17 @@ git add ... && git commit -m "dsh: <结果>"   # 钩子会校验版本、记录�
 git push origin main      # 需先开本机代理
 ```
 
+```powershell
+cd D:\JKWorkSpace\glow
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-android.ps1 -Test
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.ps1   # 门禁，交付前必跑
+node tools/check-android-docs.mjs                                                    # 文档数字自查
+```
+
 版本历史与每版“去掉了什么”看根 `CHANGELOG.md`；用户可见的行为细节看 `dsh/docs/DETAIL.md`。
+
+## 11. 当前状态（2026-12-05）
+
+- 安卓：`1.1.137-660b4e3`，单测 166 例全绿，设备门禁 7/7。这一轮修的用户报障（连续提交进不了队列 → 已改成真队列、
+  精修结果丢原图、归档串进作品查看器、失败提示的「重试」空转、常用提示词面板误删、任务状态挡编辑区）逐条记在 `android/AGENTS.md` §8。
+- `android/DESIGN.md` 已于 2026-12-05 全篇对代码复核；`android/history/` 是历史快照，不要当现状。
