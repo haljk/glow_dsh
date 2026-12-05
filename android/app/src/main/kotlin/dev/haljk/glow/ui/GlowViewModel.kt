@@ -31,6 +31,7 @@ import dev.haljk.glow.data.ImageIntake
 import dev.haljk.glow.data.JobRegistry
 import dev.haljk.glow.data.JobRequest
 import dev.haljk.glow.data.ModelClient
+import dev.haljk.glow.data.PendingJob
 import dev.haljk.glow.data.PendingJobStore
 import dev.haljk.glow.data.Settings
 import dev.haljk.glow.data.SettingsStore
@@ -169,11 +170,17 @@ class GlowViewModel(
         private set
 
     /**
-     * Read from the process-scoped registry rather than remembered locally: after
-     * an Activity recreation a local flag would say "idle" while a job was running.
+     * True while any job is being followed — several can be, because a second submission
+     * waits in the server's queue instead of being refused.
+     *
+     * Read from the process-scoped registry rather than remembered locally: after an
+     * Activity recreation a local flag would say "idle" while jobs were running.
      */
-    var submitting by mutableStateOf(JobRegistry.current.value?.isActive == true)
+    var submitting by mutableStateOf(JobRegistry.jobs.value.any { it.isActive })
         private set
+
+    /** When the last submit was accepted: a double tap must not queue two identical jobs. */
+    private var lastSubmitAt = 0L
 
     /** Which image the viewer is showing, if any. */
     var viewing by mutableStateOf<GalleryItem?>(null)
@@ -192,8 +199,8 @@ class GlowViewModel(
         // so a job that ended while the user stood on 任务 left the flag stuck: 生成图片
         // did nothing and 继续取回 refused. The registry is the one source of truth.
         viewModelScope.launch {
-            JobRegistry.current.collect { snapshot ->
-                if (snapshot == null || !snapshot.isActive) submitting = false
+            JobRegistry.jobs.collect { jobs ->
+                submitting = jobs.any { it.isActive }
             }
         }
     }
@@ -204,10 +211,22 @@ class GlowViewModel(
      * poll picks up where it stopped instead of paying for a second generation.
      */
     private fun resumePendingJob(announce: Boolean = false): Boolean {
-        if (JobRegistry.current.value?.isActive == true) return false
         val store = PendingJobStore(getApplication<Application>().filesDir)
-        val pending = store.load() ?: return false
-        if (pending.remoteId.isEmpty()) return false
+        // One file per task, so a second submission no longer overwrites the first one's
+        // task id — which is why several results can now be picked back up after a restart.
+        val pending = store.list()
+            .filter { it.remoteId.isNotEmpty() }
+            .filterNot { job -> JobRegistry.jobs.value.any { it.id == job.id && it.isActive } }
+        if (pending.isEmpty()) return false
+        var started = 0
+        pending.forEach { if (startRequest(it)) started++ }
+        if (started > 0 && announce) {
+            post(if (started == 1) "正在继续取回，结果一旦跑完就会存进来" else "正在继续取回 $started 个任务")
+        }
+        return started > 0
+    }
+
+    private fun startRequest(pending: PendingJob): Boolean {
         val request = JobRequest(
             mode = if (pending.isEdit) JobRequest.MODE_EDIT else JobRequest.MODE_TEXT,
             prompt = pending.prompt,
@@ -222,19 +241,18 @@ class GlowViewModel(
             referenceUris = pending.referenceUris,
             summary = pending.summary,
             resumeRemoteId = pending.remoteId,
+            resumeTaskId = pending.id,
             idempotencyKey = pending.idempotencyKey,
             // Carried through the resume as well: a result collected after the process died
             // is the same kind of work and must be remembered that way.
             scenario = pending.scenario,
             refRoles = pending.refRoles,
         )
-        submitting = true
         return try {
             GenerationService.start(getApplication(), request)
-            if (announce) post("正在继续取回，结果一旦跑完就会存进来")
+            submitting = true
             true
         } catch (error: Exception) {
-            submitting = false
             // The task id stays on disk: a failure to start the service is a local
             // problem, and throwing the id away would lose a result the server still has.
             post("没能启动继续取回：${error.message ?: "未知原因"}")
@@ -250,12 +268,8 @@ class GlowViewModel(
      * screen would otherwise wait for the next launch.
      */
     fun recoverPending(): Boolean {
-        // Read the registry rather than [submitting]: the flag is only cleared when the
-        // workbench notices a job ending, so a task that ended while the user stood on
-        // 任务 would refuse every 继续取回 for the rest of the session.
-        if (JobRegistry.current.value?.isActive == true) return false
         if (!resumePendingJob(announce = true)) {
-            post("这次任务的取回信息已经不在了，可能已经被清理")
+            post("没有待取回的任务了，可能已经取回或被清理")
             return false
         }
         return true
@@ -270,7 +284,7 @@ class GlowViewModel(
      * to ask the server again.
      */
     fun recoverTask(record: TaskRecord): Boolean {
-        if (JobRegistry.current.value?.isActive == true) return true
+        if (JobRegistry.jobs.value.any { it.id == record.id && it.isActive }) return true
         if (record.remoteId.isEmpty()) {
             post("这条记录没有留下任务号，取不回来了")
             return false
@@ -279,9 +293,9 @@ class GlowViewModel(
         // question: they only live in the pending file, and only while it still names
         // this same task — a later submit overwrites it, which is why the row carries
         // the task id rather than relying on the pending file.
-        val pending = PendingJobStore(getApplication<Application>().filesDir)
-            .load()
-            ?.takeIf { it.remoteId == record.remoteId }
+        val pendingStore = PendingJobStore(getApplication<Application>().filesDir)
+        val pending = pendingStore.find(record.id)
+            ?: pendingStore.list().firstOrNull { it.remoteId == record.remoteId }
         val request = JobRequest(
             // Continue as the same kind of task. The record now remembers whether it was
             // an edit, so the result keeps its original and stays labelled 精修 instead of
@@ -468,7 +482,12 @@ class GlowViewModel(
     // ---------------------------------------------------------------- submit
 
     fun submit() {
-        if (submitting) return
+        // Several jobs may be in flight: the server has a queue, and refusing the second one
+        // here is exactly how the app used to be unable to queue at all. The only thing to
+        // guard against is a double tap on the same button.
+        val tappedAt = System.currentTimeMillis()
+        if (tappedAt - lastSubmitAt < 1200) return
+        lastSubmitAt = tappedAt
         // Explain rather than silently refusing: a dead button is worse than a message.
         val blocked = submitBlockedReason()
         if (blocked != null) {

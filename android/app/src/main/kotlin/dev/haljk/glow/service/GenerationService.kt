@@ -63,10 +63,14 @@ import java.util.Locale
 class GenerationService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    // One job at a time: the panel already prevents a second submit, but a resume fired by the
-    // system can land while a job is running, and two coroutines used to kill each other on
-    // their way out (plain stopSelf() took the whole service down).
-    private var running = false
+    /**
+     * Jobs this service is currently following.
+     *
+     * Several at once on purpose: the server has a queue, so a second submission waits its
+     * turn instead of being refused. This set used to be a `running` flag that rejected the
+     * second job with a toast — the app could never actually use the queue it was talking to.
+     */
+    private val active: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -80,88 +84,88 @@ class GenerationService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        // Two jobs in one service used to fight: each coroutine's finally called stopSelf()
-        // without a start id, so whichever finished first tore down the other. One job at a
-        // time is also what the panel and the docs promise.
-        synchronized(this) {
-            if (running) {
-                Log.w(TAG, "a job is already running; refusing ${request.summary}")
-                Toast.makeText(this, "已有一张在生成，等它结束再提交", Toast.LENGTH_SHORT).show()
-                stopSelf(startId)
-                return START_NOT_STICKY
-            }
-            running = true
-        }
-
         createChannel()
         // A resume must continue the row that already exists. The record is the only
         // durable link to the server's task, so it is looked up by task id first; an id the
         // caller passed wins, because it read the same disk and may know better.
         // The registry's store is shared, but the service can be started with no screen
         // alive, so this reads the same directory directly when it has to.
-        val existingTaskId = if (request.resumeRemoteId.isEmpty()) {
-            ""
+        val jobId = if (request.resumeRemoteId.isEmpty()) {
+            "t-${request.seed}-${System.currentTimeMillis()}"
         } else {
             request.resumeTaskId.ifEmpty {
                 val taskStore = JobRegistry.tasks ?: TaskStore(File(filesDir, TASKS_DIR))
                 taskStore.findByRemote(request.resumeRemoteId)?.id.orEmpty()
-            }
+            }.ifEmpty { "t-${request.seed}-${System.currentTimeMillis()}" }
         }
+        active.add(jobId)
+        createChannel()
         JobRegistry.start(
-        id = "t-${request.seed}-${System.currentTimeMillis()}",
-        summary = request.summary,
-        expected = request.count,
-        note = request.note,
-        prompt = request.prompt,
-        size = request.size,
-        existingTaskId = existingTaskId,
-        remoteId = request.resumeRemoteId,
-        isEdit = request.isEdit,
-        scenario = request.scenario,
-        refRoles = request.refRoles,
-    )
+            id = jobId,
+            summary = request.summary,
+            expected = request.count,
+            note = request.note,
+            prompt = request.prompt,
+            size = request.size,
+            remoteId = request.resumeRemoteId,
+            isEdit = request.isEdit,
+            scenario = request.scenario,
+            refRoles = request.refRoles,
+        )
         if (request.resumeRemoteId.isNotEmpty()) {
             // The queue never lost the task; this process did.
-            JobRegistry.submitted(request.resumeRemoteId)
+            JobRegistry.submitted(jobId, request.resumeRemoteId)
         }
-        startForeground(NOTIFICATION_ID, buildNotification(getString(R.string.app_name), "正在准备…", true))
+        startForeground(NOTIFICATION_ID, buildNotification(getString(R.string.app_name), runningLabel(), true))
         holdLocks()
 
         scope.launch {
             try {
-                runJob(request)
+                runJob(jobId, request)
             } catch (error: ModelException) {
                 Log.w(TAG, "generation failed: ${error.message}", error)
-                JobRegistry.fail(error.message ?: "生成失败")
+                JobRegistry.fail(jobId, error.message ?: "生成失败")
                 notifyFinal("生成失败", error.message ?: "生成失败")
             } catch (error: QueueRejected) {
                 Log.w(TAG, "server rejected the request: ${error.message}", error)
-                JobRegistry.fail(error.message ?: "服务端没有接这次请求")
+                JobRegistry.fail(jobId, error.message ?: "服务端没有接这次请求")
                 notifyFinal("生成失败", error.message ?: "服务端没有接这次请求")
             } catch (error: Exception) {
                 Log.w(TAG, "generation crashed: ${error.message}", error)
-                JobRegistry.fail(error.message ?: "生成失败")
+                JobRegistry.fail(jobId, error.message ?: "生成失败")
                 notifyFinal("生成失败", error.message ?: "生成失败")
             } finally {
-                // REMOVE rather than DETACH: detaching leaves the ongoing notification
-                // behind and the system then reports "Stop FGS timeout".
-                releaseLocks()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                synchronized(this@GenerationService) { running = false }
+                active.remove(jobId)
+                // The notification belongs to the service, not to one job: only take it
+                // down when nothing else is still being followed.
+                if (active.isEmpty()) {
+                    // REMOVE rather than DETACH: detaching leaves the ongoing notification
+                    // behind and the system then reports "Stop FGS timeout".
+                    releaseLocks()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    notifyRunning()
+                }
                 stopSelf(startId)
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun runJob(request: JobRequest) {
+    /** "3 个任务进行中" — the notification has to speak for all of them. */
+    private fun runningLabel(): String {
+        val count = active.size
+        return if (count <= 1) "正在准备…" else "$count 个任务进行中（排队与出图）"
+    }
+
+    private suspend fun runJob(jobId: String, request: JobRequest) {
         val settings = SettingsStore(filesDir).load()
-        if (settings.isQueueMode) runQueueJob(request, settings) else runSyncJob(request, settings)
+        if (settings.isQueueMode) runQueueJob(jobId, request, settings) else runSyncJob(jobId, request, settings)
     }
 
     // ------------------------------------------------------------- sync mode
 
-    private suspend fun runSyncJob(request: JobRequest, settings: Settings) {
+    private suspend fun runSyncJob(jobId: String, request: JobRequest, settings: Settings) {
         val client = ModelClient(settings)
         // Sync mode never resumes — there is no task id to re-attach to — so this is
         // always a fresh submit and its references are mandatory.
@@ -169,7 +173,7 @@ class GenerationService : Service() {
         if (request.requiresReferences && references.isEmpty()) {
             throw ModelException("没能读取参考图，请重新选择")
         }
-        JobRegistry.stage(JobRegistry.Stage.RUNNING, message = if (request.isEdit) "正在精修…" else "正在出图…")
+        JobRegistry.stage(jobId, JobRegistry.Stage.RUNNING, message = if (request.isEdit) "正在精修…" else "正在出图…")
         updateProgress(if (request.isEdit) "正在精修，最长约 6 分钟…" else "正在出图…")
 
         val startedAt = System.currentTimeMillis()
@@ -179,6 +183,7 @@ class GenerationService : Service() {
             client.generate(request.prompt, request.size, request.count, request.seed)
         }
         val producedNames = saveImages(
+            jobId = jobId,
             request = request,
             settings = settings,
             startedAt = startedAt,
@@ -186,12 +191,12 @@ class GenerationService : Service() {
             load = { images[it].bytes },
             referenceBytes = references.map { it.bytes },
         )
-        finishWith(request, producedNames.size, producedNames)
+        finishWith(jobId, request, producedNames.size, producedNames)
     }
 
     // ------------------------------------------------------------ queue mode
 
-    private suspend fun runQueueJob(request: JobRequest, settings: Settings) {
+    private suspend fun runQueueJob(jobId: String, request: JobRequest, settings: Settings) {
         val client = ModelClient(settings)
         val store = PendingJobStore(filesDir)
         val startedAt = System.currentTimeMillis()
@@ -211,7 +216,7 @@ class GenerationService : Service() {
         // Copy the originals now, while the picker grant still works. Waiting until the image
         // was saved was the hole: a 精修 runs for minutes, the process can die, and the resumed
         // job has no bytes left to store — the result then arrived with no original at all.
-        rememberReferences(references)
+        rememberReferences(jobId, references)
 
         var remoteId = request.resumeRemoteId
         // True once the server refused to cancel. It ends the waiting, not the job: the
@@ -222,10 +227,11 @@ class GenerationService : Service() {
         if (remoteId.isEmpty()) {
             if (request.isEdit) updateProgress("正在提交精修任务…") else updateProgress("正在提交…")
             remoteId = submit(client, request, references, idempotencyKey)
-            JobRegistry.submitted(remoteId)
+            JobRegistry.submitted(jobId, remoteId)
         }
         store.save(
             PendingJob(
+                id = jobId,
                 remoteId = remoteId,
                 summary = request.summary,
                 expected = request.count,
@@ -248,10 +254,10 @@ class GenerationService : Service() {
         // while the model was still working, which is the worst of both worlds.
         var statusFailures = 0
         while (true) {
-            if (JobRegistry.cancelRequested && !stoppedWaiting) {
+            if (JobRegistry.isCancelRequested(jobId) && !stoppedWaiting) {
                 val accepted = runCatching { client.cancelJob(remoteId) }.getOrDefault(false)
                 if (accepted) {
-                    store.clear()
+                    store.clear(jobId)
                     throw ModelException("已取消，模型还没开始")
                 }
                 // The server says the model is already working and cannot be stopped.
@@ -261,8 +267,9 @@ class GenerationService : Service() {
                 stoppedWaiting = true
                 // Pass the last known progress through: stage() defaults to zero, and a bar
                 // dropping to 0% right after "cancel" reads as if the work restarted.
-                val known = JobRegistry.current.value
+                val known = JobRegistry.snapshot(jobId)
                 JobRegistry.stage(
+                    jobId,
                     JobRegistry.Stage.RUNNING,
                     percent = known?.percent ?: 0,
                     etaSeconds = known?.etaSeconds ?: 0,
@@ -280,7 +287,7 @@ class GenerationService : Service() {
             } catch (gone: QueueGone) {
                 // The server looked and answered: this task does not exist for it. That is
                 // a real failure and the pending file is what must not survive it.
-                store.clear()
+                store.clear(jobId)
                 throw ModelException("服务端没有这个任务了（可能已被清理，或结果已过期）")
             } catch (retriable: QueueRetriable) {
                 statusFailures++
@@ -292,7 +299,7 @@ class GenerationService : Service() {
                     // The id stays in the log, not in the sentence: a support case can still
                     // find the task, and the user is not asked to read a machine name.
                     Log.w(TAG, "status unreadable $statusFailures times, task id $remoteId: ${retriable.message}")
-                    JobRegistry.unretrieved(message)
+                    JobRegistry.unretrieved(jobId, message)
                     notifyFinal("暂时取不回来", message)
                     // Ends the service normally rather than throwing: the outer catch would
                     // overwrite the stage with a plain failure, which is not what happened.
@@ -300,8 +307,9 @@ class GenerationService : Service() {
                 }
                 // Keep the last known stage and progress: a failed read is no news, so it
                 // must not look like the job slid back to 0%.
-                val known = JobRegistry.current.value
+                val known = JobRegistry.snapshot(jobId)
                 JobRegistry.stage(
+                    jobId,
                     known?.stage ?: JobRegistry.Stage.QUEUED,
                     percent = known?.percent ?: 0,
                     etaSeconds = known?.etaSeconds ?: 0,
@@ -314,6 +322,7 @@ class GenerationService : Service() {
             when (state.status) {
                 QueueState.STATUS_QUEUED -> {
                     JobRegistry.stage(
+                        jobId,
                         JobRegistry.Stage.QUEUED,
                         percent = state.percent,
                         etaSeconds = state.etaSeconds,
@@ -324,6 +333,7 @@ class GenerationService : Service() {
 
                 QueueState.STATUS_RUNNING -> {
                     JobRegistry.stage(
+                        jobId,
                         JobRegistry.Stage.RUNNING,
                         percent = state.percent,
                         etaSeconds = state.etaSeconds,
@@ -336,11 +346,12 @@ class GenerationService : Service() {
                 }
 
                 QueueState.STATUS_SUCCEEDED -> {
-                    JobRegistry.stage(JobRegistry.Stage.FETCHING, percent = 99, message = "正在取图…")
+                    JobRegistry.stage(jobId, JobRegistry.Stage.FETCHING, percent = 99, message = "正在取图…")
                     updateProgress("图好了，正在取回…")
                     val items = state.data.ifEmpty { fallbackItems(remoteId, request) }
                     val producedNames = try {
                         saveImages(
+                            jobId = jobId,
                             request = request,
                             settings = settings,
                             startedAt = startedAt,
@@ -353,27 +364,27 @@ class GenerationService : Service() {
                         // Second time the server answers with "gone", and this one is final:
                         // the result expired, so keeping the pending file would make every
                         // launch retry a download that can never succeed.
-                        store.clear()
+                        store.clear(jobId)
                         throw ModelException("结果在服务端已经过期，取不回来了（最多保留 7 天）")
                     }
-                    store.clear()
-                    finishWith(request, producedNames.size, producedNames, stoppedWaiting)
+                    store.clear(jobId)
+                    finishWith(jobId, request, producedNames.size, producedNames, stoppedWaiting)
                     return
                 }
 
                 QueueState.STATUS_FAILED -> {
-                    store.clear()
+                    store.clear(jobId)
                     throw ModelException(state.error.ifEmpty { "这次没成功，换个描述再试一次" })
                 }
 
                 QueueState.STATUS_CANCELED -> {
-                    store.clear()
+                    store.clear(jobId)
                     throw ModelException("任务已取消")
                 }
 
                 else -> {
                     // An unknown status is not terminal: keep polling.
-                    JobRegistry.stage(JobRegistry.Stage.QUEUED, message = "状态是 $state.status，继续等")
+                    JobRegistry.stage(jobId, JobRegistry.Stage.QUEUED, message = "状态是 $state.status，继续等")
                 }
             }
         }
@@ -488,24 +499,25 @@ class GenerationService : Service() {
      * not read the granted URIs any more, so the result was stored with no original and the
      * comparison view had nothing to show.
      */
-    private fun rememberReferences(references: List<RefImage>) {
+    private fun rememberReferences(jobId: String, references: List<RefImage>) {
         if (references.isEmpty()) return
         val store = JobRegistry.tasks ?: return
-        val taskId = JobRegistry.current.value?.id ?: return
+        val taskId = jobId
         val names = store.saveReferences(taskId, references.map { it.bytes })
         if (names.isNotEmpty()) store.update(taskId) { it.copy(referenceFiles = names) }
     }
 
     /** Bytes remembered at submit time, for a save whose in-memory copies are gone. */
-    private fun rememberedReferenceBytes(): List<ByteArray> {
+    private fun rememberedReferenceBytes(jobId: String): List<ByteArray> {
         val store = JobRegistry.tasks ?: return emptyList()
-        val taskId = JobRegistry.current.value?.id ?: return emptyList()
+        val taskId = jobId
         return store.referenceFiles(taskId).mapNotNull { file ->
             runCatching { file.readBytes() }.getOrNull()
         }
     }
 
     private suspend fun saveImages(
+        jobId: String,
         request: JobRequest,
         settings: Settings,
         startedAt: Long,
@@ -522,7 +534,7 @@ class GenerationService : Service() {
         // Last line of defence: a resumed job whose grant expired still has the copies taken
         // at submit time, so its result is not stored bare.
         val references = if (request.isEdit) {
-            referenceBytes.ifEmpty { rememberedReferenceBytes() }
+            referenceBytes.ifEmpty { rememberedReferenceBytes(jobId) }
         } else {
             emptyList()
         }
@@ -568,13 +580,13 @@ class GenerationService : Service() {
             )
             savedNames += saved.name
             produced++
-            JobRegistry.progress(produced)
+            JobRegistry.progress(jobId, produced)
         }
         // Keep the original inside the task directory as well: the gallery copy can be
         // turned off, deleted, or lost with an expired picker grant, and the comparison
         // view should not care.
         JobRegistry.tasks?.let { store ->
-            val taskId = JobRegistry.current.value?.id
+            val taskId = JobRegistry.snapshot(jobId)?.id
             if (taskId != null) {
                 val names = store.saveReferences(taskId, references)
                 store.update(taskId) { it.copy(referenceFiles = names, resultNames = savedNames) }
@@ -589,12 +601,13 @@ class GenerationService : Service() {
      * what the user was told would happen.
      */
     private fun finishWith(
+        jobId: String,
         request: JobRequest,
         produced: Int,
         resultNames: List<String> = emptyList(),
         stoppedWaiting: Boolean = false,
     ) {
-        JobRegistry.finish(produced, resultNames)
+        JobRegistry.finish(jobId, produced, resultNames)
         val verb = if (request.isEdit) "精修" else "生成"
         Log.i(TAG, "generation done: $produced image(s)")
         val text = if (stoppedWaiting) {
@@ -704,6 +717,11 @@ class GenerationService : Service() {
         manager.notify(NOTIFICATION_ID, buildNotification("阁楼 · 正在生成", text, true))
     }
 
+    /** Refresh the ongoing notification while other jobs are still being followed. */
+    private fun notifyRunning() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(NOTIFICATION_ID, buildNotification(getString(R.string.app_name), runningLabel(), true))
+    }
     private fun notifyFinal(title: String, text: String) {
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(

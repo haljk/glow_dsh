@@ -8,16 +8,17 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * The one place the UI learns what the background job is doing.
+ * The one place the UI learns what the background jobs are doing.
  *
- * A generation runs in a foreground service, not in the screen, so the screen
- * may be torn down and rebuilt at any point. The registry survives both because
- * it is process-scoped and because finished results live on disk.
+ * A generation runs in a foreground service, not in the screen, so the screen may be torn
+ * down and rebuilt at any point. The registry survives both because it is process-scoped and
+ * because finished results live on disk.
  *
- * Since the queue exists, "running" is not one state any more: a task can sit in
- * the queue behind someone else's edit for minutes before the model sees it. The
- * stage is what the banner says out loud, because "已等 4 分钟" with no word about
- * queueing reads as a hang.
+ * **Several jobs, not one.** The server has a queue, so a second submission is not an error:
+ * it waits its turn behind the first. This used to be a single `current` snapshot plus a
+ * `running` flag that refused the second submit outright — which meant the app could never
+ * actually use the queue it was talking to. Jobs are now a list, each addressed by its own
+ * record id, and [current] is just "the one the status strip speaks about".
  */
 object JobRegistry {
 
@@ -57,8 +58,8 @@ object JobRegistry {
         val finishedAt: Long = 0,
     ) {
         /**
-         * UNRETRIEVED counts as ended: we are no longer following the job in this
-         * process, so a live progress bar would be a lie. It is not a failure either.
+         * UNRETRIEVED counts as ended: we are no longer following the job in this process,
+         * so a live progress bar would be a lie. It is not a failure either.
          */
         val isActive: Boolean
             get() = stage != Stage.DONE && stage != Stage.FAILED && stage != Stage.UNRETRIEVED
@@ -76,45 +77,56 @@ object JobRegistry {
         tasks = store
     }
 
-    private fun recordId(): String = _current.value?.id ?: ""
+    /** Every job this process knows about, newest first. */
+    private val _jobs = MutableStateFlow<List<Snapshot>>(emptyList())
+    val jobs: StateFlow<List<Snapshot>> = _jobs.asStateFlow()
 
-    private fun writeThrough(change: (TaskRecord) -> TaskRecord) {
-        val store = tasks ?: return
-        val id = recordId()
-        if (id.isEmpty()) return
-        if (store.find(id) == null) return
-        store.update(id, change)
-    }
-
+    /** What the status strip shows: the newest active job, or the newest one if none is. */
     private val _current = MutableStateFlow<Snapshot?>(null)
     val current: StateFlow<Snapshot?> = _current.asStateFlow()
 
-    /**
-     * Jobs that already ended, newest first.
-     *
-     * The bottom bar only speaks for the job in front of you; once it is cleared or the
-     * user walks away, nothing in the app remembers it. This is what the 任务 screen lists
-     * behind the live one.
-     */
-    private val _recent = MutableStateFlow<List<Snapshot>>(emptyList())
-    val recent: StateFlow<List<Snapshot>> = _recent.asStateFlow()
+    val activeCount: Int get() = _jobs.value.count { it.isActive }
+
+    fun snapshot(id: String): Snapshot? = _jobs.value.firstOrNull { it.id == id }
 
     /** Bumped whenever a job finishes, so screens can refresh their gallery. */
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
-    /** Set from the UI; the service reads it between polls. */
-    @Volatile
-    var cancelRequested: Boolean = false
-        private set
+    /** Jobs the user asked to cancel. Per job: cancelling one must not stop the others. */
+    private val cancelRequests = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun requestCancel(id: String) {
+        cancelRequests.add(id)
+    }
+
+    fun isCancelRequested(id: String): Boolean = id in cancelRequests
+
+    private fun releaseCancel(id: String) {
+        cancelRequests.remove(id)
+    }
+
+    private fun publish(next: List<Snapshot>) {
+        _jobs.value = next.take(MAX_JOBS)
+        _current.value = _jobs.value.firstOrNull { it.isActive } ?: _jobs.value.firstOrNull()
+    }
+
+    private fun replace(id: String, change: (Snapshot) -> Snapshot) {
+        val next = _jobs.value.map { if (it.id == id) change(it) else it }
+        publish(next)
+    }
+
+    private fun writeThrough(id: String, change: (TaskRecord) -> TaskRecord) {
+        val store = tasks ?: return
+        if (store.find(id) == null) return
+        store.update(id, change)
+    }
 
     /**
      * Begin a job.
      *
-     * [existingTaskId] is set when the job is resumed after the process died: the record
-     * is already on disk, and upserting a second one made one task appear once per
-     * restart in 任务. [remoteId] is the server's task id when it is already known — which
-     * it is for a resumed job — so it reaches the record instead of living only in memory.
+     * [id] is the record id: a resumed job passes the one already on disk, so the same task
+     * does not appear once per restart, and a fresh one passes a new id.
      */
     fun start(
         id: String,
@@ -123,20 +135,18 @@ object JobRegistry {
         note: String = "",
         prompt: String = "",
         size: String = "",
-        existingTaskId: String = "",
         remoteId: String = "",
         isEdit: Boolean = false,
         scenario: String = "",
         refRoles: List<String> = emptyList(),
     ) {
-        cancelRequested = false
-        val recordId = existingTaskId.ifEmpty { id }
+        releaseCancel(id)
         tasks?.let { store ->
             val now = System.currentTimeMillis()
-            if (store.find(recordId) == null) {
+            if (store.find(id) == null) {
                 store.upsert(
                     TaskRecord(
-                        id = recordId,
+                        id = id,
                         remoteId = remoteId,
                         createdAt = now,
                         updatedAt = now,
@@ -152,7 +162,7 @@ object JobRegistry {
                     ),
                 )
             } else {
-                store.update(recordId) {
+                store.update(id) {
                     it.copy(
                         remoteId = remoteId.ifEmpty { it.remoteId },
                         // Followed again, so whatever it said before is stale.
@@ -167,9 +177,8 @@ object JobRegistry {
                 }
             }
         }
-        _current.value = Snapshot(
-            // The snapshot id must be the record id, or nothing below can write through.
-            id = recordId,
+        val fresh = Snapshot(
+            id = id,
             summary = summary,
             stage = Stage.SUBMITTING,
             startedAt = System.currentTimeMillis(),
@@ -178,33 +187,36 @@ object JobRegistry {
             message = "",
             remoteId = remoteId,
         )
+        publish(listOf(fresh) + _jobs.value.filterNot { it.id == id })
     }
 
-    fun submitted(remoteId: String) {
-        val snapshot = _current.value ?: return
-        _current.value = snapshot.copy(remoteId = remoteId, stage = Stage.QUEUED, message = "")
+    fun submitted(id: String, remoteId: String) {
+        replace(id) { it.copy(remoteId = remoteId, stage = Stage.QUEUED, message = "") }
         // Written to disk, not just held in memory: the record is what a restart reads,
         // and without this the task id was lost the moment the process died.
-        writeThrough { it.copy(remoteId = remoteId) }
+        writeThrough(id) { it.copy(remoteId = remoteId) }
     }
 
     /** One poll's worth of news. [percent] and [eta] are estimates; never promise them. */
     fun stage(
+        id: String,
         stage: Stage,
         percent: Int = 0,
         etaSeconds: Int = 0,
         queuePosition: Int = 0,
         message: String = "",
     ) {
-        val snapshot = _current.value ?: return
-        _current.value = snapshot.copy(
-            stage = stage,
-            percent = percent.coerceIn(0, 100),
-            etaSeconds = etaSeconds.coerceAtLeast(0),
-            queuePosition = queuePosition.coerceAtLeast(0),
-            message = message,
-        )
-        writeThrough {
+        if (snapshot(id) == null) return
+        replace(id) {
+            it.copy(
+                stage = stage,
+                percent = percent.coerceIn(0, 100),
+                etaSeconds = etaSeconds.coerceAtLeast(0),
+                queuePosition = queuePosition.coerceAtLeast(0),
+                message = message,
+            )
+        }
+        writeThrough(id) {
             it.copy(
                 status = when (stage) {
                     Stage.QUEUED -> TaskRecord.STATUS_QUEUED
@@ -220,102 +232,92 @@ object JobRegistry {
         }
     }
 
-    fun progress(produced: Int, message: String = "") {
-        val snapshot = _current.value ?: return
-        _current.value = snapshot.copy(produced = produced, message = message)
+    fun progress(id: String, produced: Int, message: String = "") {
+        replace(id) { it.copy(produced = produced, message = message) }
     }
 
-    fun finish(produced: Int, resultNames: List<String> = emptyList()) {
-        val snapshot = _current.value ?: return
-        val done = snapshot.copy(
-            stage = Stage.DONE,
-            produced = produced,
-            percent = 100,
-            finishedAt = System.currentTimeMillis(),
-        )
-        _current.value = done
-        remember(done)
-        writeThrough {
+    fun finish(id: String, produced: Int, resultNames: List<String> = emptyList()) {
+        if (snapshot(id) == null) return
+        replace(id) {
+            it.copy(
+                stage = Stage.DONE,
+                produced = produced,
+                percent = 100,
+                finishedAt = System.currentTimeMillis(),
+            )
+        }
+        writeThrough(id) {
             it.copy(
                 status = TaskRecord.STATUS_DONE,
                 percent = 100,
                 resultNames = if (resultNames.isEmpty()) it.resultNames else resultNames,
             )
         }
-        cancelRequested = false
+        releaseCancel(id)
         _revision.value = _revision.value + 1
     }
 
-    fun fail(message: String) {
-        val snapshot = _current.value ?: return
-        val failed = snapshot.copy(
-            stage = Stage.FAILED,
-            message = message,
-            finishedAt = System.currentTimeMillis(),
-        )
-        _current.value = failed
-        remember(failed)
-        writeThrough { it.copy(status = TaskRecord.STATUS_FAILED, message = message) }
-        cancelRequested = false
+    fun fail(id: String, message: String) {
+        if (snapshot(id) == null) return
+        replace(id) {
+            it.copy(
+                stage = Stage.FAILED,
+                message = message,
+                finishedAt = System.currentTimeMillis(),
+            )
+        }
+        writeThrough(id) { it.copy(status = TaskRecord.STATUS_FAILED, message = message) }
+        releaseCancel(id)
         _revision.value = _revision.value + 1
     }
 
     /**
      * We lost the connection, not the job.
      *
-     * The progress percentage is kept as it was — it is the last thing the server told
-     * us, and resetting it would suggest the work started over. Marking FAILED here was
-     * the defect: it announced a failure for a task that was still running, and it
-     * invited the caller to delete the only note of the task id.
+     * The progress percentage is kept as it was — it is the last thing the server told us,
+     * and resetting it would suggest the work started over. Marking FAILED here was the
+     * defect: it announced a failure for a task that was still running, and it invited the
+     * caller to delete the only note of the task id.
      */
-    fun unretrieved(message: String) {
-        val snapshot = _current.value ?: return
-        val paused = snapshot.copy(
-            stage = Stage.UNRETRIEVED,
-            message = message,
-            finishedAt = System.currentTimeMillis(),
-        )
-        _current.value = paused
-        remember(paused)
-        writeThrough { it.copy(status = TaskRecord.STATUS_UNRETRIEVED, message = message) }
-        cancelRequested = false
+    fun unretrieved(id: String, message: String) {
+        if (snapshot(id) == null) return
+        replace(id) {
+            it.copy(
+                stage = Stage.UNRETRIEVED,
+                message = message,
+                finishedAt = System.currentTimeMillis(),
+            )
+        }
+        writeThrough(id) { it.copy(status = TaskRecord.STATUS_UNRETRIEVED, message = message) }
+        releaseCancel(id)
         _revision.value = _revision.value + 1
     }
 
-    private fun remember(snapshot: Snapshot) {
-        _recent.value = (listOf(snapshot) + _recent.value).take(MAX_REMEMBERED)
+    /** Drop one job from the in-memory list — finished, or one the user dismissed. */
+    fun clear(id: String) {
+        publish(_jobs.value.filterNot { it.id == id })
+        releaseCancel(id)
     }
 
-    /** Drop one finished job from the list, or a job the user no longer cares about. */
-    fun forget(id: String) {
-        _recent.value = _recent.value.filterNot { it.id == id }
-    }
-
+    /** Drop every job that is no longer running; live ones stay. */
     fun forgetAll() {
-        _recent.value = emptyList()
+        publish(_jobs.value.filter { it.isActive })
     }
 
-    fun requestCancel() {
-        cancelRequested = true
-    }
-
-    private const val MAX_REMEMBERED = 12
-
-    /** Called by the screen once it has shown the outcome. */
-    fun clear() {
-        _current.value = null
-        cancelRequested = false
-    }
+    private const val MAX_JOBS = 12
 }
 
 /**
- * The queue task we are currently following, written to disk.
+ * One queue task we are following, written to disk.
  *
- * The cutover note asks for this explicitly: a client that forgets its task id
- * cannot pick the result back up, and the result expires after seven days anyway.
- * One job at a time is enough here — the UI only ever runs one.
+ * A client that forgets its task id cannot pick the result back up, and the result expires
+ * after seven days anyway — so every accepted job gets its own file. This used to be a
+ * single `pending-job.json`, which is the other half of why a second submission could not
+ * really queue: there was only one place to remember a task id in.
  */
 data class PendingJob(
+    /** The task record this belongs to, so a resume continues the same row. */
+    val id: String,
     val remoteId: String,
     val summary: String,
     val expected: Int,
@@ -331,8 +333,8 @@ data class PendingJob(
      *
      * A resumed edit used to arrive with no references at all, so its result was saved
      * without the original copy and the comparison view silently showed one image. The
-     * grants usually survive a process death; when they do not, reading them fails and
-     * the result is stored without a copy as before.
+     * grants usually survive a process death; when they do not, reading them fails and the
+     * result is stored without a copy as before.
      */
     val referenceUris: List<String> = emptyList(),
     /**
@@ -345,36 +347,79 @@ data class PendingJob(
     val refRoles: List<String> = emptyList(),
 )
 
+/**
+ * The tasks the server still owes us, one file each in `files/pending/`.
+ *
+ * The legacy single file `pending-job.json` is migrated on first read: it becomes one entry
+ * in the new folder and is removed, so an upgrade cannot lose the task someone was waiting
+ * for.
+ */
 class PendingJobStore(private val directory: File) {
-    private val file = File(directory, "pending-job.json")
+    private val folder = File(directory, PENDING_DIR)
+    private val legacy = File(directory, "pending-job.json")
 
-    fun save(job: PendingJob) = runCatching {
-        directory.mkdirs()
-        file.writeText(
-            JSONObject().apply {
-                put("remoteId", job.remoteId)
-                put("summary", job.summary)
-                put("expected", job.expected)
-                put("startedAt", job.startedAt)
-                put("prompt", job.prompt)
-                put("note", job.note)
-                put("size", job.size)
-                put("seed", job.seed)
-                put("isEdit", job.isEdit)
-                put("idempotencyKey", job.idempotencyKey)
-                put("referenceUris", JSONArray(job.referenceUris))
-                put("scenario", job.scenario)
-                put("refRoles", JSONArray(job.refRoles))
-            }.toString(2),
-        )
+    fun save(job: PendingJob): Boolean = runCatching {
+        folder.mkdirs()
+        File(folder, "${job.id}.json").writeText(toJson(job).toString(2))
     }.isSuccess
 
-    fun load(): PendingJob? = runCatching {
-        if (!file.isFile) return null
+    fun list(): List<PendingJob> = runCatching {
+        migrateLegacy()
+        if (!folder.isDirectory) return emptyList()
+        folder.listFiles { file -> file.isFile && file.name.endsWith(".json") }
+            ?.mapNotNull { read(it) }
+            ?.sortedByDescending { it.startedAt }
+            ?: emptyList()
+    }.getOrDefault(emptyList())
+
+    fun find(id: String): PendingJob? = runCatching {
+        val file = File(folder, "$id.json")
+        if (file.isFile) read(file) else null
+    }.getOrNull()
+
+    fun clear(id: String) {
+        runCatching { File(folder, "$id.json").delete() }
+    }
+
+    fun clearAll() {
+        runCatching { folder.listFiles()?.forEach { it.delete() } }
+    }
+
+    private fun migrateLegacy() {
+        if (!legacy.isFile) return
+        val job = runCatching { read(legacy) }.getOrNull()
+        if (job != null) {
+            folder.mkdirs()
+            File(folder, "${job.id}.json").writeText(toJson(job).toString(2))
+        }
+        legacy.delete()
+    }
+
+    private fun toJson(job: PendingJob): JSONObject = JSONObject().apply {
+        put("id", job.id)
+        put("remoteId", job.remoteId)
+        put("summary", job.summary)
+        put("expected", job.expected)
+        put("startedAt", job.startedAt)
+        put("prompt", job.prompt)
+        put("note", job.note)
+        put("size", job.size)
+        put("seed", job.seed)
+        put("isEdit", job.isEdit)
+        put("idempotencyKey", job.idempotencyKey)
+        put("referenceUris", JSONArray(job.referenceUris))
+        put("scenario", job.scenario)
+        put("refRoles", JSONArray(job.refRoles))
+    }
+
+    private fun read(file: File): PendingJob? = runCatching {
         val json = JSONObject(file.readText())
         val remoteId = json.optString("remoteId", "")
         if (remoteId.isEmpty()) return null
+        // A legacy file has no id: its remote id identifies it well enough for a resume.
+        val id = json.optString("id", "").ifEmpty { "t-$remoteId" }
         PendingJob(
+            id = id,
             remoteId = remoteId,
             summary = json.optString("summary", ""),
             expected = json.optInt("expected", 1),
@@ -395,7 +440,7 @@ class PendingJobStore(private val directory: File) {
         )
     }.getOrNull()
 
-    fun clear() {
-        runCatching { if (file.isFile) file.delete() }
+    companion object {
+        const val PENDING_DIR = "pending"
     }
 }

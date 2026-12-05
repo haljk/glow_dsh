@@ -11,11 +11,10 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 /**
- * The three ways a finished image used to go missing.
+ * The bookkeeping that used to lose finished images — and the queue that has to hold more
+ * than one job.
  *
- * All three are bookkeeping, not rendering: the server kept the task, we forgot its id,
- * deleted the note of it, or wrote the same task twice. They are pure file and JSON logic,
- * so they are checked here without a device.
+ * All of it is files and JSON, so it is checked here without a device.
  */
 class RecoveryTest {
 
@@ -24,9 +23,9 @@ class RecoveryTest {
 
     @After
     fun detach() {
-        // The registry is a process-wide singleton; leaving a job in it would leak into
+        // The registry is a process-wide singleton; leaving jobs in it would leak into
         // whatever test class runs next in the same JVM.
-        JobRegistry.clear()
+        JobRegistry.jobs.value.forEach { JobRegistry.clear(it.id) }
         JobRegistry.forgetAll()
         JobRegistry.attach(TaskStore(temp.newFolder("after-test")))
     }
@@ -34,65 +33,82 @@ class RecoveryTest {
     // ---- the task id has to survive the process
 
     @Test
-    fun `pending job keeps its task id and everything else across a restart`() {
+    fun `pending jobs keep their task ids across a restart, one file each`() {
         val dir = temp.newFolder("pending")
-        val job = PendingJob(
-            remoteId = "job-9f3a",
-            summary = "生成 · 海边日落…",
-            expected = 2,
-            startedAt = 1_700_000_000_000L,
-            prompt = "海边的日落，宽幅",
-            note = "日落",
-            size = "1024x1024",
-            seed = 42L,
-            isEdit = true,
-            idempotencyKey = "glow-42-1",
-            referenceUris = listOf("content://media/1"),
-            scenario = ResultScenario.RETOUCH,
-            refRoles = listOf("subject"),
-        )
-        assertTrue(PendingJobStore(dir).save(job))
-        assertTrue(File(dir, "pending-job.json").isFile)
+        val first = pending(id = "t-1", remoteId = "job-9f3a", startedAt = 1_700_000_000_000L)
+        val second = pending(id = "t-2", remoteId = "job-1b2c", startedAt = 1_700_000_100_000L)
 
-        // A new store object stands in for the next process: only the file carries over.
-        assertEquals(job, PendingJobStore(dir).load())
+        val store = PendingJobStore(dir)
+        assertTrue(store.save(first))
+        assertTrue(store.save(second))
 
-        PendingJobStore(dir).clear()
-        assertNull("an explicitly finished job leaves nothing behind", PendingJobStore(dir).load())
+        // A new store object stands in for the next process: only the files carry over.
+        val reloaded = PendingJobStore(dir).list()
+        assertEquals("both tasks are still there", 2, reloaded.size)
+        assertEquals(listOf("t-2", "t-1"), reloaded.map { it.id })
+        assertEquals(second, reloaded.first())
+
+        store.clear("t-2")
+        assertEquals(listOf("t-1"), PendingJobStore(dir).list().map { it.id })
+        assertEquals("clearing one must not take the other", "t-1", PendingJobStore(dir).list().single().id)
     }
 
-    // ---- one task, one record
+    @Test
+    fun `a legacy single pending file is migrated rather than forgotten`() {
+        val dir = temp.newFolder("legacy")
+        // Written by a build that could only remember one job.
+        File(dir, "pending-job.json").writeText(
+            """{"remoteId":"job-legacy","summary":"生成 · 旧任务","expected":1,"startedAt":5,
+               "prompt":"p","note":"n","size":"1024x1024","seed":1,"isEdit":false,
+               "idempotencyKey":"k","referenceUris":[],"scenario":"text","refRoles":[]}""",
+        )
+
+        val listed = PendingJobStore(dir).list()
+
+        assertEquals(1, listed.size)
+        assertEquals("job-legacy", listed.single().remoteId)
+        assertFalse("the old file must not be read twice", File(dir, "pending-job.json").isFile)
+    }
+
+    // ---- several jobs, one record each
+
+    @Test
+    fun `two submissions both stay in the registry`() {
+        val store = TaskStore(temp.newFolder("two"))
+        JobRegistry.attach(store)
+
+        JobRegistry.start("t-a", "生成 · 海边日落…", 1)
+        JobRegistry.start("t-b", "生成 · 旧书店…", 1)
+
+        assertEquals("the queue exists, so the second submit is not refused", 2, JobRegistry.jobs.value.size)
+        assertEquals(2, JobRegistry.activeCount)
+        assertEquals("the newest one is what the strip speaks about", "t-b", JobRegistry.current.value?.id)
+        assertEquals(2, store.list().size)
+
+        // Finishing one leaves the other alone.
+        JobRegistry.finish("t-b", 1, listOf("b.png"))
+        assertEquals(1, JobRegistry.activeCount)
+        assertEquals("t-a", JobRegistry.current.value?.id)
+    }
+
+    @Test
+    fun `cancelling one job does not cancel the other`() {
+        JobRegistry.attach(TaskStore(temp.newFolder("cancel")))
+        JobRegistry.start("t-a", "生成 · 海边日落…", 1)
+        JobRegistry.start("t-b", "生成 · 旧书店…", 1)
+
+        JobRegistry.requestCancel("t-a")
+
+        assertTrue(JobRegistry.isCancelRequested("t-a"))
+        assertFalse("the other job must keep its place", JobRegistry.isCancelRequested("t-b"))
+    }
 
     @Test
     fun `find by remote id returns the newest record and nothing for an empty id`() {
         val store = TaskStore(temp.newFolder("tasks"))
-        store.upsert(
-            TaskRecord(
-                id = "old",
-                remoteId = "job-1",
-                createdAt = 100L,
-                updatedAt = 100L,
-                status = TaskRecord.STATUS_RUNNING,
-            ),
-        )
-        store.upsert(
-            TaskRecord(
-                id = "new",
-                remoteId = "job-1",
-                createdAt = 200L,
-                updatedAt = 200L,
-                status = TaskRecord.STATUS_UNRETRIEVED,
-            ),
-        )
-        store.upsert(
-            TaskRecord(
-                id = "other",
-                remoteId = "job-2",
-                createdAt = 300L,
-                updatedAt = 300L,
-                status = TaskRecord.STATUS_QUEUED,
-            ),
-        )
+        store.upsert(TaskRecord(id = "old", remoteId = "job-1", createdAt = 100L, updatedAt = 100L, status = TaskRecord.STATUS_RUNNING))
+        store.upsert(TaskRecord(id = "new", remoteId = "job-1", createdAt = 200L, updatedAt = 200L, status = TaskRecord.STATUS_UNRETRIEVED))
+        store.upsert(TaskRecord(id = "other", remoteId = "job-2", createdAt = 300L, updatedAt = 300L, status = TaskRecord.STATUS_QUEUED))
 
         assertEquals("new", store.findByRemote("job-1")?.id)
         assertEquals("other", store.findByRemote("job-2")?.id)
@@ -106,15 +122,11 @@ class RecoveryTest {
         JobRegistry.attach(store)
 
         JobRegistry.start("t-42-1", "生成 · 海边日落…", 1, prompt = "海边的日落")
-        JobRegistry.submitted("job-abc")
+        JobRegistry.submitted("t-42-1", "job-abc")
 
-        assertEquals("job-abc", JobRegistry.current.value?.remoteId)
+        assertEquals("job-abc", JobRegistry.snapshot("t-42-1")?.remoteId)
         // The disk copy is the one that survives; the in-memory snapshot is not enough.
-        assertEquals(
-            "a restart can only resume what the record knows",
-            "job-abc",
-            store.find("t-42-1")?.remoteId,
-        )
+        assertEquals("a restart can only resume what the record knows", "job-abc", store.find("t-42-1")?.remoteId)
     }
 
     @Test
@@ -124,23 +136,22 @@ class RecoveryTest {
 
         // First run: the record is created, then learns the server's task id.
         JobRegistry.start("t-1-1", "生成 · 海边日落…", 1)
-        JobRegistry.submitted("job-11")
-        JobRegistry.clear()
+        JobRegistry.submitted("t-1-1", "job-11")
+        JobRegistry.clear("t-1-1")
 
         val existing = requireNotNull(store.findByRemote("job-11")) { "the first run must leave a record" }
 
-        // Second run, after the process died: the service looks the record up by task id
-        // and passes it in, so the same job cannot appear twice in 任务.
+        // Second run, after the process died: the service looks the record up by task id and
+        // starts the job under that same id, so one task cannot appear twice in 任务.
         JobRegistry.start(
-            id = "t-1-2",
+            id = existing.id,
             summary = "生成 · 海边日落…",
             expected = 1,
-            existingTaskId = existing.id,
             remoteId = "job-11",
         )
 
         assertEquals(existing.id, JobRegistry.current.value?.id)
-        assertEquals("job-11", JobRegistry.current.value?.remoteId)
+        assertEquals("job-11", JobRegistry.snapshot(existing.id)?.remoteId)
         assertEquals("the same job must not get a second row", 1, store.list().size)
         assertEquals("job-11", store.find(existing.id)?.remoteId)
     }
@@ -152,22 +163,43 @@ class RecoveryTest {
         val store = TaskStore(temp.newFolder("unretrieved"))
         JobRegistry.attach(store)
         JobRegistry.start("t-7-1", "生成 · 海边日落…", 1)
-        JobRegistry.submitted("job-7")
-        JobRegistry.stage(JobRegistry.Stage.RUNNING, percent = 40)
+        JobRegistry.submitted("t-7-1", "job-7")
+        JobRegistry.stage("t-7-1", JobRegistry.Stage.RUNNING, percent = 40)
 
         val message = "现在连不上服务，任务还在服务端（任务号 job-7）。回到应用点『继续取回』"
-        JobRegistry.unretrieved(message)
+        JobRegistry.unretrieved("t-7-1", message)
 
-        val snapshot = requireNotNull(JobRegistry.current.value)
+        val snapshot = requireNotNull(JobRegistry.snapshot("t-7-1"))
         assertEquals(JobRegistry.Stage.UNRETRIEVED, snapshot.stage)
         assertEquals("the last known progress is kept", 40, snapshot.percent)
         assertFalse("no bar may keep spinning for a job we stopped reading", snapshot.isActive)
         assertTrue(snapshot.finishedAt > 0)
-        assertFalse(JobRegistry.cancelRequested)
+        assertFalse(JobRegistry.isCancelRequested("t-7-1"))
 
         val record = requireNotNull(store.find("t-7-1"))
         assertEquals(TaskRecord.STATUS_UNRETRIEVED, record.status)
         assertTrue("the record has to explain itself", record.message.contains("job-7"))
-        assertEquals("the task must still be listed", 1, JobRegistry.recent.value.count { it.id == "t-7-1" })
+        assertEquals(
+            "the task must still be listed",
+            1,
+            JobRegistry.jobs.value.count { it.id == "t-7-1" },
+        )
     }
+
+    private fun pending(id: String, remoteId: String, startedAt: Long) = PendingJob(
+        id = id,
+        remoteId = remoteId,
+        summary = "生成 · 海边日落…",
+        expected = 2,
+        startedAt = startedAt,
+        prompt = "海边的日落，宽幅",
+        note = "日落",
+        size = "1024x1024",
+        seed = 42L,
+        isEdit = true,
+        idempotencyKey = "glow-42-1",
+        referenceUris = listOf("content://media/1"),
+        scenario = ResultScenario.RETOUCH,
+        refRoles = listOf("subject"),
+    )
 }

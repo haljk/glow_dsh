@@ -47,13 +47,13 @@ class WorkbenchUiTest {
     fun clearRegistry() {
         // The registry is process-wide; a finished job left behind would leak into the
         // next test's screen.
-        JobRegistry.clear()
+        JobRegistry.jobs.value.forEach { JobRegistry.clear(it.id) }
     }
 
     private fun seedFinishedJob() {
         JobRegistry.start("t-1", "生成 · 1 张", 1)
-        JobRegistry.submitted("job-1")
-        JobRegistry.finish(1, listOf("20261130-1.png"))
+        JobRegistry.submitted("t-1", "job-1")
+        JobRegistry.finish("t-1", 1, listOf("20261130-1.png"))
     }
 
     /**

@@ -108,7 +108,7 @@ class StateRestorationTest {
             assertEquals("把海边换成黄昏", second.prompt)
             assertTrue("must not report idle while a job is running", second.submitting)
         } finally {
-            JobRegistry.clear()
+            JobRegistry.jobs.value.forEach { JobRegistry.clear(it.id) }
         }
     }
 }

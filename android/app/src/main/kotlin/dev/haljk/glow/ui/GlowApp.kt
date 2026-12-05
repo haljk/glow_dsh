@@ -249,14 +249,18 @@ private fun WorkbenchScreen(
                     duration = SnackbarDuration.Long,
                 )
                 if (answer == SnackbarResult.ActionPerformed) vm.submit()
-                JobRegistry.clear()
+                // Only this job leaves the strip: another one may still be queueing.
+                job?.id?.let(JobRegistry::clear)
             }
             // 已生成 withdraws by itself: the message said everything it had to say, and
             // making the user tap 关闭 to get the screen back was the other half of the
             // complaint. The result is already on the shelf above.
             JobRegistry.Stage.DONE -> {
                 delay(DONE_STRIP_VISIBLE_MILLIS)
-                if (JobRegistry.current.value?.id == job?.id) JobRegistry.clear()
+                val doneId = job?.id
+                if (doneId != null && JobRegistry.snapshot(doneId)?.stage == JobRegistry.Stage.DONE) {
+                    JobRegistry.clear(doneId)
+                }
             }
             else -> Unit
         }
@@ -317,15 +321,18 @@ private fun WorkbenchScreen(
                 )
                 JobStatusStrip(
                     job = job,
+                    others = JobRegistry.jobs.collectAsState().value.count { it.isActive && it.id != job?.id },
                     showProgress = job?.isActive == true && !progressMinimized,
                     newestItemId = newestItemId,
                     onOpenItem = onOpenItem,
                     onBackground = { progressMinimized = true },
                     onCancel = {
-                        JobRegistry.requestCancel()
+                        // Cancel this job only: the ones behind it keep their place.
+                        job?.id?.let(JobRegistry::requestCancel)
                         vm.post("如果还在排队，会取消；已经开跑就停止等待，结果跑完会自动保存")
                     },
                     onRetrieve = { vm.recoverPending() },
+                    onOpenJobs = onOpenJobs,
                 )
             }
         },
@@ -1526,8 +1533,15 @@ private fun JobQueueScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
-            val active = job
-            if (active != null && active.isActive) {
+                        val live = JobRegistry.jobs.collectAsState().value.filter { it.isActive }
+            if (live.isNotEmpty()) {
+                Text(
+                    if (live.size == 1) "正在跑 1 个" else "正在跑 ${live.size} 个（排队与出图）",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            live.forEach { active ->
                 GlowCard {
                     Text(
                         when (active.stage) {
@@ -1556,7 +1570,7 @@ private fun JobQueueScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                JobRegistry.requestCancel()
+                                JobRegistry.requestCancel(active.id)
                                 vm.post("如果还在排队，会取消；已经开跑就停止等待，结果跑完会自动保存")
                             },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -1571,8 +1585,8 @@ private fun JobQueueScreen(
                         ) { Text("回工作台") }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-            } else {
+            }
+            if (live.isEmpty()) {
                 Text(
                     "现在没有在跑的任务。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1700,12 +1714,15 @@ private const val DONE_STRIP_VISIBLE_MILLIS = 10_000L
 @Composable
 private fun JobStatusStrip(
     job: JobRegistry.Snapshot?,
+    /** How many other jobs are still being followed behind this one. */
+    others: Int,
     showProgress: Boolean,
     newestItemId: String?,
     onOpenItem: (String) -> Unit,
     onBackground: () -> Unit,
     onCancel: () -> Unit,
     onRetrieve: () -> Unit,
+    onOpenJobs: () -> Unit,
 ) {
     val stage = job?.stage
     val running = showProgress && job != null && job.isActive
@@ -1737,12 +1754,27 @@ private fun JobStatusStrip(
                     .padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
                 when {
-                    running && job != null -> RunningStrip(
-                        job = job,
-                        now = now,
-                        onBackground = onBackground,
-                        onCancel = onCancel,
-                    )
+                    running && job != null -> Column {
+                        RunningStrip(
+                            job = job,
+                            now = now,
+                            onBackground = onBackground,
+                            onCancel = onCancel,
+                        )
+                        if (others > 0) {
+                            // The strip speaks for one job; say out loud that there are more,
+                            // and make the number a way into 任务 rather than a dead label.
+                            Text(
+                                "另有 $others 个任务在排队或生成 · 查看",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onOpenJobs)
+                                    .padding(vertical = 6.dp),
+                            )
+                        }
+                    }
 
                     stage == JobRegistry.Stage.UNRETRIEVED && job != null -> Row(
                         verticalAlignment = Alignment.CenterVertically,
