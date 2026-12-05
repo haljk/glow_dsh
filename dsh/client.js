@@ -720,6 +720,18 @@ window.__ModuleLoader__.load({
 .mw-right { position: relative; flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .mw-results { flex: 1 1 auto; overflow-y: auto; padding: 16px 20px 72px; min-width: 0; position: relative; }
 
+/* 列表滚下去以后右下角浮一个「回到顶部」：不占布局，绝对定位在结果栏里 */
+.mw-backtop {
+position: absolute; right: 20px; bottom: 20px; z-index: 6;
+display: inline-flex; align-items: center; gap: 6px;
+padding: 8px 14px; border-radius: 999px;
+background: var(--dsw-alias-bg-layer-1); color: inherit;
+border: 1px solid var(--mw-edge); box-shadow: 0 6px 20px var(--mw-shadow, rgba(0, 0, 0, 0.24));
+cursor: pointer; font: inherit; font-size: 13px;
+}
+.mw-backtop:hover { border-color: var(--dsw-alias-brand-primary); }
+.mw-backtop:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+
 /* ---- 场景卡：选中＝填充＋右上 ✓，不加描边（描边会和输入框聚焦态撞车） */
 .mw-scenarios { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 18px; }
 .mw-scenario { position: relative; display: flex; gap: 10px; align-items: flex-start;
@@ -3122,6 +3134,8 @@ window.__ModuleLoader__.load({
         const connLabel = capsLoading ? '检查中' : imageOk ? '已连接' : '未连接'
         const jobsAnchor = React.useRef(null)
         const resultsRef = React.useRef(null)
+        // 结果栏滚下去以后才浮出「回到顶部」：在顶部时它只会挡着第一行。
+        const [resultsScrolled, setResultsScrolled] = React.useState(false)
 
         /** 换页签时用得上：把这一栏滚回顶部，不继承上一栏的位置。 */
         function scrollResultsTop() {
@@ -3133,6 +3147,26 @@ window.__ModuleLoader__.load({
           if (typeof node.scrollTo === 'function') node.scrollTo({ top: 0, behavior: 'smooth' })
           else node.scrollTop = 0
         }
+
+        /** 滚过约一屏就露出「回到顶部」；回到顶部时再收起来。 */
+        function onResultsScroll(event) {
+          const top = Number(event && event.currentTarget && event.currentTarget.scrollTop) || 0
+          setResultsScrolled(top > 320)
+        }
+
+        const backToTop = resultsScrolled
+          ? h(
+              'button',
+              {
+                type: 'button', className: 'mw-backtop', title: '回到列表顶部',
+                onClick: () => {
+                  scrollResultsTop()
+                  setResultsScrolled(false)
+                },
+              },
+              '↑ 回到顶部',
+            )
+          : null
 
         function jumpToJobs() {
           const node = jobsAnchor.current
@@ -5630,7 +5664,7 @@ window.__ModuleLoader__.load({
 
         const resultsPane = h(
           'section',
-          { className: 'mw-results', ref: resultsRef },
+          { className: 'mw-results', ref: resultsRef, onScroll: onResultsScroll },
           pollError ? h('div', { className: 'mw-err' }, pollError + '（可以点右上角齿轮里的「重新检查服务」，或刷新页面）') : null,
           // 作品列表读失败时，两栏都看得见这一条：只藏在「我的作品」里，切到归档箱就
           // 会以为一切正常，而页签上的条数其实已经过期了。
@@ -6527,7 +6561,7 @@ window.__ModuleLoader__.load({
               footer,
             ),
             // 提示条贴在结果区底部，不压住左下角的「生成图片」大按钮
-            h('div', { className: 'mw-right' }, resultsPane, toastNode),
+            h('div', { className: 'mw-right' }, resultsPane, backToTop, toastNode),
           ),
           sizeSheet,
           deleteDialog,

@@ -9,7 +9,7 @@
 | 代码规模 | 两个文件约 10200 行：`index.js` 约 3400（Host）、`client.js` 约 6800（界面） |
 | 运行时依赖 | 无第三方库；`node:*` 内置模块 + 宿主提供的 `react` |
 | 依赖的本地服务 | 出图队列 `:9742`、直连出图 `:9741` |
-| 回归脚本 | `node tools/check-glow.mjs` 214 项纯函数、`node tools/check-host-guards.mjs` 264 项（真起服务）、`node tools/check-client-rules.mjs` 577 项界面规则、`node tools/check-client-gallery.mjs` 125 项（作品区与画廊）、`node tools/check-edit-verbatim.mjs` 46 项端到端 |
+| 回归脚本 | `node tools/check-glow.mjs` 214 项纯函数、`node tools/check-host-guards.mjs` 264 项（真起服务）、`node tools/check-client-rules.mjs` 582 项界面规则、`node tools/check-client-gallery.mjs` 125 项（作品区与画廊）、`node tools/check-edit-verbatim.mjs` 46 项端到端 |
 
 ---
 
@@ -297,6 +297,11 @@ Host 侧再兜一次底：宽高按 32 的倍数吸附、落在 256–2048；超
 
 「已放弃（开跑了，结果不保存）」是旧版本的状态，现在不再产生；旧记录仍会如实显示成
 「已放弃（旧版本的行为）」，不会假装它是别的。
+
+### 6.2.2 回到顶部
+
+结果栏滚过约一屏（320px）后，右下角浮出「↑ 回到顶部」，点一下滚回顶部并自己收起。
+它绝对定位在结果栏里、不参与布局，两栏都适用；停在顶部时不显示——那时它只会挡着第一行。
 
 ### 6.2.1 列表分页
 
@@ -683,12 +688,12 @@ Host 侧再兜一次底：宽高按 32 的倍数吸附、落在 256–2048；超
 npm run check        # 两个文件的语法检查
 npm test             # 214 项纯函数回归
 npm run test:host    # 284 项 Host 防护：删除只认图片、结果不重复入库、常用提示词标题、只剩两个场景
-npm run test:client  # 577 项界面规则：重做取回参考图、读取失败不装成空、折叠、大图里归档与删除、批量导出 PDF
+npm run test:client  # 582 项界面规则：重做取回参考图、读取失败不装成空、折叠、大图里归档与删除、批量导出 PDF
 npm run test:gallery # 125 项作品区与画廊：两栏页签、统一缩略图、缩略图带、三种显示方式、右侧竖排栏
 npm run test:e2e     # 46 项直发 + 32 项取消/取回（假服务 + 临时 HOME）+ 18 项结构 + 26 项行为（假 React/DOM）
 npm run docs:check   # 文档与代码一致性：上限、每组张数、3:4 高清档、默认清晰度、断言数、版本号
 npm run docs:sync    # 跑一遍回归后刷新 tools/doc-counts.json（改了断言数才需要）
-npm run verify       # 以上全部（含 docs:check），现在一条命令跑 1322 项
+npm run verify       # 以上全部（含 docs:check），现在一条命令跑 1327 项
 npm run version:check # 版本号与变更记录是否跟上了这次改动（脚本本身在仓库根：`node tools/check-version.mjs`）
 ```
 

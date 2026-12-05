@@ -4178,6 +4178,24 @@ check(
 check('输出尺寸排在常用提示词之后', retouchText.indexOf('输出尺寸') > retouchText.indexOf('常用提示词'))
 check('「管理常用提示词」也在常用提示词这一段里', retouchText.indexOf('管理常用提示词') > 0)
 
+// ---- 回到顶部：结果栏滚下去才浮出来，点一下回到顶部
+tree = await mount()
+check('在顶部时不显示「回到顶部」', !textOf(tree).includes('回到顶部'))
+const resultsNode = findAll(tree, (node) => String(node.props.className || '') === 'mw-results')[0]
+check('结果栏挂了滚动回调', Boolean(resultsNode) && typeof resultsNode.props.onScroll === 'function')
+if (resultsNode) resultsNode.props.onScroll({ currentTarget: { scrollTop: 900 } })
+tree = paint()
+const backTop = buttonByText(tree, '↑ 回到顶部')
+check('滚下去以后浮出「回到顶部」', Boolean(backTop))
+const realQuery2 = document.querySelector
+let scrollSpy2 = { scrollTop: 900 }
+document.querySelector = (selector) => (selector === '.mw-results' ? scrollSpy2 : null)
+if (backTop) backTop.props.onClick()
+tree = paint()
+check('点「回到顶部」把结果栏滚回 0', scrollSpy2.scrollTop === 0, String(scrollSpy2.scrollTop))
+check('点完按钮自己收起', !textOf(tree).includes('回到顶部'))
+document.querySelector = realQuery2
+
 // ---- 尺寸表：3:4 的高清档是 1440×1920（产品指定），其余比例不变
 tree = await mount()
 pressScenario(tree, '写一句话出图')
