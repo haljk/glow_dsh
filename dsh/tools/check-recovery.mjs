@@ -301,8 +301,13 @@ const beforeQueued = await galleryCount()
 cancelAnswers = 'accepted'
 response = await call('/jobs/cancel', { id: queuedJob })
 check('排队中取消是真取消', response.json?.canceled === true, response.text)
-const canceledJob = await findJob(queuedJob)
-check('排队中取消后状态是已取消', canceledJob && canceledJob.status === 'canceled', JSON.stringify(canceledJob && canceledJob.status))
+// 取消是「服务端确认了才算数」，状态落盘再被读到之间有很短的一段窗口。
+// 这里等它一下，而不是读一次就断言——否则机器一忙就会偶发红。
+const canceledJob = await waitFor(async () => {
+  const job = await findJob(queuedJob)
+  return job && job.status === 'canceled' ? job : null
+}, 3000)
+check('排队中取消后状态是已取消', Boolean(canceledJob), String(canceledJob && canceledJob.status))
 check('排队中取消不会入库', (await galleryCount()) === beforeQueued, `gallery ${beforeQueued} → ${await galleryCount()}`)
 
 // ================================ 5) 取回不毁原图、也不重复入库

@@ -183,19 +183,25 @@ if (counts) {
   //   ① 结构表：| `tools/check-xxx.mjs` | 418 项…
   //   ② 命令注释：npm run test:host    # 177 项…
   //   ③ 现役总数：现在一条命令跑 1156 项
+  // 数字前面那半句「回归脚本」两种写法都认：「回归脚本：284 项」与「回归脚本 284 项」。
+  // 冒号与空格可有可无，只认带冒号的那种会让后一种写法整行躲过检查——
+  // 264 当初就是这么漏过去的（README 的结构表写的是「回归脚本 264 项：…」）。
   // 反引号用 \u0060 写，避免这段正则被脚本自身的引号层级带偏。
+  const COUNT = '(?:回归脚本\\s*[：:]?\\s*)?(\\d+)\\s*项'
+  const scriptRow = (script) =>
+    new RegExp('\\u0060tools/' + script + '\\u0060[^\\n]*?\\|\\s*' + COUNT)
   const rows = [
-    [/\u0060tools\/check-glow\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'glow', 'check-glow.mjs'],
-    [/\u0060tools\/check-host-guards\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'host', 'check-host-guards.mjs'],
-    [/\u0060tools\/check-client-rules\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'client', 'check-client-rules.mjs'],
-    [/\u0060tools\/check-edit-verbatim\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'verbatim', 'check-edit-verbatim.mjs'],
-    [/\u0060tools\/check-recovery\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'recovery', 'check-recovery.mjs'],
-    [/\u0060tools\/check-notice-run\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'noticeRun', 'check-notice-run.mjs'],
-    [/\u0060tools\/check-client-gallery\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'gallery', 'check-client-gallery.mjs'],
-    [/\u0060tools\/check-notice\.mjs\u0060[^\n]*?\|\s*(?:回归脚本：)?(\d+)\s*项/, 'notice', 'check-notice.mjs'],
+    [scriptRow('check-glow\\.mjs'), 'glow', 'check-glow.mjs'],
+    [scriptRow('check-host-guards\\.mjs'), 'host', 'check-host-guards.mjs'],
+    [scriptRow('check-client-rules\\.mjs'), 'client', 'check-client-rules.mjs'],
+    [scriptRow('check-edit-verbatim\\.mjs'), 'verbatim', 'check-edit-verbatim.mjs'],
+    [scriptRow('check-recovery\\.mjs'), 'recovery', 'check-recovery.mjs'],
+    [scriptRow('check-notice-run\\.mjs'), 'noticeRun', 'check-notice-run.mjs'],
+    [scriptRow('check-client-gallery\\.mjs'), 'gallery', 'check-client-gallery.mjs'],
+    [scriptRow('check-notice\\.mjs'), 'notice', 'check-notice.mjs'],
     [/npm run test:host[^\n]*#\s*(\d+)\s*项/, 'host', 'test:host'],
     [/npm run test:client[^\n]*#\s*(\d+)\s*项/, 'client', 'test:client'],
-    [/npm run test(?![:\w])[^\n]*#\s*(?:回归脚本：)?(\d+)\s*项/, 'glow', 'test'],
+    [/npm run test(?![:\w])[^\n]*#\s*(?:回归脚本\s*[：:]?\s*)?(\d+)\s*项/, 'glow', 'test'],
   ]
 
   eachLine((file, line, text) => {

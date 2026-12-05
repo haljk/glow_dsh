@@ -21,7 +21,7 @@
 
 ```powershell
 cd dsh
-npm run verify        # 语法检查 + 全部回归脚本，1327 项，约 55 秒
+npm run verify        # 语法检查 + 文档一致性检查 + 全部回归脚本，1327 项，约 60 秒
 ```
 
 装进 DSH：在「插件」页面用「添加插件」选 **`dsh/` 子目录**（不是仓库根目录），刷新页面后左侧出现「阁楼」。
@@ -34,7 +34,7 @@ npm run verify        # 语法检查 + 全部回归脚本，1327 项，约 55 �
 **安卓版**：
 
 ```powershell
-.\tools\build-android.ps1     # 镜像到 ASCII 目录 → 按提交数生成版本号 → 跑单测 → 产物写进 dist/
+.\tools\build-android.ps1     # 镜像到 ASCII 目录 → 按提交数生成版本号 → 产物写进 dist/（单测默认不跑，加 -Test 才跑）
 ```
 
 需要本机 JDK 21 与 Android SDK；脚本里的 SDK/Gradle 路径是本机约定，换机先改脚本顶部的路径常量。
