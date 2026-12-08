@@ -217,6 +217,27 @@ window.__ModuleLoader__.load({
     ]
 
     /**
+     * 两个图像服务，二选一。H3 是原来那台（队列 9742、直连 9741）；Qwen 只走队列
+     * （9745），没有直连这一说，也没有额外参数。界面只记一个 id，地址、上限、
+     * 队列状况全部从 capabilities 取——界面里不写死任何一个端口。
+     * `short` 只用来拼顶栏那两枚队列胶囊（「H3 空闲 · 排队 0」）。
+     */
+    const PROVIDERS = [
+      { id: 'h3', label: 'H3-Image', short: 'H3', note: '队列或直连都可以，一次最多 2 张' },
+      { id: 'qwen', label: 'Qwen-Image-2.1', short: 'Qwen', note: '只走队列，一次 1 张、参考图 1 张' },
+    ]
+
+    /**
+     * 设置就是这 8 项：保存、导出、覆盖提示都按这份白名单走，以后再多一项
+     * 只改这里一处，不会再出现「文案写 6 项、实际存了 7 项」这种漂移。
+     */
+    const SETTING_KEYS = [
+      'imageProvider', 'imageQwenBaseUrl',
+      'imageApiMode', 'imageBaseUrl', 'imageSyncBaseUrl',
+      'outputDir', 'imageTimeoutMs', 'keepReferenceCopies',
+    ]
+
+    /**
      * 常用提示词的顺序是**本机偏好**：宿主的常用提示词接口只有新增、删除、补名，
      * 没有"排序"这个动作，所以顺序存在浏览器本地，按条目的稳定标识（id，其次
      * 名字/原话）记一串 key。换台机器上新装的顺序回到服务端给的顺序，不影响内容。
@@ -320,6 +341,86 @@ window.__ModuleLoader__.load({
 
     function jobStatusOf(job) {
       return JOB_STATUS[job && job.status] || { word: String((job && job.status) || '进行中'), tone: '' }
+    }
+
+    /**
+     * 服务报的百分比，或者 null。
+     *
+     * Qwen 的 `progress.percent` 是 **null**：它只报用时、排队位次和预计还要多久。
+     * null 不是 0——`Number(null)` 恰好是 0，照旧写法就会让一张正在跑的图显示
+     * 「0%」，而 `<progress value="0">` 更是一条永远不动的空条。所以这里先认
+     * null/undefined，再认得出数字。
+     */
+    function percentOf(job) {
+      const raw = job && job.percent
+      if (raw === null || raw === undefined || raw === '') return null
+      const value = Number(raw)
+      if (!Number.isFinite(value)) return null
+      return Math.max(0, Math.min(100, value))
+    }
+
+    /** 「105 秒」这样的用时：不到两分钟报秒，再长改成分，读起来才不拗口。 */
+    function formatElapsed(seconds) {
+      const total = Math.max(0, Math.round(Number(seconds) || 0))
+      if (total < 120) return total + ' 秒'
+      const minutes = Math.floor(total / 60)
+      const rest = total % 60
+      return rest === 0 ? minutes + ' 分钟' : minutes + ' 分 ' + rest + ' 秒'
+    }
+
+    /**
+     * 这条任务跑了多久（秒）。服务端报的秒数优先（宿主给的字段是 `modelSeconds`，
+     * Qwen 就用它替代百分比；`elapsedSeconds` 是同一件事的老写法），都没给就按开始
+     * 时间（`startedAt`，没有就 `createdAt`）现算，老记录也读得出来。
+     */
+    function elapsedSecondsOf(job) {
+      const given = Number(
+        (job && job.modelSeconds) ?? (job && job.elapsedSeconds) ?? (job && job.elapsed_seconds),
+      )
+      if (Number.isFinite(given) && given >= 0) return given
+      const started = Number((job && (job.startedAt || job.createdAt)) || 0)
+      if (!started) return null
+      return Math.max(0, Math.round((Date.now() - started) / 1000))
+    }
+
+    /**
+     * 结果条目的尺寸：**服务端回的实际尺寸优先**（任务 `data[].size`），没有再退回
+     * 记录里的 size。旧版本只记了"我们要求的尺寸"，所以一张被服务端改了边的图会
+     * 标着一个屏幕上并不成立的数字。
+     */
+    function resultSizeOf(item) {
+      if (!item) return ''
+      return String(item.actualSize || item.actual_size || item.size || '')
+    }
+
+    /**
+     * 这条任务（或这张已出图的结果）用的是哪个服务。老记录没有这个字段，交回空串，
+     * 调用方保持面板现在的选择——把 Qwen 的参数填进 H3 的提交里，比不填更糟。
+     */
+    function providerOfRecord(record) {
+      if (!record) return ''
+      const raw = record.provider || (record.request && record.request.provider) || ''
+      const text = String(raw)
+      return text === 'qwen' ? 'qwen' : text === 'h3' ? 'h3' : ''
+    }
+
+    /** 服务的全称，只用来写进 title（鼠标停一下能看到是谁）。 */
+    const PROVIDER_FULL = { H3: 'H3-Image', Qwen: 'Qwen-Image-2.1' }
+
+    /**
+     * 这条任务 / 这张作品**当时**用的是哪个服务，写成一个短标签（H3 / Qwen）。
+     *
+     * 归属优先看宿主给的 `providerLabel`（它就是这条记录自己的归属），没有才按
+     * `provider` 兜底映射。标签跟着**这条记录**走，不跟设置走：切到 Qwen 之后，
+     * 以前用 H3 出的图和任务仍然写着 H3——它们的队列和参数都不是现在这套。
+     */
+    function providerTagOf(record) {
+      if (!record) return ''
+      const label = String(record.providerLabel || record.provider_label || '')
+      if (/qwen/i.test(label)) return 'Qwen'
+      if (/h3/i.test(label)) return 'H3'
+      const id = providerOfRecord(record)
+      return id === 'qwen' ? 'Qwen' : id === 'h3' ? 'H3' : ''
     }
 
     /** `1024x1024` → `1024×1024` for anything the user reads. */
@@ -692,12 +793,18 @@ window.__ModuleLoader__.load({
 .mw-head { display: flex; align-items: center; gap: 8px; padding: 12px 20px;
   border-bottom: 1px solid var(--mw-hair); flex: none; }
 .mw-title { font-size: 17px; font-weight: 600; }
-.mw-headright { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.mw-headright { display: flex; align-items: center; gap: 8px; margin-left: auto;
+  flex-wrap: wrap; justify-content: flex-end; }
 .mw-pill { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px;
   min-height: 28px; padding: 2px 11px; border-radius: 999px; cursor: pointer;
   color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-1);
   border: 1px solid var(--mw-hair); white-space: nowrap; }
 .mw-pill:hover { color: var(--dsw-alias-label-primary); border-color: var(--mw-edge); }
+/* 两套队列胶囊：当前这套实心高亮，另一套淡出但仍可见、可点（点它就是切过去）。
+   aria-pressed 同步带着选中状态，所以不是只靠颜色说话。 */
+.mw-pill.on { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-brand-primary);
+  background: var(--mw-fill); }
+.mw-pill.dim { opacity: 0.55; }
 .mw-dot { width: 7px; height: 7px; border-radius: 50%; flex: none;
   background: var(--dsw-alias-label-secondary); }
 .mw-dot.ok { background: var(--dsw-alias-state-success-primary); }
@@ -734,6 +841,9 @@ cursor: pointer; font: inherit; font-size: 13px;
 
 /* ---- 场景卡：选中＝填充＋右上 ✓，不加描边（描边会和输入框聚焦态撞车） */
 .mw-scenarios { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 18px; }
+/* 服务选择只有一行：两枚胶囊，不加标签行，左栏 404px 已经排满了。 */
+.mw-provider { margin: -10px 0 16px; }
+.mw-provider .mw-chips { gap: 6px; }
 .mw-scenario { position: relative; display: flex; gap: 10px; align-items: flex-start;
   text-align: left; font: inherit; cursor: pointer; padding: 11px 13px; border-radius: 16px;
   border: 1px solid var(--mw-hair); background: var(--dsw-alias-bg-layer-1);
@@ -945,6 +1055,12 @@ cursor: pointer; font: inherit; font-size: 13px;
   white-space: nowrap; }
 .mw-stat.ok { color: var(--dsw-alias-state-success-primary); }
 .mw-stat.bad { color: var(--dsw-alias-state-error-primary); }
+/* 服务标签：任务卡、记录行、作品卡共用同一个短标签（H3 / Qwen）。
+   字号比正文小一号、不加粗——它是注释，不是主角。 */
+.mw-svc { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.5;
+  padding: 0 6px; margin-right: 6px; border-radius: 6px;
+  border: 1px solid var(--mw-hair); color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-layer-1); white-space: nowrap; }
 /* 待取回：不是失败也不是成功，用警告色免得被当成"已经没了" */
 .mw-stat.warn { color: var(--dsw-alias-state-warn-primary);
   background: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 14%, var(--dsw-alias-bg-layer-1)); }
@@ -1420,18 +1536,28 @@ cursor: pointer; font: inherit; font-size: 13px;
       return h('img', { ...rest, alt: props.alt || '', onError: () => setFailed(true) })
     }
 
-    /** Top-bar capsule: dot + label, always a real button so it can be clicked. */
+    /**
+     * Top-bar capsule: dot + label, always a real button so it can be clicked.
+     *
+     * `on` marks the capsule of the service currently in use (the other one stays
+     * visible but faded, so "which one am I on" is answered by shape *and* by
+     * `aria-pressed`, not by colour alone).
+     */
     function Pill(props) {
       return h(
         'button',
         {
-          type: 'button', className: 'mw-pill', title: props.title || '',
+          type: 'button',
+          className: 'mw-pill' + (props.on ? ' on' : '') + (props.dim ? ' dim' : ''),
+          title: props.title || '',
+          'aria-pressed': props.on === undefined ? undefined : Boolean(props.on),
           onClick: props.onClick,
         },
         props.tone === null ? null : h('span', { className: 'mw-dot ' + (props.tone || '') }),
         props.label,
       )
     }
+
 
     /**
      * One group of single-choice chips. `aria-pressed` carries the state, so
@@ -1494,6 +1620,9 @@ cursor: pointer; font: inherit; font-size: 13px;
         const [caps, setCaps] = React.useState(null)
         const [capsLoading, setCapsLoading] = React.useState(true)
         const [capsError, setCapsError] = React.useState('')
+        // 用哪个服务出图。初值来自设置（`settings.imageProvider`），切一次就写回
+        // 设置，下次打开还是这个——**不存 localStorage**，换设备跟着配置走。
+        const [providerChoice, setProviderChoice] = React.useState('')
 
         // 两个场景，两份草稿。切换场景不能吃掉另一份里已经写下的字。
         const [drafts, setDrafts] = React.useState({ text: '', retouch: '' })
@@ -1722,13 +1851,26 @@ cursor: pointer; font: inherit; font-size: 13px;
 
         const busy = activeJobs.length > 0 || submitting
 
-        const refreshCaps = React.useCallback(() => {
-          setCapsError('')
-          setCapsLoading(true)
+        /**
+         * 读 capabilities：出图方式、尺寸上限、**两个服务的档案和两套队列**都在里面。
+         *
+         * `quiet` 是给 2.5 秒那一拍用的：队列状态要跟着刷新，但不该每 2.5 秒把顶栏
+         * 退回「检查中」——那会让"连上了没有"一直在闪。安静的读失败也不清空上一次
+         * 的档案：旧的队列状态比空白有用。
+         */
+        const refreshCaps = React.useCallback((quiet) => {
+          if (!quiet) {
+            setCapsError('')
+            setCapsLoading(true)
+          }
           return call('/capabilities')
             .then((data) => setCaps(data))
-            .catch((err) => setCapsError(err.message))
-            .finally(() => setCapsLoading(false))
+            .catch((err) => {
+              if (!quiet) setCapsError(err.message)
+            })
+            .finally(() => {
+              if (!quiet) setCapsLoading(false)
+            })
         }, [])
 
         const refreshHistory = React.useCallback(() => {
@@ -2666,6 +2808,9 @@ cursor: pointer; font: inherit; font-size: 13px;
           const settings = data.settings
           setSettingsData(data)
           setSettingsDraft({
+            // 两个服务：缺省是 H3（老配置里根本没有这两个键）。
+            imageProvider: settings.imageProvider === 'qwen' ? 'qwen' : 'h3',
+            imageQwenBaseUrl: settings.imageQwenBaseUrl || '',
             imageApiMode: settings.imageApiMode,
             imageBaseUrl: settings.imageBaseUrl,
             imageSyncBaseUrl: settings.imageSyncBaseUrl,
@@ -2674,6 +2819,67 @@ cursor: pointer; font: inherit; font-size: 13px;
             // Absent means "on": the viewer explains the missing original from this.
             keepReferenceCopies: settings.keepReferenceCopies !== false,
           })
+        }
+
+        /**
+         * 保存设置的那一份正文：永远是白名单里那 8 项，不多不少。
+         *
+         * 面板里删掉一项、请求里还带着它，等于把旧值又写回去一次；反过来只发改过
+         * 的那两项，宿主那一侧也没答应过"缺的保持不变"。所以两边都按同一份白名单
+         * 出正文，缺的用本机现值兜底。
+         */
+        function settingsBody(base, patch) {
+          const source = base || {}
+          const defaults = (settingsData && settingsData.defaults) || {}
+          const body = {
+            imageProvider: source.imageProvider === 'qwen' ? 'qwen' : 'h3',
+            imageQwenBaseUrl: source.imageQwenBaseUrl || '',
+            imageApiMode: source.imageApiMode === 'sync' ? 'sync' : 'queue',
+            imageBaseUrl: source.imageBaseUrl || defaults.imageBaseUrl || '',
+            imageSyncBaseUrl: source.imageSyncBaseUrl || defaults.imageSyncBaseUrl || '',
+            outputDir: source.outputDir || '',
+            imageTimeoutMs: Number(source.imageTimeoutMs) || 1800000,
+            keepReferenceCopies: source.keepReferenceCopies !== false,
+          }
+          const merged = Object.assign(body, patch || {})
+          // Qwen 只走队列：选了它就不可能同时是"直连"。
+          if (merged.imageProvider === 'qwen') merged.imageApiMode = 'queue'
+          return merged
+        }
+
+        /**
+         * 当场切服务：先把界面切过去（胶囊立刻跟着变，上限跟着换），再把这次
+         * 的选择写回设置——**不存 localStorage**，换台机器跟着配置文件走。
+         */
+        function pickProvider(id) {
+          const next = id === 'qwen' ? 'qwen' : 'h3'
+          if (next === provider) return
+          setProviderChoice(next)
+          persistProvider(next)
+        }
+
+        async function persistProvider(next) {
+          const label = (PROVIDERS.find((item) => item.id === next) || {}).label || next
+          const base = settingsData && settingsData.settings
+          if (!base) {
+            // 设置还没读回来：此刻发出去只会把本机地址清成空串。先只对本次生效，
+            // 并且明说没记住，而不是假装存好了。
+            notify('已切到 ' + label + '（设置还没读回来，这次先只按本次算）')
+            refreshCaps()
+            return
+          }
+          try {
+            const data = await call('/settings', {
+              method: 'POST',
+              body: settingsBody(base, { imageProvider: next }),
+            })
+            applySettingsDraft(data)
+            notify('已切到 ' + label)
+          } catch (err) {
+            failToast('没记住这次切换：' + err.message)
+          }
+          // 不管存没存下来，状态区都按新服务问一次。
+          refreshCaps()
         }
 
         const loadSettings = React.useCallback(() => {
@@ -2687,7 +2893,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           setSettingsError('')
           setSettingsTest(null)
           try {
-            applySettingsDraft(await call('/settings', { method: 'POST', body: settingsDraft }))
+            applySettingsDraft(await call('/settings', { method: 'POST', body: settingsBody(settingsDraft) }))
             notify('模型服务设置已保存并生效')
             refreshCaps()
             refreshHistory()
@@ -2710,6 +2916,9 @@ cursor: pointer; font: inherit; font-size: 13px;
                   imageApiMode: settingsDraft.imageApiMode,
                   imageBaseUrl: settingsDraft.imageBaseUrl,
                   imageSyncBaseUrl: settingsDraft.imageSyncBaseUrl,
+                  // 测的必须是当前选中的那台：只测 H3 会把 Qwen 的地址说成"连上了"。
+                  imageProvider: settingsDraft.imageProvider === 'qwen' ? 'qwen' : 'h3',
+                  imageQwenBaseUrl: settingsDraft.imageQwenBaseUrl || '',
                 },
               }),
             )
@@ -2871,6 +3080,9 @@ cursor: pointer; font: inherit; font-size: 13px;
             await call('/archive', { method: 'POST', body: { name, archived } })
             if (archived) {
               setResults((current) => current.filter((item) => item.name !== name))
+              // 收进归档就等于从「我的作品」里拿掉：历史那一栏也当场少一张，
+              // 不然要等下一次读历史才消失。
+              setHistory((current) => current.filter((item) => item.name !== name))
               setViewer((current) => {
                 if (!current) return current
                 const list = current.list.filter((item) => item.name !== name)
@@ -2975,9 +3187,13 @@ cursor: pointer; font: inherit; font-size: 13px;
         React.useEffect(() => {
           const id = setInterval(() => {
             syncJobs()
+            // 两套队列的状态跟着**同一拍**走：capabilities 里本来就带着 queues，
+            // 所以不为队列另开一个轮询（那才是平白多出来的高频请求）。宿主那边
+            // 单次探活 ≤1.5 秒、结果缓存 ~15 秒，界面按 2.5 秒读一次只是读缓存。
+            refreshCaps(true)
           }, 2500)
           return () => clearInterval(id)
-        }, [syncJobs])
+        }, [syncJobs, refreshCaps])
 
         // ---- clipboard: remember whether the last click landed in this panel,
         // so Ctrl+V is taken over here and nowhere else.
@@ -3055,6 +3271,35 @@ cursor: pointer; font: inherit; font-size: 13px;
         // no reason to refuse; only the old direct call has a per-request limit.
         const queueMode = Boolean(imageCaps && imageCaps.mode === 'queue')
 
+        // ---- 图像服务（H3 / Qwen）。选中的那个决定上限、地址，以及顶栏高亮哪一枚。
+        // 顺序是：这一次面板里点的 → 设置里存着的 → 服务端在 capabilities 里说的。
+        const settingsProvider = (settingsData && settingsData.settings && settingsData.settings.imageProvider) || ''
+        const capsProvider = caps && (caps.provider === 'qwen' || caps.provider === 'h3') ? caps.provider : ''
+        const provider = providerChoice ||
+          (settingsProvider === 'qwen' || settingsProvider === 'h3' ? settingsProvider : '') ||
+          capsProvider ||
+          'h3'
+        const providerList = React.useMemo(
+          () => (caps && Array.isArray(caps.providers) ? caps.providers.filter(Boolean) : []),
+          [caps],
+        )
+        // 服务端没给这一项时按 H3 的老口径兜底，面板不至于因为少一个字段就用不了。
+        const providerInfo = React.useMemo(
+          () => providerList.find((item) => item && item.id === provider) || null,
+          [providerList, provider],
+        )
+        const maxBatch = Math.max(1, Number(providerInfo && providerInfo.maxBatch) || 2)
+        const maxRefs = Math.max(1, Number(providerInfo && providerInfo.maxReferences) || 1)
+        // 两套队列各自的状态。没有这份数据（老宿主、测试替身）就整块不出现，
+        // 而不是画两枚「状态未知」的胶囊占着顶栏。
+        const queues = caps && caps.queues && typeof caps.queues === 'object' ? caps.queues : null
+
+        // 换服务就换上它自己的上限：Qwen 一次只出 1 张，面板里还留着「2 张」会让
+        // 下一次提交按旧上限发出去。
+        React.useEffect(() => {
+          setBatch((current) => (current > maxBatch ? maxBatch : current))
+        }, [maxBatch])
+
         const firstRef = refs.length > 0 ? refs[0] : null
         const autoSize = React.useMemo(() => {
           if (!firstRef || !firstRef.w || !firstRef.h) return null
@@ -3097,7 +3342,8 @@ cursor: pointer; font: inherit; font-size: 13px;
             templateDraft.text.trim() || templateDraft.mood !== TEMPLATE_MOOD_DEFAULT,
         )
         // 精修只用一张图：换一次就是换掉这张，所以没有"第 2 张"这回事。
-        const refLimit = 1
+        // 服务若比产品规则更严（Qwen 的 maxReferences 就是 1），以更严的一边为准。
+        const refLimit = Math.max(0, Math.min(1, maxRefs))
         const refCount = scenario === 'text' ? 0 : refs.length
         const expected = estimateSeconds(effectiveSize, refCount, scenario === 'text' ? batch : 1)
         const tooSlow = !queueMode && expected * 1000 > timeoutMs * 0.95
@@ -3126,12 +3372,56 @@ cursor: pointer; font: inherit; font-size: 13px;
         const sizeCap = prettySize(customSize.trim() || effectiveSize)
 
         const running = activeJobs.length
-        const runningPercent = running > 0
-          ? Math.round(activeJobs.reduce((sum, job) => sum + (Number(job.percent) || 0), 0) / running)
-          : 0
-        const taskLabel = running > 0 ? running + ' 个任务 · ' + runningPercent + '%' : '任务'
-        const connTone = capsLoading ? '' : imageOk ? 'ok' : 'bad'
-        const connLabel = capsLoading ? '检查中' : imageOk ? '已连接' : '未连接'
+        // 只把**报了百分比**的任务算进平均值：Qwen 报 null，把它当 0 会把一条
+        // 正在跑的队列表成「0%」，那是"没动"的意思，与事实相反。
+        const knownPercents = activeJobs.map(percentOf).filter((value) => value !== null)
+        const runningPercent = knownPercents.length > 0
+          ? Math.round(knownPercents.reduce((sum, value) => sum + value, 0) / knownPercents.length)
+          : null
+        const taskLabel = running === 0
+          ? '任务'
+          : runningPercent === null
+            ? running + ' 个任务 · 进行中'
+            : running + ' 个任务 · ' + runningPercent + '%'
+        // 连接状态说的是**当前这个服务**：选了 Qwen 却还显示 H3 的「已连接」，
+        // 等于告诉用户可以出图了。
+        const providerAvailable = providerInfo && providerInfo.available !== undefined
+          ? Boolean(providerInfo.available)
+          : imageOk
+        const connTone = capsLoading ? '' : providerAvailable ? 'ok' : 'bad'
+        const connLabel = capsLoading ? '检查中' : providerAvailable ? '已连接' : '未连接'
+
+        /**
+         * 一套队列的胶囊文字：「H3 空闲 · 排队 0」「Qwen 忙 · 排队 2」。
+         * 数据全来自 capabilities.queues，界面自己不去戳队列接口。
+         */
+        function queueOf(id) {
+          if (!queues) return null
+          const value = queues[id]
+          return value && typeof value === 'object' ? value : null
+        }
+
+        function queueLabelOf(item) {
+          const queue = queueOf(item.id)
+          if (!queue) return item.short + ' 状态未知'
+          if (queue.ok === false) return item.short + ' 未连接'
+          const queued = Number(queue.queued) || 0
+          return item.short + ' ' + (Number(queue.running) > 0 ? '忙' : '空闲') + ' · 排队 ' + queued
+        }
+
+        function queueToneOf(item) {
+          const queue = queueOf(item.id)
+          if (!queue) return ''
+          if (queue.ok === false) return 'bad'
+          return Number(queue.running) > 0 ? 'busy' : 'ok'
+        }
+
+        function queueTitleOf(item) {
+          const queue = queueOf(item.id)
+          const where = queue && queue.baseUrl ? queue.baseUrl : '地址不明'
+          const model = queue && queue.model ? '，模型 ' + queue.model : ''
+          return item.label + '：' + where + model + '。点一下切到这个服务。'
+        }
         const jobsAnchor = React.useRef(null)
         const resultsRef = React.useRef(null)
         // 结果栏滚下去以后才浮出「回到顶部」：在顶部时它只会挡着第一行。
@@ -3477,14 +3767,14 @@ cursor: pointer; font: inherit; font-size: 13px;
                 mood: templateDraft.mood === TEMPLATE_MOOD_DEFAULT ? '' : templateDraft.mood,
                 text: templateDraft.text.trim(),
               }
-              payload = { kind: 'text', body: { template, size: effectiveSize, n: batch, seed } }
+              payload = { kind: 'text', body: { template, size: effectiveSize, n: batch, seed, provider } }
             } else {
               const prompt = textPrompt.trim()
               if (!prompt) {
                 setError('先写一句你想画的画面')
                 return
               }
-              payload = { kind: 'text', body: { prompt, size: effectiveSize, n: batch, seed } }
+              payload = { kind: 'text', body: { prompt, size: effectiveSize, n: batch, seed, provider } }
             }
           } else {
             // 精修要两样东西：一张图，一句想让它怎么变的话。少哪样就说哪样，
@@ -3497,7 +3787,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               setError('先说想让这张图怎么变，比如"背景换成海边日落"')
               return
             }
-            // 最小契约：一张图 + 用户原文 + size + seed。没有预设、没有模板、
+            // 最小契约：一张图 + 用户原文 + size + seed + 服务。没有预设、没有模板、
             // 没有用途清单——屏幕上看到的那句话就是发出去的全部。
             payload = {
               kind: 'edit',
@@ -3506,6 +3796,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                 refs: refs.map((ref) => ({ dataUrl: ref.dataUrl })),
                 size: effectiveSize,
                 seed,
+                provider,
               },
             }
           }
@@ -3546,10 +3837,36 @@ cursor: pointer; font: inherit; font-size: 13px;
           })
         }
 
+        /**
+         * 删掉一张：服务端答应之后，**所有正在显示它的列表**一起少这一张。
+         *
+         * 以前这里只过滤了 `results`（最近结果）。可归档箱的列表是另一个 state
+         * `archivedItems`，作品集的「历史」那一栏来自 `history`：从归档箱删一张，
+         * 屏幕上那张要等下次进页签重新读才消失（用户报的"点了删除还在"），作品集
+         * 那一栏也要等 `refreshHistory` 回来才少。所以三处一起过滤，计数同时维护。
+         */
         async function deleteItem(name) {
           try {
             await call('/delete', { method: 'POST', body: { name } })
             setResults((current) => current.filter((item) => item.name !== name))
+            // 「我的作品」里历史那一栏：不过滤就要等下一次读历史才消失。
+            setHistory((current) => current.filter((item) => item.name !== name))
+            // 归档箱：本页已经读到的那一份当场少一张，条数与「到底了没有」跟着算。
+            if (archivedItems.some((item) => item.name === name)) {
+              const left = archivedItems.filter((item) => item.name !== name)
+              // 全量条数少一；已经取尽时，屏幕上剩下的就是全部（「加载更多」该消失）。
+              const total = Math.max(left.length, archivedCount - 1)
+              setArchivedItems(left)
+              setArchivedCount(total)
+              setArchivedDrained(total <= left.length)
+            }
+            // 勾选里别留一张已经不存在的：那个「已选 N 张」会一直挂着，导出时才报错。
+            setBatchPicked((current) => {
+              if (!Object.prototype.hasOwnProperty.call(current, name)) return current
+              const next = Object.assign({}, current)
+              delete next[name]
+              return next
+            })
             setViewer((current) => {
               if (!current) return current
               const list = current.list.filter((item) => item.name !== name)
@@ -3653,6 +3970,10 @@ cursor: pointer; font: inherit; font-size: 13px;
         }
 
         async function fillReuse(item) {
+          // 先还原"当时用的是哪台"：只填尺寸不填服务，会把 Qwen 的参数填进 H3 的
+          // 提交里，出来的图不是用户想重做的那张。老记录没有这个字段就不动。
+          const taskProvider = providerOfRecord(item)
+          if (taskProvider) setProviderChoice(taskProvider)
           if (item.size) {
             // Fill the same table choice back in when it came from the table;
             // anything else goes to the custom field so the size stays exact.
@@ -3726,6 +4047,9 @@ cursor: pointer; font: inherit; font-size: 13px;
           const request = (job && job.request) || {}
           const target = String(request.mode || '') === 'text2image' ? 'text' : 'retouch'
           setScenario(target)
+          // 这条记录是用哪台跑的，就填回哪台：填回面板之后人是直接点"开始"的。
+          const taskProvider = providerOfRecord(job)
+          if (taskProvider) setProviderChoice(taskProvider)
           setError('')
           notify('')
           setPreviewText('')
@@ -3848,12 +4172,27 @@ cursor: pointer; font: inherit; font-size: 13px;
               title: running > 0 ? '点一下跳到任务区' : '还没有在跑的任务，点一下看看最近记录',
               onClick: jumpToJobs,
             }),
+            // 两套队列同时在场：当前选的这套高亮，另一套淡出但仍然看得见、点得动
+            // （点它就是切到那个服务）。数据跟着 capabilities 走，不另开轮询。
+            queues
+              ? PROVIDERS.map((item) =>
+                  h(Pill, {
+                    key: 'queue-' + item.id,
+                    label: queueLabelOf(item),
+                    tone: queueToneOf(item),
+                    on: provider === item.id,
+                    dim: provider !== item.id,
+                    title: queueTitleOf(item),
+                    onClick: () => pickProvider(item.id),
+                  }),
+                )
+              : null,
             h(Pill, {
               label: connLabel,
               tone: connTone,
               title:
                 (imageCaps && imageCaps.error) ||
-                '出图服务：' + (capsLoading ? '检查中' : imageOk ? '已连接' : '未连接') +
+                '出图服务：' + (capsLoading ? '检查中' : providerAvailable ? '已连接' : '未连接') +
                   '。点一下打开设置。',
               onClick: () => {
                 setSettingsOpen(true)
@@ -3898,6 +4237,35 @@ cursor: pointer; font: inherit; font-size: 13px;
                 : null,
             ),
           ),
+        )
+
+        /**
+         * 用哪个服务出图：**一行**两枚胶囊，紧跟在场景卡下面。
+         *
+         * 左栏只有 404px，纵向已经排满 8 块，所以这里不铺开：一个 `ChoiceGroup`
+         * （aria-pressed 带选中状态，不靠颜色），选中 Qwen 时只在下面补一句它
+         * 自己的口径（一次几张、参考图几张、只走队列）——这几个数字来自
+         * capabilities 的 providers，界面不写死。Qwen 没有额外参数，所以没有
+         * 第二个参数面板。
+         */
+        const providerRow = h(
+          'div',
+          { className: 'mw-provider', key: 'provider' },
+          h(ChoiceGroup, {
+            label: '图像服务',
+            items: PROVIDERS.map((item) => ({ id: item.id, label: item.label, note: item.note })),
+            value: provider,
+            disabled: submitting,
+            onPick: pickProvider,
+          }),
+          provider === 'qwen'
+            ? h(
+                'div',
+                { className: 'mw-hint' },
+                'Qwen 只走队列：一次 ' + maxBatch + ' 张、参考图最多 ' + maxRefs +
+                  ' 张，进度只报用时和本队列位次。',
+              )
+            : null,
         )
 
         const fields = []
@@ -4588,6 +4956,9 @@ cursor: pointer; font: inherit; font-size: 13px;
           // has to survive settingsData being absent or partial.
           const ready = Boolean(settingsData && settingsData.settings && settingsData.defaults)
           const defaults = ready ? settingsData.defaults : {}
+          // Qwen 只走队列：选中它时「出图方式」的两个胶囊不可选，下面改填它的队列地址。
+          const draftProvider = draft.imageProvider === 'qwen' ? 'qwen' : 'h3'
+          const qwenOnly = draftProvider === 'qwen'
           return h(
             Modal,
             {
@@ -4621,6 +4992,30 @@ cursor: pointer; font: inherit; font-size: 13px;
                   h(
                     'div',
                     { className: 'mw-field' },
+                    h('div', { className: 'mw-label' }, '用哪个服务出图'),
+                    h(ChoiceGroup, {
+                      label: '用哪个服务出图',
+                      items: PROVIDERS.map((item) => ({ id: item.id, label: item.label, note: item.note })),
+                      value: draftProvider,
+                      disabled: settingsBusy,
+                      // Qwen 只走队列，切过去时顺手把出图方式落成「排队」。
+                      onPick: (id) => setField(
+                        id === 'qwen'
+                          ? { imageProvider: 'qwen', imageApiMode: 'queue' }
+                          : { imageProvider: 'h3' },
+                      ),
+                    }),
+                    h(
+                      'div',
+                      { className: 'mw-hint' },
+                      qwenOnly
+                        ? 'Qwen-Image-2.1 只走队列：一次 1 张、参考图最多 1 张，进度只报用时和本队列位次。'
+                        : 'H3-Image：可以用后台排队，也可以直连（旧方式）。',
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { className: 'mw-field' },
                     h('div', { className: 'mw-label' }, '出图方式'),
                     h(
                       'div',
@@ -4630,7 +5025,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                         {
                           type: 'button',
                           className: 'mw-chip' + (draft.imageApiMode !== 'sync' ? ' on' : ''),
-                          disabled: settingsBusy,
+                          disabled: settingsBusy || qwenOnly,
                           onClick: () => setField({ imageApiMode: 'queue' }),
                         },
                         '后台排队（推荐）',
@@ -4639,8 +5034,9 @@ cursor: pointer; font: inherit; font-size: 13px;
                         'button',
                         {
                           type: 'button',
-                          className: 'mw-chip' + (draft.imageApiMode === 'sync' ? ' on' : ''),
-                          disabled: settingsBusy,
+                          // 选了 Qwen 就没有直连这条路：不让点，也不假装点了有用。
+                          className: 'mw-chip' + (!qwenOnly && draft.imageApiMode === 'sync' ? ' on' : ''),
+                          disabled: settingsBusy || qwenOnly,
                           onClick: () => setField({ imageApiMode: 'sync' }),
                         },
                         '直连出图（旧方式）',
@@ -4649,42 +5045,60 @@ cursor: pointer; font: inherit; font-size: 13px;
                     h(
                       'div',
                       { className: 'mw-hint' },
-                      draft.imageApiMode === 'sync'
-                        ? '旧方式：一次请求一直等到出图，编辑大图容易被超时掐断。只在对新方式有疑问时临时切回来。'
-                        : '提交后立刻返回，服务端排队慢慢做；页面关掉、DSH 重启都不会丢，回来还能拿到结果。',
+                      qwenOnly
+                        ? 'Qwen 只走队列，队列 / 直连在这里不可选。'
+                        : draft.imageApiMode === 'sync'
+                          ? '旧方式：一次请求一直等到出图，编辑大图容易被超时掐断。只在对新方式有疑问时临时切回来。'
+                          : '提交后立刻返回，服务端在自己的队列里慢慢做；页面关掉、DSH 重启都不会丢，回来还能拿到结果。',
                     ),
                   ),
                   h(
                     'div',
                     { className: 'mw-field' },
-                    h('div', { className: 'mw-label' }, draft.imageApiMode === 'sync' ? '出图服务地址（直连）' : '队列服务地址'),
-                    h('input', {
-                      className: 'mw-in', disabled: settingsBusy,
-                      // Each mode has its own address; the field edits the one in use.
-                      value: draft.imageApiMode === 'sync' ? draft.imageSyncBaseUrl || '' : draft.imageBaseUrl || '',
-                      placeholder: settingsData
-                        ? draft.imageApiMode === 'sync'
-                          ? defaults.imageSyncBaseUrl
-                          : defaults.imageBaseUrl
-                        : draft.imageApiMode === 'sync'
-                          ? 'http://127.0.0.1:9741'
-                          : 'http://127.0.0.1:9742',
-                      onChange: (e) =>
-                        setField(
-                          draft.imageApiMode === 'sync'
-                            ? { imageSyncBaseUrl: e.target.value }
-                            : { imageBaseUrl: e.target.value },
-                        ),
-                    }),
+                    h(
+                      'div',
+                      { className: 'mw-label' },
+                      qwenOnly
+                        ? 'Qwen 队列地址'
+                        : draft.imageApiMode === 'sync' ? '出图服务地址（直连）' : '队列服务地址',
+                    ),
+                    qwenOnly
+                      ? h('input', {
+                          className: 'mw-in', disabled: settingsBusy,
+                          'aria-label': 'Qwen 队列地址',
+                          value: draft.imageQwenBaseUrl || '',
+                          placeholder: defaults.imageQwenBaseUrl || 'http://127.0.0.1:9745',
+                          onChange: (e) => setField({ imageQwenBaseUrl: e.target.value }),
+                        })
+                      : h('input', {
+                          className: 'mw-in', disabled: settingsBusy,
+                          // Each mode has its own address; the field edits the one in use.
+                          value: draft.imageApiMode === 'sync' ? draft.imageSyncBaseUrl || '' : draft.imageBaseUrl || '',
+                          placeholder: settingsData
+                            ? draft.imageApiMode === 'sync'
+                              ? defaults.imageSyncBaseUrl
+                              : defaults.imageBaseUrl
+                            : draft.imageApiMode === 'sync'
+                              ? 'http://127.0.0.1:9741'
+                              : 'http://127.0.0.1:9742',
+                          onChange: (e) =>
+                            setField(
+                              draft.imageApiMode === 'sync'
+                                ? { imageSyncBaseUrl: e.target.value }
+                                : { imageBaseUrl: e.target.value },
+                            ),
+                        }),
                     h(
                       'div',
                       { className: 'mw-hint' },
-                      draft.imageApiMode === 'sync'
-                        ? '直连方式下填 9741（模型服务本身）。'
-                        : '队列服务地址，通常和模型服务同一台机器、端口 9742。',
+                      qwenOnly
+                        ? 'Qwen 的队列服务地址，通常是 9745。它没有直连、也没有单独的参数。'
+                        : draft.imageApiMode === 'sync'
+                          ? '直连方式下填 9741（模型服务本身）。'
+                          : '队列服务地址，通常和模型服务同一台机器、端口 9742。',
                     ),
                   ),
-                  draft.imageApiMode === 'sync'
+                  qwenOnly || draft.imageApiMode === 'sync'
                     ? null
                     : h(
                         'div',
@@ -4698,7 +5112,9 @@ cursor: pointer; font: inherit; font-size: 13px;
                         }),
                         h('div', { className: 'mw-hint' }, '原来的模型服务，切回直连时用这个地址，也用来读取它支持的尺寸上限。'),
                       ),
-                  h(
+                  qwenOnly
+                    ? null
+                    : h(
                     'div',
                     { className: 'mw-field' },
                     h('div', { className: 'mw-label' }, '直连出图时一次请求最多等多久（秒）'),
@@ -4937,8 +5353,19 @@ cursor: pointer; font: inherit; font-size: 13px;
               { key: 'active' },
               activeShown.map((job) => {
                 const queued = job.status === 'queued'
-                const percent = Math.max(0, Math.min(100, Number(job.percent) || 0))
+                // null 就是"这个服务不报百分比"（Qwen），不是 0：不许写成 0%，
+                // 也不许让 Number(null) 变成 NaN%。
+                const percent = percentOf(job)
                 const eta = Number(job.etaSeconds) || 0
+                const elapsed = elapsedSecondsOf(job)
+                const position = Number(job.queuePosition) || 0
+                const waitingOn = [
+                  elapsed === null ? '' : '已用 ' + formatElapsed(elapsed),
+                  // 位次从 1 起算，而且**只是这条任务自己那条队列**里的位次：
+                  // H3 和 Qwen 两条队列互不相干，一边在跑不会让另一边等，把两边的
+                  // 任务加在一起数出来的"第 N 位"是假的。
+                  position > 0 ? '本队列第 ' + position + ' 位' : '',
+                ].filter(Boolean).join(' · ')
                 return h(
                   'div',
                   { key: job.id, className: 'mw-job' },
@@ -4949,26 +5376,40 @@ cursor: pointer; font: inherit; font-size: 13px;
                     h(
                       'span',
                       null,
+                      // 这条任务当初提交到哪条队列：跟着任务自己的归属，不看设置。
+                      serviceBadgeOf(job),
                       queued
                         ? job.queuePosition > 1
-                          ? '排队中 · 前面还有 ' + (job.queuePosition - 1) + ' 个'
-                          : '排队中 · 下一个就轮到'
-                        : '正在做' +
-                          (percent > 0 ? ' · ' + percent + '%' : '') +
-                          (eta > 0 ? ' · 大约还要 ' + formatDuration(eta) : '') +
-                          // The wait was cancelled but the model keeps working.
-                          (job.stoppedWaiting ? ' · 跑完照常存进作品' : ''),
+                          ? '排队中 · 本队列前面还有 ' + (job.queuePosition - 1) + ' 个'
+                          : '排队中 · 本队列下一个就轮到'
+                        : percent === null
+                          // 没有百分比就把"它确实在动"的证据换成用时与位次。
+                          ? ('正在做' + (waitingOn ? ' · ' + waitingOn : '')) +
+                            (eta > 0 ? ' · 大约还要 ' + formatDuration(eta) : '') +
+                            (job.stoppedWaiting ? ' · 跑完照常存进作品' : '')
+                          : '正在做' +
+                            (percent > 0 ? ' · ' + percent + '%' : '') +
+                            (eta > 0 ? ' · 大约还要 ' + formatDuration(eta) : '') +
+                            // The wait was cancelled but the model keeps working.
+                            (job.stoppedWaiting ? ' · 跑完照常存进作品' : ''),
                     ),
                     h(
                       'div',
                       { className: 'mw-jobnote' },
                       job.note || asSent(job.request && job.request.prompt).slice(0, 60),
                     ),
-                    // A real <progress> so the bar is not just a coloured div.
+                    // A real <progress> so the bar is not just a coloured div. With no
+                    // percentage there is nothing to fill: leaving `value` off makes it
+                    // the native indeterminate bar, which is honest — a `value="0"` bar
+                    // would sit still for the whole run and read as "stuck".
                     h('progress', {
                       className: 'mw-progress', max: 100,
-                      value: queued ? 0 : percent,
-                      'aria-label': (queued ? '排队中' : '生成进度') + ' ' + (queued ? 0 : percent) + '%',
+                      value: queued ? 0 : percent === null ? undefined : percent,
+                      'aria-label': queued
+                        ? '排队中 0%'
+                        : percent === null
+                          ? '生成进度（这个服务不报百分比）' + (waitingOn ? '：' + waitingOn : '')
+                          : '生成进度 ' + percent + '%',
                     }),
                   ),
                   h(
@@ -5042,6 +5483,8 @@ cursor: pointer; font: inherit; font-size: 13px;
                   'div',
                   { key: job.id, className: 'mw-jobsrow' },
                   h('span', { className: 'mw-stat ' + status.tone }, status.word),
+                  // 已完成 / 没成功 / 已取消的记录也写清它当初排的是哪条队列。
+                  serviceBadgeOf(job),
                   h('span', null, stamp),
                   h(
                     'span',
@@ -5359,6 +5802,20 @@ cursor: pointer; font: inherit; font-size: 13px;
           }
         }
 
+        /**
+         * 服务短标签（「H3」「Qwen」）。任务卡和作品卡共用这一个，两处写法不会跑偏；
+         * 归属变了也跟着这张卡自己的记录走，不看当前设置。
+         */
+        function serviceBadgeOf(record) {
+          const tag = providerTagOf(record)
+          if (!tag) return null
+          return h(
+            'span',
+            { className: 'mw-svc', title: '这张用的是 ' + (PROVIDER_FULL[tag] || tag) },
+            tag,
+          )
+        }
+
         function renderCard(item, list, index) {
           const picked = Boolean(batchPicked[item.name])
           return h(
@@ -5403,7 +5860,10 @@ cursor: pointer; font: inherit; font-size: 13px;
               h(
                 'div',
                 { className: 'mw-meta' },
-                h('span', null, prettySize(item.size || '')),
+                // 这张是哪条队列出的：归档箱是分页读的，标签跟着每一条自己的
+                // provider 走，所以第二页也不会写错。
+                serviceBadgeOf(item),
+                h('span', null, prettySize(resultSizeOf(item))),
                 item.seconds ? h('span', null, formatDuration(item.seconds)) : null,
                 item.note ? h('span', null, '你的要求：' + item.note.slice(0, 18)) : null,
               ),
@@ -5711,7 +6171,9 @@ cursor: pointer; font: inherit; font-size: 13px;
             'div',
             { className: 'mw-hint', style: { textAlign: 'center', marginTop: 6 } },
             busy
-              ? activeJobs.length + ' 个任务在跑，可以继续提交，会自动排队'
+              // 两条队列各排各的：这里说的是"你手上还有几个在跑"，不是"它们在同一条
+              // 队伍里"，所以写"按各自的服务排队"。
+              ? activeJobs.length + ' 个任务在跑，可以继续提交，会按各自的服务排队'
               : '大约要等 ' + formatDuration(expected),
           ),
         )
@@ -5774,7 +6236,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           if (wipeNatural && wipeNatural.w > 0 && wipeNatural.h > 0) {
             return wipeNatural.w / wipeNatural.h
           }
-          const match = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(String((viewed && viewed.size) || ''))
+          const match = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(resultSizeOf(viewed))
           if (!match) return null
           const w = Number(match[1])
           const hgt = Number(match[2])
@@ -5926,7 +6388,7 @@ cursor: pointer; font: inherit; font-size: 13px;
         }
 
         const resultTitle = viewed
-          ? (viewed.name || '') + (viewed.size ? ' · ' + prettySize(viewed.size) : '')
+          ? (viewed.name || '') + (resultSizeOf(viewed) ? ' · ' + prettySize(resultSizeOf(viewed)) : '')
           : ''
 
         /** 并排对比：参考图（最多三张）与结果并排，两列等宽，都 contain。 */
@@ -6315,9 +6777,13 @@ cursor: pointer; font: inherit; font-size: 13px;
                   'div',
                   { className: 'mw-field' },
                   h('div', { className: 'mw-label' }, '一次出几张'),
+                  // 上限跟着服务走：Qwen 只给 1 张（maxBatch＝1），这里就不能出现
+                  // 一个选不出来的「2 张」——那会让下一次提交按旧上限发出去。
                   h(ChoiceGroup, {
                     label: '一次出几张',
-                    items: [{ id: '1', label: '1 张' }, { id: '2', label: '2 张（更慢，但可以挑一张）' }],
+                    items: maxBatch >= 2
+                      ? [{ id: '1', label: '1 张' }, { id: '2', label: '2 张（更慢，但可以挑一张）' }]
+                      : [{ id: '1', label: '1 张（这个服务一次只出 1 张）' }],
                     value: String(batch),
                     disabled: submitting,
                     onPick: (id) => setBatch(Number(id)),
@@ -6506,7 +6972,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               { style: { margin: '0 0 10px' } },
               // 只有真的在问的时候才写这几句：对话框开着才有覆盖这回事。
               configAsk && configFile
-                ? '会覆盖本机 6 项配置与 ' +
+                ? '会覆盖本机 ' + SETTING_KEYS.length + ' 项配置与 ' +
                     configCounts.incoming +
                     ' 条常用提示词：原来的地址和这些提示词都会被替换，换完不能撤回。'
                 : '',
@@ -6555,6 +7021,8 @@ cursor: pointer; font: inherit; font-size: 13px;
                 { className: 'mw-fields' },
                 h('div', { className: 'mw-step' }, '① 先选做什么'),
                 scenarioPicker,
+                // 服务选择只有一行，就在场景卡下面：先定"做什么"，再定"用哪台做"。
+                providerRow,
                 h('div', { className: 'mw-step' }, scenario === 'text' ? '② 写一句描述' : '② 放一张图、说怎么改'),
                 fields.filter(Boolean),
               ),

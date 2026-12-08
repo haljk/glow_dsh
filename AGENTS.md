@@ -150,14 +150,14 @@ node tools/check-android-docs.mjs                                               
 
 ```powershell
 cd dsh
-npm run verify        # 语法 + 文档一致性 + 八支回归，1327 项，约 60 秒
+npm run verify        # 语法 + 文档一致性 + 八支回归，1507 项，约 60 秒
 npm run docs:check    # 只查文档与代码是否一致（提交前钩子跑的就是它）
 npm run docs:sync     # 实跑一遍回归，把断言数写回 tools/doc-counts.json
-npm test              # 纯函数（214）
-npm run test:host     # Host 防护（284）
-npm run test:client   # 界面规则（582）
+npm test              # 纯函数（252）
+npm run test:host     # Host 防护（360）
+npm run test:client   # 界面规则（647）
 npm run test:gallery  # 作品画廊（125）
-npm run test:e2e      # 直发 46 + 取消/取回 32 + 通知 18 + 通知 26
+npm run test:e2e      # 直发 46 + 取消/取回 33 + 通知 18 + 通知 26
 ```
 
 **断言数一改，必须同步这几处**（`docs:check` 会逐条比对，`doc-counts.json` 是基线）：
@@ -385,7 +385,7 @@ JVM 单测看不见界面能不能点、文件能不能落地、分享面板会�
 | 文生图五格模板 + 风格下拉 | 已对齐（`composeText` + 金标准 6 条） |
 | 文生图「加点风格」三排词 | 已对齐（`core/Chips.kt`，与插件同一套词：6 / 6 / 7） |
 | 常用提示词：管理弹层（名单 + 编辑 + 拖动 / 上下移排序）；工作台面板只用来选 | 已对齐（`FavoritesManagerSheet`；顺序就是文件顺序，没有第二个排序字段。删除只在管理里——面板上那枚 ✕ 已去掉，贴得太近容易误删） |
-| 配置 6 项；旧文件里的 LLM 三项忽略 | 已对齐（`data/ConfigExchange.kt`、`ui/SettingsScreen.kt`；契约见 `dsh/docs/CONFIG-EXCHANGE.md`） |
+| 插件 8 项 / 安卓仍 6 项，新增两项可选，安卓旧版读到会丢弃并退回 H3 | 契约见 `dsh/docs/CONFIG-EXCHANGE.md`（`imageProvider`、`imageQwenBaseUrl`；安卓侧 `data/ConfigExchange.kt`、`ui/SettingsScreen.kt` 未跟进） |
 | 画廊：缩略图带 + 按实际像素看 | 已对齐（`ViewerScreen.kt`），但保留底部动作行，没有照搬插件的右侧竖排栏（`android/DESIGN.md` §9） |
 | 批量导出 PDF | **不跟进**：用户决定整块撤掉（插件仍保留） |
 | 滑动对比落在同一矩形、按结果比例、原图裁边 | 已对齐（`ui/CompareLayout.kt`） |

@@ -13,6 +13,12 @@ There are now **two** services on the same host: the model itself on `:9741`
 (blocking) and `image-job-queue` on `:9742` (asynchronous). This plugin talks to
 the queue by default and keeps `:9741` as the rollback path.
 
+A **second** image service sits next to it: **Qwen-Image-2.1**, with its own
+queue on `:9745` and no blocking endpoint at all. It speaks the same queue API
+(a separate copy of the same implementation), so the plugin picks one of the two
+in settings and otherwise runs identical code. See "The second service
+(Qwen-Image-2.1, :9745)" at the end for the differences that matter.
+
 ## Endpoints (model, :9741)
 
 | Method | Path | Body | Purpose |
@@ -190,3 +196,51 @@ Behaviour worth designing around:
   own `result.png` URL.
 - `Idempotency-Key` is a real header here (up to 128 chars); reuse it when
   retrying a submit after a network error.
+
+## The second service (Qwen-Image-2.1, :9745)
+
+Recorded 2026-12-08. `:9745` is a separate deployment of the same queue
+implementation as `:9742`, and **everything in "The queue service (:9742)"
+applies here too**: same paths, same field names, same status words
+(`queued` / `running` / `succeeded` / `failed` / `canceled`), same `202` on
+submit, same `Idempotency-Key` and `429` + `Retry-After` backpressure, same
+`result.png` / `result-N.png` retrieval, same `cancel` that only bites while
+queued. (What follows is that deployment's configuration, not a second API —
+unlike the `:9742` section above, this one has not been re-probed image by
+image.)
+
+**So the plugin changes nothing but the base URL.** Which base URL it uses is
+decided per task at submit time (`imageBaseUrl` for H3-Image, `imageQwenBaseUrl`
+for Qwen-Image-2.1) and remembered on the task, so polling, status, cancel,
+download and restart-resume all go back to the same queue.
+
+What does differ:
+
+| Item | H3-Image (`:9742`) | Qwen-Image-2.1 (`:9745`) |
+| --- | --- | --- |
+| Model id | `minimax-h3-image` | `qwen-image-2.1` |
+| Blocking (non-queue) endpoint | yes, on `:9741` | **none** — queue only |
+| `n` | 2 (values above are clamped to 2 by the plugin) | **1** (clamped to 1 for this provider) |
+| Reference images | 1–16 | **1** (anything beyond the first is dropped, not rejected) |
+| `steps` | fixed **6**; any other value returns 400 | fixed **8**; any other value returns 400 |
+| `guidance` | fixed **1.0**; any other value returns 400 | fixed **1.0**; any other value returns 400 |
+| `size` | `WxH`, edges multiples of 32, 256–2048 | same — **`size` works exactly the same on both** |
+| `progress.percent` | 0–100 | **`null`** — only elapsed seconds and this queue's position |
+| Wall time, 1024² | ~72 s text-to-image | **~2–3 min** |
+| Wall time, 1920² | > 3 min | **~8–9 min** |
+| Result retention | 7 days | 7 days |
+
+Two more things worth designing around:
+
+- **The two queues are independent, not mutually exclusive.** Each has its own
+  single worker and its own FIFO, so a job running on one never delays the other,
+  and `queue_position` is only ever counted inside its own queue. There is no
+  shared "one generation at a time" rule across services — the plugin shows two
+  separate queue chips for exactly this reason.
+- **They are separate copies of one implementation, and they will drift.** Today
+  the APIs are identical, but each queue is deployed and versioned on its own;
+  a future field or limit may land on one side first. The plugin therefore reads
+  the limits from `/capabilities` (`providers[].maxBatch` /
+  `providers[].maxReferences` / `providers[].progressPercent`, plus
+  `queues.{h3,qwen}` for liveness) instead of hard-coding them, and treats
+  `percent: null` as a real answer rather than as 0.

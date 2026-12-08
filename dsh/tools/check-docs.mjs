@@ -226,6 +226,51 @@ if (counts) {
       }
     }
   })
+
+  // 两种「报数」写法上面的 rows 认不到：结构表把八支脚本塞进一格（脚本名后紧跟数字、
+  // 没有竖线），以及现役分工表的行首不带 tools/ 前缀。2026-12-08 就是这两种写法让
+  // 三处「32 项」躲过了检查（应为 33），所以单独补两支专门的扫描。
+  const SCRIPT_KEYS = {
+    'check-glow.mjs': 'glow',
+    'check-host-guards.mjs': 'host',
+    'check-client-rules.mjs': 'client',
+    'check-client-gallery.mjs': 'gallery',
+    'check-edit-verbatim.mjs': 'verbatim',
+    'check-recovery.mjs': 'recovery',
+    'check-notice.mjs': 'notice',
+    'check-notice-run.mjs': 'noticeRun',
+  }
+  const saidAs = (file, line, script, said) => {
+    const key = SCRIPT_KEYS[script]
+    if (!key) return
+    if (Number(said) !== counts.scripts[key]) {
+      bad(file, line, `${script} 写成 ${said} 项，最近一次实跑是 ${counts.scripts[key]} 项`)
+    }
+  }
+  for (const file of ['dsh/DESIGN.md', 'dsh/VERIFICATION.md']) {
+    const lines = docs.get(file) || []
+    lines.forEach((text, index) => {
+      for (const match of text.matchAll(
+        /\u0060(?:node\s+)?tools\/(check-[a-z-]+\.mjs)\u0060\s*(?:回归脚本\s*[：:]?\s*)?(\d+)\s*项/g,
+      )) {
+        saidAs(file, index + 1, match[1], match[2])
+      }
+      // 「通知结构 / 通知行为」合成一格写成 18 / 26，按顺序对两支脚本。
+      if (text.includes('check-notice.mjs') && text.includes('check-notice-run.mjs')) {
+        const pair = /\|\s*(\d+)\s*\/\s*(\d+)\s*\|/.exec(text)
+        if (pair) {
+          saidAs(file, index + 1, 'check-notice.mjs', pair[1])
+          saidAs(file, index + 1, 'check-notice-run.mjs', pair[2])
+        }
+      }
+      for (const match of text.matchAll(
+        /\u0060(check-[a-z-]+\.mjs)\u0060[^|]{0,12}\|\s*(\d{1,4})\s*\|/g,
+      )) {
+        if (match[1].startsWith('check-notice')) continue
+        saidAs(file, index + 1, match[1], match[2])
+      }
+    })
+  }
 }
 // ---------------------------------------------------------------- 三、版本
 

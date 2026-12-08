@@ -24,6 +24,10 @@ const {
   resolveSettings,
   migrateSettings,
   ratioLabel,
+  IMAGE_PROVIDERS,
+  EDITABLE_FIELDS,
+  resolveProvider,
+  percentFrom,
   buildConfigExport,
   applyConfigImport,
 } = __test
@@ -300,16 +304,16 @@ equal('非 http(s) 地址被拒绝', rejected, 400)
 
 const LLM_SETTING_KEYS = ['llmBaseUrl', 'llmModel', 'llmTimeoutMs']
 const CLEAN_SETTINGS = resolveSettings({})
+const CLEAN_SETTING_KEYS = Object.keys(CLEAN_SETTINGS).filter((key) => key !== 'routePrefix')
 equal(
   '默认设置里没有 LLM 三项',
   LLM_SETTING_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(CLEAN_SETTINGS, key)),
   [],
 )
-equal(
-  '设置正好 6 项（不含固定不变的 routePrefix）',
-  Object.keys(CLEAN_SETTINGS).filter((key) => key !== 'routePrefix').sort(),
-  ['imageApiMode', 'imageBaseUrl', 'imageSyncBaseUrl', 'imageTimeoutMs', 'keepReferenceCopies', 'outputDir'],
-)
+// 设置项的白名单只有一处（`EDITABLE_FIELDS`），断言按它算而不是另抄一份数字：
+// 下一次再加一项，这里不会莫名其妙地红，但少了一项（面板能改、文件里没有）会红。
+equal('设置项与白名单一致，不多不少', CLEAN_SETTING_KEYS.slice().sort(), EDITABLE_FIELDS.slice().sort())
+equal('设置项数就是白名单长度', CLEAN_SETTING_KEYS.length, EDITABLE_FIELDS.length)
 equal(
   '别人塞进来的 LLM 三项也不会被收下',
   LLM_SETTING_KEYS.filter((key) =>
@@ -320,6 +324,58 @@ equal(
   ),
   [],
 )
+
+// ------------------------------------------------------- 两套出图服务（档案）
+
+/**
+ * H3-Image 与 Qwen-Image-2.1 是同一份队列实现的两套独立副本：接口完全同形，
+ * 差别只在模型号、一次能出几张、能带几张参考图、给不给百分比。这些是代码里的
+ * 常量（`IMAGE_PROVIDERS`），不是设置——用户不该能改坏模型号。
+ */
+equal('H3-Image 的模型号', IMAGE_PROVIDERS.h3.model, 'minimax-h3-image')
+equal('H3-Image 一次最多两张', IMAGE_PROVIDERS.h3.maxBatch, 2)
+equal('H3-Image 最多 16 张参考图', IMAGE_PROVIDERS.h3.maxReferences, 16)
+equal('H3-Image 报百分比', IMAGE_PROVIDERS.h3.progressPercent, true)
+equal('Qwen-Image-2.1 的模型号', IMAGE_PROVIDERS.qwen.model, 'qwen-image-2.1')
+equal('Qwen-Image-2.1 一次只能一张', IMAGE_PROVIDERS.qwen.maxBatch, 1)
+equal('Qwen-Image-2.1 只收一张参考图', IMAGE_PROVIDERS.qwen.maxReferences, 1)
+equal('Qwen-Image-2.1 不报百分比', IMAGE_PROVIDERS.qwen.progressPercent, false)
+equal('两套服务在面板上的名字', [IMAGE_PROVIDERS.h3.label, IMAGE_PROVIDERS.qwen.label], ['H3-Image', 'Qwen-Image-2.1'])
+// 参考图张数按档案夹取：精修自己只放行一张，Qwen 档案也只收一张，两边指向同一个数。
+// H3 的档案允许 16 张，所以精修那张「只处理一张」的规矩真的是最紧的那条。
+equal('精修能带的参考图张数 = min(档案上限, 精修规矩)', Math.min(IMAGE_PROVIDERS.qwen.maxReferences, MAX_EDIT_REFERENCES), 1)
+ok('H3 档案的上限比精修规矩宽，紧的是精修那条', IMAGE_PROVIDERS.h3.maxReferences > MAX_EDIT_REFERENCES, String(IMAGE_PROVIDERS.h3.maxReferences))
+
+// 缺省是 H3：老设置文件里没有这个键，读出来必须是它，不能是空字符串。
+equal('出图服务缺省是 H3-Image', defaults.imageProvider, 'h3')
+equal('可以选 Qwen-Image-2.1', resolveSettings({ imageProvider: 'qwen' }).imageProvider, 'qwen')
+equal('空值按缺省处理', resolveSettings({ imageProvider: '' }).imageProvider, 'h3')
+equal('Qwen 的队列地址缺省 9745', defaults.imageQwenBaseUrl, 'http://127.0.0.1:9745')
+equal('Qwen 的队列地址也走同一套规范化', resolveSettings({ imageQwenBaseUrl: 'http://10.0.0.9:9745/' }).imageQwenBaseUrl, 'http://10.0.0.9:9745')
+equal('provider 解析：认识的两个值原样返回', [resolveProvider('h3', 'qwen'), resolveProvider('QWEN', 'h3')], ['h3', 'qwen'])
+equal('provider 解析：没给就用兜底', resolveProvider(undefined, 'h3'), 'h3')
+equal('provider 解析：非法值报 400', statusOf(() => resolveSettings({ imageProvider: 'dall-e' })), 400)
+ok(
+  '非法 provider 的中文报错点名两套服务，而不是只说「不合法」',
+  (() => {
+    const message = messageOf(() => resolveSettings({ imageProvider: 'dall-e' }))
+    return message.includes('H3-Image') && message.includes('Qwen-Image-2.1')
+  })(),
+  messageOf(() => resolveSettings({ imageProvider: 'dall-e' })),
+)
+equal('Qwen 队列地址不是 http(s) 时同样拒掉', statusOf(() => resolveSettings({ imageQwenBaseUrl: 'ftp://x' })), 400)
+equal('设置里两套队列地址互不覆盖', [defaults.imageBaseUrl, defaults.imageQwenBaseUrl], [
+  'http://127.0.0.1:9742',
+  'http://127.0.0.1:9745',
+])
+
+// 进度：Qwen 给的是 null，读成 0 就成了「还没开始」，所以 null 必须一路留成 null。
+equal('percent 为 null 时保持 null', percentFrom({ percent: null }), null)
+equal('percent 缺席时也是 null', percentFrom({}), null)
+equal('percent 是 0 时保留 0（真的还没开始）', percentFrom({ percent: 0 }), 0)
+equal('percent 小数取整', percentFrom({ percent: 42.7 }), 43)
+equal('percent 超范围被夹到 100', percentFrom({ percent: 140 }), 100)
+equal('percent 不是数字时给 null', percentFrom({ percent: '一半' }), null)
 
 // ------------------------------------------------------------------ seed 解析
 
@@ -333,25 +389,20 @@ equal('seed 非数字用默认', parsePositiveInt('随便', undefined), undefine
 // --------------------------------------------------------------- 配置搬家文件
 
 /**
- * 一份和契约示例同形的设置。6 个键就是面板能改的那 6 个，顺序固定——
- * Android 端按名字读也按这份顺序读，两边都不许悄悄多一项。
+ * 一份和契约示例同形的设置。键就是面板能改的那些（`EDITABLE_FIELDS`），顺序固定
+ * —— Android 端按名字读也按这份顺序读，两边都不许悄悄多一项。
  */
 const CONFIG_SETTINGS = {
+  imageProvider: 'h3',
   imageApiMode: 'queue',
   imageBaseUrl: 'http://100.99.63.62:9742',
+  imageQwenBaseUrl: 'http://100.99.63.62:9745',
   imageSyncBaseUrl: 'http://100.99.63.62:9741',
   outputDir: '',
   imageTimeoutMs: 600000,
   keepReferenceCopies: true,
 }
-const CONFIG_SETTINGS_KEYS = [
-  'imageApiMode',
-  'imageBaseUrl',
-  'imageSyncBaseUrl',
-  'outputDir',
-  'imageTimeoutMs',
-  'keepReferenceCopies',
-]
+const CONFIG_SETTINGS_KEYS = EDITABLE_FIELDS.slice()
 
 /** 两条本地存着的常用提示词：带本机 id，导出后不该再出现。 */
 const CONFIG_FAVORITES = [
@@ -366,8 +417,8 @@ equal('导出文件写明格式是 glow-config', EXPORTED.format, 'glow-config')
 equal('导出文件写的版本号是 1', EXPORTED.version, 1)
 equal('导出时间按 ISO 写', EXPORTED.exportedAt, '2026-12-03T19:05:00.000Z')
 equal('导出文件写明来自 dsh', EXPORTED.source, 'dsh')
-equal('设置正好 6 项', Object.keys(EXPORTED.settings).length, 6)
-equal('设置的键就是面板能改的那 6 个，顺序也固定', Object.keys(EXPORTED.settings), CONFIG_SETTINGS_KEYS)
+equal('设置项数就是白名单长度', Object.keys(EXPORTED.settings).length, EDITABLE_FIELDS.length)
+equal('设置的键就是白名单，顺序也固定', Object.keys(EXPORTED.settings), CONFIG_SETTINGS_KEYS)
 equal('设置的值原样写出', EXPORTED.settings.imageBaseUrl, 'http://100.99.63.62:9742')
 equal('导出不再写 LLM 三项', LLM_SETTING_KEYS.some((key) => key in EXPORTED.settings), false)
 equal('常用提示词每条只有名字、原话、模式三项', Object.keys(EXPORTED.favorites[0]), ['title', 'text', 'mode'])
@@ -388,8 +439,8 @@ equal('旧条目没带模式时补成文生图', legacyExport.favorites[0].mode,
 // ------------------------------------------------------ 导出 → 导入 原样回来
 
 const ROUND_TRIP = applyConfigImport(EXPORTED, { local: CONFIG_SETTINGS, at: 1764771900000 })
-equal('导入回来的 6 项设置和导出前一致', ROUND_TRIP.settings, CONFIG_SETTINGS)
-equal('导入回来的设置仍是 6 项', Object.keys(ROUND_TRIP.settings).length, 6)
+equal('导入回来的设置和导出前一致（含两套服务）', ROUND_TRIP.settings, CONFIG_SETTINGS)
+equal('导入回来的设置项数等于白名单长度', Object.keys(ROUND_TRIP.settings).length, EDITABLE_FIELDS.length)
 equal(
   '导入回来的常用提示词与导出前一致',
   ROUND_TRIP.items.map((item) => ({ title: item.title, text: item.text, mode: item.mode })),
@@ -419,7 +470,7 @@ const LOCAL_BASE = { ...CONFIG_SETTINGS, outputDir: 'C:\\本机\\glow' }
 const LOCAL_IMPORT = applyConfigImport(OTHER_MACHINE, { local: LOCAL_BASE })
 equal('导入不带走导出端的保存目录', LOCAL_IMPORT.settings.outputDir, 'C:\\本机\\glow')
 equal(
-  '其余 5 项照旧被替换',
+  '其余各项照旧被替换（只有保存目录例外）',
   Object.fromEntries(Object.entries(LOCAL_IMPORT.settings).filter(([key]) => key !== 'outputDir')),
   Object.fromEntries(Object.entries(CONFIG_SETTINGS).filter(([key]) => key !== 'outputDir')),
 )
@@ -453,7 +504,8 @@ equal('带 LLM 三项的 1.x 旧文件仍然导入成功', oldFileOutcome.status
 equal(
   '旧文件里 LLM 三项被忽略，其余设置照常生效',
   oldFileOutcome.result?.settings,
-  { ...CONFIG_SETTINGS, keepReferenceCopies: false },
+  // 1.x 的文件没有 Qwen 这一项，于是它按文档里的缺省值补上，而不是留着本机的。
+  { ...CONFIG_SETTINGS, imageQwenBaseUrl: 'http://127.0.0.1:9745', keepReferenceCopies: false },
 )
 equal(
   '导入结果里没有 LLM 三项',
@@ -521,6 +573,31 @@ ok(
   badUrl.message.includes('imageSyncBaseUrl') && badUrl.message.includes('模型服务地址（回滚用）'),
   badUrl.message,
 )
+
+const badQwenUrl = importRefusal({ ...EXPORTED, settings: { ...CONFIG_SETTINGS, imageQwenBaseUrl: 'ftp://x' } })
+equal('Qwen 队列地址不是 http(s) 时拒绝', badQwenUrl.status, 400)
+ok(
+  '拒绝时点名是 Qwen 的地址那一项',
+  badQwenUrl.message.includes('imageQwenBaseUrl') && badQwenUrl.message.includes('Qwen-Image-2.1'),
+  badQwenUrl.message,
+)
+
+const badProviderFile = importRefusal({ ...EXPORTED, settings: { ...CONFIG_SETTINGS, imageProvider: 'sd' } })
+equal('文件里的出图服务不认识时拒绝', badProviderFile.status, 400)
+ok(
+  '拒绝时点名 H3-Image 与 Qwen-Image-2.1',
+  badProviderFile.message.includes('H3-Image') && badProviderFile.message.includes('Qwen-Image-2.1'),
+  badProviderFile.message,
+)
+
+// 一份选了 Qwen 的文件搬到另一台机器上：服务选择与两套地址都要跟着走。
+const qwenFile = applyConfigImport(
+  { ...EXPORTED, settings: { ...CONFIG_SETTINGS, imageProvider: 'qwen', imageQwenBaseUrl: 'http://100.99.63.62:9745' } },
+  { local: CONFIG_SETTINGS },
+)
+equal('导入后出图服务是 Qwen-Image-2.1', qwenFile.settings.imageProvider, 'qwen')
+equal('Qwen 的地址跟着文件走', qwenFile.settings.imageQwenBaseUrl, 'http://100.99.63.62:9745')
+equal('H3-Image 的地址没有被顺手改掉', qwenFile.settings.imageBaseUrl, CONFIG_SETTINGS.imageBaseUrl)
 
 const noSettings = importRefusal({ ...EXPORTED, settings: undefined })
 equal('没有设置项时拒绝', noSettings.status, 400)
@@ -612,6 +689,8 @@ const missingFields = applyConfigImport(
 )
 equal('文件里没写的模式回到默认', missingFields.settings.imageApiMode, 'queue')
 equal('文件里没写的等待上限回到默认', missingFields.settings.imageTimeoutMs, 1800000)
+equal('文件里没写的出图服务回到 H3-Image', missingFields.settings.imageProvider, 'h3')
+equal('文件里没写的 Qwen 地址回到缺省', missingFields.settings.imageQwenBaseUrl, 'http://127.0.0.1:9745')
 equal('文件里没有常用提示词就是一条都不留', missingFields.favorites.count, 0)
 equal('设置项里超范围的等待时间按夹取写回', applyConfigImport(
   { format: 'glow-config', version: 1, settings: { ...CONFIG_SETTINGS, imageTimeoutMs: 1 } },

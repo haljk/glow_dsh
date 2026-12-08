@@ -27,6 +27,10 @@
  *      at a time (200 at most), so 归档箱 with 250 pictures still reaches all
  *      250. It used to be `slice(0, limit)`: the tab said 250, the page showed
  *      200, and the other 50 had no way in.
+ *   9. 两套队列各归各的 — H3-Image（:9742）与 Qwen-Image-2.1（:9745）接口同形、
+ *      档案不同：模型号、一次几张、参考图张数、给不给百分比。每条任务记住自己
+ *      属于哪一套、提交到哪个地址；用户中途换服务，在跑的那条按自己的地址取回。
+ *      capabilities 里两条队列各自探活：一条挂了另一条仍然 ok，接口不被拖住。
  *
  * A fake image service, a throwaway HOME and a throwaway output directory are
  * used throughout, so nothing here touches the user's real settings, gallery or
@@ -55,7 +59,10 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'glow-guards-home-'))
 process.env.USERPROFILE = home
 process.env.HOME = home
 
-const { apply } = await import(new URL('../index.js', import.meta.url).href)
+const { apply, __test } = await import(new URL('../index.js', import.meta.url).href)
+
+/** 面板能改的设置项，从宿主那份白名单读，脚本里不再抄一份数字。 */
+const SETTINGS_FIELDS = __test.EDITABLE_FIELDS.slice()
 
 const PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
@@ -88,6 +95,13 @@ let editMint = 0
  */
 let failEditStatus = false
 
+/**
+ * 队列「满了」的开关：提交回 429 + Retry-After，本地任务就停在「还没提交」的
+ * 状态上。第 11.7 节用它造出「两条队列各有本地排队任务」，检查排队位置是怎么数的。
+ */
+let h3Full = false
+let qwenFull = false
+
 let serviceUrl = ''
 let downloads = 0
 // 每次取图请求的地址都记下来：计数器会被在飞的那次请求干扰，地址表不会。
@@ -118,7 +132,8 @@ const service = http.createServer((req, res) => {
   req.on('end', () => {
     const url = req.url || ''
     if (req.method === 'POST') {
-      submits.push({ path: url, key: String(req.headers['idempotency-key'] || '') })
+      // 提交的身体也留下来：模型号、n 这些只能在真正发出去的那份 JSON 里看到。
+      submits.push({ path: url, key: String(req.headers['idempotency-key'] || ''), body: Buffer.concat(chunks).toString('utf8') })
     }
 
     if (req.method === 'GET' && /\/result(-2)?\.png$/.test(url)) {
@@ -192,6 +207,13 @@ const service = http.createServer((req, res) => {
       // The blocking service hands the picture back in the reply itself.
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ data: [{ b64_json: PNG_BYTES.toString('base64'), seed: 22, seconds: 3 }] }))
+      return
+    }
+
+    if (req.method === 'POST' && h3Full && /\/v1\/images\/jobs$/.test(url)) {
+      // 队列满：429 + 很长的 Retry-After，任务就停在本地「还没提交」的状态。
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '300' })
+      res.end(JSON.stringify({ detail: '队列已满' }))
       return
     }
 
@@ -759,6 +781,18 @@ check(
   JSON.stringify(historyLegacy),
 )
 check('读历史没有改写旧图的旁车', fs.readFileSync(legacySidecar, 'utf8') === legacyRaw, '旧旁车被改写了')
+// 归属与实际尺寸：新写的旁车有，老旁车没有——读的时候必须归一到 H3-Image，
+// 否则画廊「按这张的参数重做」会把老图当成另一套服务做的。
+check(
+  '没有服务归属的老旁车读作 H3-Image',
+  historyLegacy?.provider === 'h3',
+  JSON.stringify(historyLegacy?.provider),
+)
+check(
+  '老旁车没有实际尺寸时给空串（不是 undefined）',
+  historyLegacy?.actualSize === '',
+  JSON.stringify(historyLegacy?.actualSize),
+)
 
 // 直连模式是另一条写库的路，它也必须记住同一句话。
 response = await call('/settings', { imageApiMode: 'sync' })
@@ -1479,7 +1513,11 @@ try {
   /* 下面几条会把问题指出来 */
 }
 check('导出的内容是完整的配置文件', exportFile?.format === 'glow-config' && exportFile?.version === 1, exportText.slice(0, 120))
-check('导出正好 6 项设置', Object.keys(exportFile?.settings || {}).length === 6, JSON.stringify(Object.keys(exportFile?.settings || {})))
+check(
+  '导出正好是白名单那么多项设置',
+  Object.keys(exportFile?.settings || {}).length === SETTINGS_FIELDS.length,
+  JSON.stringify(Object.keys(exportFile?.settings || {})),
+)
 check(
   '导出里没有 LLM 三项',
   !('llmBaseUrl' in (exportFile?.settings || {})) &&
@@ -1506,8 +1544,10 @@ check(
 // 一份从"另一台设备"拿来的文件：地址换掉、常用提示词只剩两条、还带一个
 // 别处的保存目录。source 是 android —— 导入方不该要求它必须是 dsh。
 const IMPORT_SETTINGS = {
+  imageProvider: 'h3',
   imageApiMode: 'queue',
   imageBaseUrl: `${serviceUrl}/v2`,
+  imageQwenBaseUrl: `${serviceUrl}/v2-qwen`,
   imageSyncBaseUrl: `${serviceUrl}/v2-sync`,
   outputDir: 'D:\\别的设备\\glow',
   imageTimeoutMs: 300000,
@@ -1532,8 +1572,8 @@ response = await call('/config/import', IMPORT_FILE)
 check('导入返回 200', response.status === 200, `${response.status} ${response.text}`)
 check('响应写明已导入', response.json?.ok === true, response.text)
 check(
-  '响应带回新的 6 项设置',
-  Object.keys(response.json?.settings || {}).length === 6 &&
+  '响应带回白名单里的各项设置',
+  Object.keys(response.json?.settings || {}).length === SETTINGS_FIELDS.length &&
     response.json?.settings?.imageBaseUrl === IMPORT_SETTINGS.imageBaseUrl,
   JSON.stringify(response.json?.settings),
 )
@@ -1556,8 +1596,8 @@ check(
   JSON.stringify(settingsOnDisk),
 )
 check(
-  '导入把 6 项都写进了 settings.json',
-  Object.keys(settingsOnDisk || {}).sort().join(',') === Object.keys(IMPORT_SETTINGS).sort().join(','),
+  '导入把白名单里的每一项都写进了 settings.json',
+  Object.keys(settingsOnDisk || {}).sort().join(',') === SETTINGS_FIELDS.slice().sort().join(','),
   JSON.stringify(Object.keys(settingsOnDisk || {})),
 )
 check(
@@ -1616,8 +1656,8 @@ const OLD_FILE = {
 response = await call('/config/import', OLD_FILE)
 check('带 LLM 三项的 1.x 旧文件仍然 200', response.status === 200, `${response.status} ${response.text}`)
 check(
-  '旧文件里 LLM 三项被忽略，设置里只剩 6 项',
-  Object.keys(response.json?.settings || {}).length === 6 &&
+  '旧文件里 LLM 三项被忽略，设置里只剩白名单那些项',
+  Object.keys(response.json?.settings || {}).length === SETTINGS_FIELDS.length &&
     !('llmBaseUrl' in (response.json?.settings || {})) &&
     !('llmModel' in (response.json?.settings || {})) &&
     !('llmTimeoutMs' in (response.json?.settings || {})),
@@ -1920,9 +1960,509 @@ check(
 await call('/settings', { outputDir: out })
 fs.rmSync(archiveOut, { recursive: true, force: true })
 
+// =========== 11) 两套出图服务：H3-Image（:9742）与 Qwen-Image-2.1（:9745）
+/*
+ * 两套队列是同一份实现的独立副本，接口完全同形，差别只有：模型号、一次能出几张、
+ * 能带几张参考图、给不给百分比（Qwen 给 null）、以及 Qwen 只有队列这一条路。
+ *
+ * 这一节钉住四件事：
+ *   1. 服务可以选择、非法值要被拒，且被拒时不改用户的设置；
+ *   2. capabilities 里两条队列各自探活——一条挂了另一条仍然 ok，接口不被拖住；
+ *   3. Qwen 的任务即使设置里选着「直连」也只走队列，模型号与 n 按它自己的档案；
+ *   4. 任务记住自己属于哪套服务、提交到哪个地址：中途换设置，在跑的那条仍然
+ *      按自己的地址取回，落盘的 jobs.json / 任务记录里也写着这份归属。
+ */
+
+/** 假 Qwen 队列：只做真 HTTP，够走完「提交 → 轮询 → 取图」。 */
+let qwenPhase = 'queued'
+const qwenSubmits = []
+const qwenTasks = new Set()
+let qwenSeq = 0
+const qwenService = http.createServer((req, res) => {
+  const chunks = []
+  req.on('data', (chunk) => chunks.push(chunk))
+  req.on('end', () => {
+    const url = req.url || ''
+    if (req.method === 'GET' && url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          status: 'ok',
+          service: 'image-job-queue',
+          queue: { queued: 3, running: 1 },
+          upstream: { ok: true, model: 'qwen-image-2.1' },
+        }),
+      )
+      return
+    }
+    if (req.method === 'POST' && /\/v1\/images\/jobs(\/edits)?$/.test(url)) {
+      if (qwenFull) {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '300' })
+        res.end(JSON.stringify({ detail: '队列已满' }))
+        return
+      }
+      qwenSeq += 1
+      const id = `qwen-task-${qwenSeq}`
+      qwenSubmits.push({ path: url, body: Buffer.concat(chunks).toString('utf8') })
+      qwenTasks.add(id)
+      res.writeHead(202, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id, status: 'queued' }))
+      return
+    }
+    if (req.method === 'POST' && /\/cancel$/.test(url)) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+      return
+    }
+    if (req.method === 'GET' && /\/result\.png$/.test(url)) {
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG_BYTES.length })
+      res.end(PNG_BYTES)
+      return
+    }
+    const match = /\/v1\/images\/jobs\/([A-Za-z0-9-]+)$/.exec(url)
+    if (req.method === 'GET' && match) {
+      const id = match[1]
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (qwenPhase === 'succeeded') {
+        res.end(
+          JSON.stringify({
+            id,
+            status: 'succeeded',
+            seconds: 9,
+            // 服务端把 1024x1024 归一成 768x1024：请求与实际出的尺寸必须分得开。
+            data: [{ url: `${qwenUrl}/v1/images/jobs/${id}/result.png`, seed: 77, size: '768x1024' }],
+          }),
+        )
+        return
+      }
+      if (qwenPhase === 'running') {
+        // 正在跑：Qwen 只报「已经跑了多少秒」，没有百分比。
+        res.end(JSON.stringify({ id, status: 'running', progress: { percent: null, elapsed_seconds: 12, queue_position: 0 } }))
+        return
+      }
+      res.end(JSON.stringify({ id, status: 'queued', progress: { percent: null, elapsed_seconds: 0, queue_position: 2 } }))
+      return
+    }
+    res.writeHead(404, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ detail: '没有这个端点' }))
+  })
+})
+await new Promise((resolve) => qwenService.listen(0, '127.0.0.1', resolve))
+const qwenUrl = `http://127.0.0.1:${qwenService.address().port}`
+
+// ---- 11.1 服务可以选，非法值被拒且不改设置
+
+response = await call('/settings', {
+  imageProvider: 'qwen',
+  imageApiMode: 'queue',
+  imageBaseUrl: serviceUrl,
+  imageQwenBaseUrl: qwenUrl,
+  imageSyncBaseUrl: serviceUrl,
+})
+check(
+  '切到 Qwen-Image-2.1 并被记住',
+  response.status === 200 && response.json?.settings?.imageProvider === 'qwen',
+  `${response.status} ${response.text.slice(0, 200)}`,
+)
+check(
+  '两套队列地址各存各的',
+  response.json?.settings?.imageBaseUrl === serviceUrl && response.json?.settings?.imageQwenBaseUrl === qwenUrl,
+  JSON.stringify(response.json?.settings),
+)
+check('设置里带着白名单长度那么多项', Object.keys(response.json?.settings || {}).length === SETTINGS_FIELDS.length, String(Object.keys(response.json?.settings || {}).length))
+
+response = await call('/settings', { imageProvider: 'dall-e' })
+check('不认识的出图服务被拒（400）', response.status === 400, `${response.status} ${response.text}`)
+check(
+  '拒绝时点名 H3-Image 与 Qwen-Image-2.1',
+  String(response.json?.error || '').includes('H3-Image') && String(response.json?.error || '').includes('Qwen-Image-2.1'),
+  response.text,
+)
+response = await call('/settings')
+check('被拒之后服务选择没有被改掉', response.json?.settings?.imageProvider === 'qwen', JSON.stringify(response.json?.settings?.imageProvider))
+
+// ---- 11.2 capabilities：两套档案 + 两条队列各自探活
+
+response = await call('/capabilities')
+const caps = response.json || {}
+check('/capabilities 正常应答', response.status === 200, `${response.status} ${response.text.slice(0, 200)}`)
+check(
+  '/capabilities 保留原有字段（limits / queuePolicy / baseUrls / mode / image）',
+  Boolean(caps.limits) && Boolean(caps.queuePolicy) && Boolean(caps.baseUrls) &&
+    caps.mode === 'queue' && Boolean(caps.image),
+  JSON.stringify(Object.keys(caps)),
+)
+check('/capabilities 报出当前生效的服务', caps.provider === 'qwen' && caps.providerLabel === 'Qwen-Image-2.1', `${caps.provider} / ${caps.providerLabel}`)
+const capsH3 = (caps.providers || []).find((entry) => entry.id === 'h3') || {}
+const capsQwen = (caps.providers || []).find((entry) => entry.id === 'qwen') || {}
+check(
+  'providers 列出两套服务',
+  Array.isArray(caps.providers) && caps.providers.length === 2 && caps.providers.map((entry) => entry.id).join(',') === 'h3,qwen',
+  JSON.stringify((caps.providers || []).map((entry) => entry.id)),
+)
+check(
+  'H3 档案：模型号 / 一次两张 / 16 张参考图 / 有百分比',
+  capsH3.label === 'H3-Image' && capsH3.model === 'minimax-h3-image' &&
+    capsH3.maxBatch === 2 && capsH3.maxReferences === 16 && capsH3.progressPercent === true,
+  JSON.stringify(capsH3),
+)
+check(
+  'Qwen 档案：模型号 / 一张 / 一张参考图 / 没有百分比',
+  capsQwen.label === 'Qwen-Image-2.1' && capsQwen.model === 'qwen-image-2.1' &&
+    capsQwen.maxBatch === 1 && capsQwen.maxReferences === 1 && capsQwen.progressPercent === false,
+  JSON.stringify(capsQwen),
+)
+check(
+  'providers 里带着各自的队列地址',
+  capsH3.queueBaseUrl === serviceUrl && capsQwen.queueBaseUrl === qwenUrl,
+  `${capsH3.queueBaseUrl} / ${capsQwen.queueBaseUrl}`,
+)
+check(
+  'queues 两条各有一份探活结果（ok / queued / running / model / baseUrl）',
+  Boolean(caps.queues?.h3) && Boolean(caps.queues?.qwen) &&
+    ['ok', 'queued', 'running', 'model', 'baseUrl'].every((key) => key in caps.queues.h3) &&
+    ['ok', 'queued', 'running', 'model', 'baseUrl'].every((key) => key in caps.queues.qwen),
+  JSON.stringify(caps.queues),
+)
+check(
+  '两条队列都活着时各自 ok，排队数各算各的',
+  caps.queues?.h3?.ok === true && caps.queues?.qwen?.ok === true &&
+    caps.queues?.qwen?.queued === 3 && caps.queues?.qwen?.running === 1 &&
+    caps.queues?.h3?.queued === 0,
+  JSON.stringify(caps.queues),
+)
+check(
+  'queues 里各自的模型与地址',
+  caps.queues?.qwen?.model === 'qwen-image-2.1' && caps.queues?.h3?.model === 'minimax-h3-image' &&
+    caps.queues?.h3?.baseUrl === serviceUrl && caps.queues?.qwen?.baseUrl === qwenUrl,
+  JSON.stringify(caps.queues),
+)
+check('可用性跟着探活结果走', capsH3.available === true && capsQwen.available === true, `${capsH3.available} / ${capsQwen.available}`)
+
+// 一条探不到时，另一条必须照常说话；接口也不能被那一次失败拖住。
+const deadQwen = `http://127.0.0.1:${await closedPort()}`
+const deadStartedAt = Date.now()
+response = await call('/settings', { imageQwenBaseUrl: deadQwen })
+check(
+  '把 Qwen 队列指到一个没人监听的端口',
+  response.status === 200 && response.json?.settings?.imageQwenBaseUrl === deadQwen,
+  `${response.status} ${response.text.slice(0, 200)}`,
+)
+response = await call('/capabilities')
+const deadCaps = response.json || {}
+check('一条队列连不上时 capabilities 仍正常应答', response.status === 200, `${response.status} ${response.text.slice(0, 200)}`)
+check(
+  '连不上的那条是 ok:false，计数给 0，模型仍是它自己的',
+  deadCaps.queues?.qwen?.ok === false && deadCaps.queues?.qwen?.queued === 0 &&
+    deadCaps.queues?.qwen?.running === 0 && deadCaps.queues?.qwen?.model === 'qwen-image-2.1',
+  JSON.stringify(deadCaps.queues?.qwen),
+)
+check(
+  '另一条（H3）仍然 ok，没有被带着一起变红',
+  deadCaps.queues?.h3?.ok === true && deadCaps.providers?.find((entry) => entry.id === 'h3')?.available === true,
+  JSON.stringify(deadCaps.queues?.h3),
+)
+check(
+  'Qwen 在 providers 里标为不可用（只表示连不上）',
+  deadCaps.providers?.find((entry) => entry.id === 'qwen')?.available === false,
+  JSON.stringify(deadCaps.providers),
+)
+check('探不到的那次不拖住接口（3 秒内答完）', Date.now() - deadStartedAt <= 3000, `${Date.now() - deadStartedAt} ms`)
+
+// ---- 11.3 Qwen 只有队列：设置里选着「直连」也一样走队列
+
+response = await call('/settings', { imageApiMode: 'sync', imageQwenBaseUrl: qwenUrl })
+check(
+  '把出图方式设成直连（对 Qwen 没意义）',
+  response.status === 200 && response.json?.settings?.imageApiMode === 'sync',
+  `${response.status} ${response.text.slice(0, 200)}`,
+)
+qwenPhase = 'queued'
+const qwenSubmitStart = qwenSubmits.length
+const qwenGen = await call('/generate', { prompt: '雨夜的便利店门口', size: '1024x1024', n: 5 })
+const qwenJobId = qwenGen.json?.job?.id || ''
+check('直连模式下 Qwen 任务照常受理', qwenGen.status === 200 && Boolean(qwenJobId), qwenGen.text)
+check('任务记下了归属是 Qwen', qwenGen.json?.job?.provider === 'qwen', JSON.stringify(qwenGen.json?.job?.provider))
+check(
+  '任务视图里的走法按 Qwen 自己的来（排队）',
+  qwenGen.json?.job?.mode === 'queue',
+  JSON.stringify(qwenGen.json?.job?.mode),
+)
+check('Qwen 的 n 被夹到 1', qwenGen.json?.job?.request?.batch === 1, JSON.stringify(qwenGen.json?.job?.request))
+
+const qwenSubmit = await waitFor(() => (qwenSubmits.length > qwenSubmitStart ? qwenSubmits[qwenSubmitStart] : null), 20000)
+check('Qwen 任务确实提交到了 Qwen 的队列', Boolean(qwenSubmit), JSON.stringify(qwenSubmits.slice(qwenSubmitStart)))
+let qwenBody = {}
+try {
+  qwenBody = JSON.parse(qwenSubmit?.body || '{}')
+} catch {
+  qwenBody = {}
+}
+check('发给 Qwen 的模型号是 qwen-image-2.1', qwenBody.model === 'qwen-image-2.1', qwenSubmit?.body)
+check('发给 Qwen 的 n 也是 1', qwenBody.n === 1, qwenSubmit?.body)
+response = await call('/settings')
+check('用户设置没有被偷偷改掉（仍是直连）', response.json?.settings?.imageApiMode === 'sync', JSON.stringify(response.json?.settings?.imageApiMode))
+
+const qwenQueuedView = await waitFor(async () => {
+  const job = await findJob(qwenJobId)
+  // 排队位置来自服务端的一次状态读，所以等到它真的被读到为止。
+  return job && job.status === 'queued' && job.queuePosition === 2 ? job : null
+}, 20000)
+check('Qwen 任务排队时进度是 null，不是 0', Boolean(qwenQueuedView) && qwenQueuedView.percent === null, JSON.stringify(qwenQueuedView && qwenQueuedView.percent))
+check(
+  '排队时按「前面还有几个」展示',
+  Boolean(qwenQueuedView) && qwenQueuedView.queuePosition === 2,
+  JSON.stringify(qwenQueuedView && qwenQueuedView.queuePosition),
+)
+
+// 落盘的快照也要写着归属：重启后接着问的必须是这条任务自己那套队列。
+const qwenSnapshot = await waitFor(() => {
+  const file = readJson(path.join(home, '.glow', 'jobs.json'))
+  return (Array.isArray(file?.jobs) ? file.jobs : []).find((job) => job.id === qwenJobId) || null
+}, 8000)
+check(
+  'jobs.json 里记着 provider 与提交时的地址',
+  Boolean(qwenSnapshot) && qwenSnapshot.provider === 'qwen' && qwenSnapshot.baseUrl === qwenUrl,
+  JSON.stringify(qwenSnapshot),
+)
+
+// ---- 11.4 换设置也不影响在跑的任务：它按自己的地址取回
+
+response = await call('/settings', { imageQwenBaseUrl: deadQwen })
+check(
+  '任务还在跑，把 Qwen 地址改到没人监听的端口',
+  response.status === 200 && response.json?.settings?.imageQwenBaseUrl === deadQwen,
+  `${response.status} ${response.text.slice(0, 200)}`,
+)
+qwenPhase = 'running'
+const qwenRunning = await waitFor(async () => {
+  const job = await findJob(qwenJobId)
+  return job && job.status === 'running' ? job : null
+}, 20000)
+check('Qwen 任务进入运行中', Boolean(qwenRunning), JSON.stringify(qwenRunning && qwenRunning.status))
+check('运行中仍然没有百分比（null）', Boolean(qwenRunning) && qwenRunning.percent === null, JSON.stringify(qwenRunning && qwenRunning.percent))
+check(
+  '运行中改用「已跑多少秒」展示',
+  Boolean(qwenRunning) && qwenRunning.modelSeconds === 12,
+  JSON.stringify(qwenRunning && qwenRunning.modelSeconds),
+)
+qwenPhase = 'succeeded'
+const qwenDone = await waitFor(async () => {
+  const job = await findJob(qwenJobId)
+  return job && job.status === 'done' ? job : null
+}, 30000)
+check(
+  '设置换了之后，任务仍按自己的地址取回了结果',
+  Boolean(qwenDone),
+  JSON.stringify(qwenDone && { status: qwenDone.status, error: qwenDone.error }),
+)
+check(
+  'Qwen 的结果真的落进了作品目录',
+  Boolean(qwenDone) && Array.isArray(qwenDone.items) && qwenDone.items.length === 1 && exists(qwenDone.items[0].name),
+  JSON.stringify(qwenDone && qwenDone.items),
+)
+check(
+  '取回后重新按百分比收尾（这一张是 100）',
+  Boolean(qwenDone) && qwenDone.percent === 100,
+  JSON.stringify(qwenDone && qwenDone.percent),
+)
+
+// 侧车与任务视图：归属要落在作品旁边，尺寸要分「要求的」与「实际出的」。
+const qwenSidecar = sidecarOf(qwenDone?.items?.[0]?.name)
+check('Qwen 结果的侧车记下了归属', qwenSidecar?.provider === 'qwen', JSON.stringify(qwenSidecar?.provider))
+check(
+  '侧车把服务端回报的实际尺寸另存一份',
+  qwenSidecar?.actualSize === '768x1024',
+  JSON.stringify(qwenSidecar && { size: qwenSidecar.size, actualSize: qwenSidecar.actualSize }),
+)
+check(
+  '侧车原来的 size 仍是服务端回报的那个（语义没变）',
+  qwenSidecar?.size === '768x1024',
+  JSON.stringify(qwenSidecar?.size),
+)
+check(
+  '任务视图把要求的尺寸与实际尺寸分开',
+  qwenDone.actualSize === '768x1024' && qwenDone.request?.size === '1024x1024',
+  JSON.stringify({ actualSize: qwenDone.actualSize, request: qwenDone.request?.size }),
+)
+const qwenHistoryItem =
+  ((await call('/history')).json?.items || []).find((item) => item.name === qwenDone?.items?.[0]?.name) || {}
+check(
+  '/history 的作品条目带上归属与实际尺寸',
+  qwenHistoryItem.provider === 'qwen' && qwenHistoryItem.actualSize === '768x1024',
+  JSON.stringify({ provider: qwenHistoryItem.provider, actualSize: qwenHistoryItem.actualSize }),
+)
+
+const qwenRecord = readJson(path.join(home, '.glow', 'tasks', `${qwenJobId}.json`))
+check(
+  '任务记录里也写着归属与地址',
+  Boolean(qwenRecord) && qwenRecord.provider === 'qwen' && qwenRecord.baseUrl === qwenUrl,
+  JSON.stringify(qwenRecord && { provider: qwenRecord.provider, baseUrl: qwenRecord.baseUrl }),
+)
+check(
+  '任务记录把要求的尺寸与实际尺寸分开存',
+  Boolean(qwenRecord) && qwenRecord.size === '1024x1024' && qwenRecord.actualSize === '768x1024',
+  JSON.stringify(qwenRecord && { size: qwenRecord.size, actualSize: qwenRecord.actualSize }),
+)
+const qwenRecent = (await call('/jobs')).json?.recent || []
+const qwenRecentView = qwenRecent.find((job) => job.id === qwenJobId) || {}
+check('任务列表里也带着 provider', qwenRecentView.provider === 'qwen', JSON.stringify(qwenRecentView.provider))
+
+// ---- 11.5 H3-Image 那一侧照旧：模型号不变，n 夹到 2
+
+response = await call('/settings', { imageProvider: 'h3', imageApiMode: 'queue', imageQwenBaseUrl: qwenUrl })
+check(
+  '切回 H3-Image',
+  response.status === 200 && response.json?.settings?.imageProvider === 'h3' && response.json?.settings?.imageApiMode === 'queue',
+  `${response.status} ${response.text.slice(0, 200)}`,
+)
+const h3SubmitStart = submits.length
+const h3Gen = await call('/generate', { prompt: '阳台上一排晒着的白衬衫', size: '1024x1024', n: 5 })
+check('H3 任务照常受理', h3Gen.status === 200 && Boolean(h3Gen.json?.job?.id), h3Gen.text)
+check('H3 的 n 被夹到 2', h3Gen.json?.job?.request?.batch === 2, JSON.stringify(h3Gen.json?.job?.request))
+check('H3 任务的归属是 h3', h3Gen.json?.job?.provider === 'h3', JSON.stringify(h3Gen.json?.job?.provider))
+const h3Submit = await waitFor(
+  () => submits.slice(h3SubmitStart).find((entry) => /\/v1\/images\/jobs$/.test(entry.path)) || null,
+  20000,
+)
+let h3Body = {}
+try {
+  h3Body = JSON.parse(h3Submit?.body || '{}')
+} catch {
+  h3Body = {}
+}
+check('发给 H3 的模型号仍是 minimax-h3-image', h3Body.model === 'minimax-h3-image', h3Submit?.body)
+check('发给 H3 的 n 是 2', h3Body.n === 2, h3Submit?.body)
+const h3JobId = h3Gen.json?.job?.id || ''
+const h3Done = await waitFor(async () => {
+  const job = await findJob(h3JobId)
+  return job && job.status === 'done' ? job : null
+}, 30000)
+check('H3 任务仍能按队列走完', Boolean(h3Done), JSON.stringify(h3Done && { status: h3Done?.status, error: h3Done?.error }))
+// 服务端没报尺寸时不能拿请求的去凑：要求的是 1024x1024，实际尺寸得老实说「不知道」。
+check(
+  '服务端没报尺寸时实际尺寸是空串',
+  Boolean(h3Done) && h3Done.actualSize === '' && h3Done.items[0].size === '1024x1024',
+  JSON.stringify(h3Done && { actualSize: h3Done.actualSize, size: h3Done.items?.[0]?.size }),
+)
+check(
+  'H3 结果的侧车归属是 h3',
+  sidecarOf(h3Done?.items?.[0]?.name)?.provider === 'h3',
+  JSON.stringify(sidecarOf(h3Done?.items?.[0]?.name)?.provider),
+)
+
+// ---- 11.6 请求体可以指定这次用哪套服务，不必改设置
+
+const qwenEditStart = qwenSubmits.length
+const qwenEdit = await call('/edit', { note: '把背景换成雨夜街景', refs: ONE_REF, provider: 'qwen' })
+check('请求体带 provider 时按它走', qwenEdit.status === 200 && qwenEdit.json?.job?.provider === 'qwen', qwenEdit.text)
+check(
+  '这一次没有改设置（设置里还是 H3）',
+  (await call('/settings')).json?.settings?.imageProvider === 'h3',
+  '设置被改了',
+)
+const qwenEditSubmit = await waitFor(() => (qwenSubmits.length > qwenEditStart ? qwenSubmits[qwenEditStart] : null), 20000)
+check('这次精修提交到了 Qwen 的队列', Boolean(qwenEditSubmit), JSON.stringify(qwenSubmits.slice(qwenEditStart)))
+
+// 只认一张参考图的服务不能被悄悄塞两张：哪怕请求体点名 Qwen，也走精修那条
+// 「一次只处理一张」的规矩，而不是夹掉一张、让指令与实际不符。
+const qwenTwoRefs = await call('/edit', {
+  note: '把两张图合在一起',
+  refs: [
+    { dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}`, role: 'subject' },
+    { dataUrl: `data:image/png;base64,${PNG_BYTES.toString('base64')}`, role: 'scene' },
+  ],
+  provider: 'qwen',
+})
+check('点名 Qwen 时两张参考图照样被拒', qwenTwoRefs.status === 400, `${qwenTwoRefs.status} ${qwenTwoRefs.text}`)
+check(
+  '拒绝时说的是精修一次只处理一张图',
+  String(qwenTwoRefs.json?.error || '').includes('精修一次只处理一张图'),
+  qwenTwoRefs.text,
+)
+
+response = await call('/generate', { prompt: '一句话', provider: 'sd' })
+check('请求体里的非法 provider 同样返回 400', response.status === 400, `${response.status} ${response.text}`)
+check(
+  '拒绝时点名两套服务',
+  String(response.json?.error || '').includes('H3-Image') && String(response.json?.error || '').includes('Qwen-Image-2.1'),
+  response.text,
+)
+
+// ---- 11.7 两条队列各排各的：本地排队位置只数同一套服务的任务
+
+/*
+ * 用户口径：H3 与 Qwen 是两条独立队列，后提交的不会因为另一条在跑而等它。
+ * 所以本地「第几个」的兜底也只能数同一套服务的任务，否则一条队列在等会让另一条
+ * 的号码往后挪——看起来像被别人的任务堵住了。
+ *
+ * 造法：两条队列都回 429（满了），于是三条任务都停在「还没提交」的状态；
+ * H3 一条、Qwen 两条，Qwen 的第二条必须是第 2 位，而不是把 H3 那条也算进去的第 3 位。
+ */
+h3Full = true
+qwenFull = true
+response = await call('/settings', { imageProvider: 'qwen', imageApiMode: 'queue', imageBaseUrl: serviceUrl, imageQwenBaseUrl: qwenUrl })
+check(
+  '两条队列都设成「满了」之前先把设置摆好',
+  response.status === 200 && response.json?.settings?.imageProvider === 'qwen',
+  `${response.status} ${response.text.slice(0, 200)}`,
+)
+const waitH3 = await call('/generate', { prompt: '占住 H3 的本地排队位', n: 1, provider: 'h3' })
+const waitQwen1 = await call('/generate', { prompt: 'Qwen 排队一', n: 1 })
+const waitQwen2 = await call('/generate', { prompt: 'Qwen 排队二', n: 1 })
+check(
+  '三条任务都受理了（各自停在本地的待提交状态）',
+  [waitH3, waitQwen1, waitQwen2].every((res) => res.status === 200 && Boolean(res.json?.job?.id)),
+  JSON.stringify([waitH3.status, waitQwen1.status, waitQwen2.status]),
+)
+const waitIds = {
+  h3: waitH3.json?.job?.id || '',
+  qwen1: waitQwen1.json?.job?.id || '',
+  qwen2: waitQwen2.json?.job?.id || '',
+}
+const waitingFor = (id, position) =>
+  waitFor(async () => {
+    const job = await findJob(id)
+    return job && job.status === 'queued' && job.queuePosition === position ? job : null
+  }, 15000)
+
+const queuedH3 = await waitingFor(waitIds.h3, 1)
+check('H3 那条在 H3 这一队里是第 1 位', Boolean(queuedH3), JSON.stringify(queuedH3 && queuedH3.queuePosition))
+const queuedQwen1 = await waitingFor(waitIds.qwen1, 1)
+check('Qwen 的第 1 条是第 1 位（不把 H3 那条算进来）', Boolean(queuedQwen1), JSON.stringify(queuedQwen1 && queuedQwen1.queuePosition))
+const queuedQwen2 = await waitingFor(waitIds.qwen2, 2)
+check('Qwen 的第 2 条是第 2 位，不是第 3 位', Boolean(queuedQwen2), JSON.stringify(queuedQwen2 && queuedQwen2.queuePosition))
+check(
+  '两条队列的本地排队位置互不相干（各自从 1 开始）',
+  queuedH3?.queuePosition === 1 && queuedQwen1?.queuePosition === 1 && queuedQwen2?.queuePosition === 2,
+  JSON.stringify({
+    h3: queuedH3?.queuePosition,
+    qwen1: queuedQwen1?.queuePosition,
+    qwen2: queuedQwen2?.queuePosition,
+  }),
+)
+check(
+  '排队位置只数本队列：Qwen 两条加起来正好是 1、2',
+  queuedQwen1?.queuePosition === 1 && queuedQwen2?.queuePosition === 2 && queuedH3?.provider === 'h3',
+  JSON.stringify({ h3: queuedH3?.queuePosition, qwen2: queuedQwen2?.queuePosition }),
+)
+h3Full = false
+qwenFull = false
+
+// capabilities 里的 queued / running 是各自 /health 的数，不能加总：这里两条
+// 队列报的是不同的数，接口必须各给各的。
+response = await call('/capabilities')
+const capsQueues = response.json?.queues || {}
+check(
+  'capabilities 两条队列的排队数各取各的（没有加总）',
+  response.status === 200 && capsQueues.qwen?.queued === 3 && capsQueues.qwen?.running === 1 && capsQueues.h3?.queued === 0,
+  JSON.stringify(capsQueues),
+)
+
 // -------------------------------------------------------------------- 收尾
 server.close()
 service.close()
+qwenService.close()
 fs.rmSync(out, { recursive: true, force: true })
 fs.rmSync(home, { recursive: true, force: true })
 

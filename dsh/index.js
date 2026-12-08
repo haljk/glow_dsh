@@ -17,6 +17,12 @@
  * running task — the job id is kept on disk and polling resumes. `imageApiMode`
  * stays switchable back to the old synchronous service (`:9741`) for rollback.
  *
+ * Two queues run that same API: H3-Image (`:9742`) and Qwen-Image-2.1 (`:9745`).
+ * They differ only in the model id and in what they accept, so each is described
+ * by one profile in `IMAGE_PROVIDERS`, and every task remembers the provider and
+ * the address it was submitted to — switching the setting mid-flight cannot send
+ * a running task to the other service.
+ *
  * What this file accepts is bounded by what the remote service actually
  * enforces — see docs/DETAIL.md for the probe results.
  */
@@ -38,12 +44,21 @@ export const inject = ['webServer']
  */
 const DEFAULTS = {
   /**
+   * Which local image service the panel talks to. Both are the same queue
+   * implementation, in two independent copies: `h3` is H3-Image (`:9742`),
+   * `qwen` is Qwen-Image-2.1 (`:9745`). The model id and the limits are not
+   * user settings — they are fixed per provider in `IMAGE_PROVIDERS`.
+   */
+  imageProvider: 'h3',
+  /**
    * `queue` talks to the async job service (submit → poll → fetch), `sync`
    * talks to the original blocking service. The switch exists because a rollback
    * must be one setting, not a code change.
    */
   imageApiMode: 'queue',
   imageBaseUrl: 'http://127.0.0.1:9742',
+  /** Qwen-Image-2.1's queue. Read only when `imageProvider` is `qwen`. */
+  imageQwenBaseUrl: 'http://127.0.0.1:9745',
   /** The blocking service. Only used in `sync` mode, and to read its size caps. */
   imageSyncBaseUrl: 'http://127.0.0.1:9741',
   outputDir: '',
@@ -66,8 +81,10 @@ const JOBS_FILE = path.join(SETTINGS_DIR, 'jobs.json')
 
 /** Fields the panel may change; `routePrefix` is fixed at load time. */
 const EDITABLE_FIELDS = [
+  'imageProvider',
   'imageApiMode',
   'imageBaseUrl',
+  'imageQwenBaseUrl',
   'imageSyncBaseUrl',
   'outputDir',
   'imageTimeoutMs',
@@ -145,8 +162,10 @@ function normalizeServiceUrl(value, fallback) {
 function resolveSettings(input, base = DEFAULTS) {
   const source = input && typeof input === 'object' ? input : {}
   const resolved = { ...base }
+  resolved.imageProvider = resolveProvider(source.imageProvider, base.imageProvider)
   resolved.imageApiMode = resolveMode(source.imageApiMode, base.imageApiMode)
   resolved.imageBaseUrl = normalizeServiceUrl(source.imageBaseUrl, base.imageBaseUrl)
+  resolved.imageQwenBaseUrl = normalizeServiceUrl(source.imageQwenBaseUrl, base.imageQwenBaseUrl)
   resolved.imageSyncBaseUrl = normalizeServiceUrl(source.imageSyncBaseUrl, base.imageSyncBaseUrl)
   if (source.outputDir !== undefined) resolved.outputDir = String(source.outputDir || '').trim()
   // Only a direct request has a deadline; a queued task waits as long as it must.
@@ -159,6 +178,82 @@ function resolveMode(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback
   if (value === 'queue' || value === 'sync') return value
   throw new HttpError(400, `服务模式只能是 queue 或 sync（收到 "${value}"）`)
+}
+
+/**
+ * Which of the two image services this task belongs to. The value that travels
+ * (settings file, request body, task record) is the short id; the sentence the
+ * user reads names the service, so an error never says "队列" and leave them
+ * guessing which one.
+ */
+function resolveProvider(value, fallback) {
+  if (value === undefined || value === null || value === '') return fallback
+  const id = String(value).trim().toLowerCase()
+  if (id === 'h3' || id === 'qwen') return id
+  throw new HttpError(400, `出图服务只能选 H3-Image 或 Qwen-Image-2.1（收到 "${value}"）`)
+}
+
+/**
+ * Same check, for data this plugin wrote itself: a record or a jobs.json entry
+ * from an older version carries no provider, and an unreadable value must not
+ * turn a resume into a 400. Anything unknown is the original H3-Image service.
+ */
+function storedProvider(value) {
+  return String(value || '').trim().toLowerCase() === 'qwen' ? 'qwen' : 'h3'
+}
+
+/**
+ * The two image services this plugin can talk to, fixed in code.
+ *
+ * Their HTTP contract is the same implementation in two copies — submit, poll,
+ * cancel, fetch result, `/health`, `/v1/models`. What differs is the model id and
+ * what each one accepts: H3-Image does up to two pictures from one to sixteen
+ * reference photos and reports `progress.percent` as 0–100; Qwen-Image-2.1
+ * accepts exactly one picture from exactly one reference photo and answers
+ * `progress.percent: null`, so the panel has to read `elapsed_seconds` and
+ * `queue_position` instead of a bar.
+ *
+ * The addresses are not in here: they are settings (`imageBaseUrl` for H3,
+ * `imageQwenBaseUrl` for Qwen), resolved per task at submit time.
+ */
+const IMAGE_PROVIDERS = {
+  h3: {
+    id: 'h3',
+    label: 'H3-Image',
+    model: 'minimax-h3-image',
+    maxBatch: 2,
+    maxReferences: 16,
+    /** H3-Image fills `progress.percent` with 0–100. */
+    progressPercent: true,
+  },
+  qwen: {
+    id: 'qwen',
+    label: 'Qwen-Image-2.1',
+    model: 'qwen-image-2.1',
+    maxBatch: 1,
+    maxReferences: 1,
+    /** Qwen-Image-2.1 sends `null`: elapsed seconds and queue position only. */
+    progressPercent: false,
+  },
+}
+
+/** A provider's fixed facts by id, falling back to the original service. */
+function providerProfile(id) {
+  return IMAGE_PROVIDERS[storedProvider(id)]
+}
+
+/**
+ * The percentage a status read really carries. Qwen answers `null` on purpose,
+ * and `Number(null)` would turn "no percentage" into a confident 0 % — the panel
+ * would claim the task had not started. `null` stays `null`, and the panel shows
+ * elapsed seconds plus queue position instead.
+ */
+function percentFrom(progress) {
+  const raw = progress && typeof progress === 'object' ? progress.percent : undefined
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return null
+  return Math.min(100, Math.max(0, Math.round(n)))
 }
 
 /**
@@ -267,7 +362,7 @@ const MAX_FAVORITE_TEXT = 2000
  * apart from some other JSON picked by mistake, and `version` is what lets a
  * file written by a newer app be refused instead of half-read.
  *
- * The six settings in the file are exactly the ones the panel may edit — see
+ * The settings in the file are exactly the ones the panel may edit — see
  * `EDITABLE_FIELDS`. One list, so a setting cannot be added to the panel and
  * forgotten in the file (or the other way round). A file written by an older
  * version may carry more keys than this (2.0's `llmBaseUrl` / `llmModel` /
@@ -282,6 +377,7 @@ const CONFIG_SETTINGS_FIELDS = EDITABLE_FIELDS
 /** Address settings, said the way the panel says them, for error messages. */
 const CONFIG_URL_LABELS = {
   imageBaseUrl: '队列服务地址',
+  imageQwenBaseUrl: 'Qwen-Image-2.1 队列地址',
   imageSyncBaseUrl: '模型服务地址（回滚用）',
 }
 
@@ -387,9 +483,9 @@ function readFavoriteDraft(raw, options = {}) {
 }
 
 /**
- * One config file as data: what it claims about itself, the six settings, and
- * the prompts without their local ids. Pure, so the route has nothing left to
- * decide and a check can compare two files instead of two screens.
+ * One config file as data: what it claims about itself, the editable settings,
+ * and the prompts without their local ids. Pure, so the route has nothing left
+ * to decide and a check can compare two files instead of two screens.
  *
  * `at` is the moment written into the file, injectable so an assertion can pin
  * the exact text instead of matching a pattern.
@@ -950,16 +1046,20 @@ export function apply(ctx, config) {
   function publicSettings() {
     return {
       settings: {
+        imageProvider: cfg.imageProvider,
         imageApiMode: cfg.imageApiMode,
         imageBaseUrl: cfg.imageBaseUrl,
+        imageQwenBaseUrl: cfg.imageQwenBaseUrl,
         imageSyncBaseUrl: cfg.imageSyncBaseUrl,
         outputDir: cfg.outputDir,
         imageTimeoutMs: cfg.imageTimeoutMs,
         keepReferenceCopies: cfg.keepReferenceCopies,
       },
       defaults: {
+        imageProvider: DEFAULTS.imageProvider,
         imageApiMode: DEFAULTS.imageApiMode,
         imageBaseUrl: DEFAULTS.imageBaseUrl,
+        imageQwenBaseUrl: DEFAULTS.imageQwenBaseUrl,
         imageSyncBaseUrl: DEFAULTS.imageSyncBaseUrl,
         imageTimeoutMs: DEFAULTS.imageTimeoutMs,
         keepReferenceCopies: DEFAULTS.keepReferenceCopies,
@@ -1003,6 +1103,9 @@ export function apply(ctx, config) {
     outputDir = resolveOutputDir()
     // The addresses just changed, so the cached size caps are stale.
     syncCapsCache = { at: 0, value: null }
+    // …and so is every queue's health: the panel must not show the old answer
+    // for a service the user has just pointed somewhere else.
+    queueProbeCache = { at: 0, value: null }
   }
 
   /** Persist a partial settings patch, validate it, then apply it live. */
@@ -1145,6 +1248,13 @@ export function apply(ctx, config) {
       revisedPrompt: item.revisedPrompt || '',
       seed: item.seed,
       size: item.size,
+      // 服务端回报的实际尺寸，单独存一份：`size` 是「这次用的尺寸」，服务端不改
+      // 尺寸时它就等于要求的那个，改成 768x1024 这类归一值时就分不清了。
+      actualSize: String(item.actualSize || ''),
+      // 这条结果是哪套服务做的：画廊的「按这张的参数重做」要还原当时那一套，
+      // 所以取任务自己的归属，不取此刻的设置。老旁车没有这个字段，读的时候
+      // 按 H3-Image 归一（见 /history 的返回）。
+      provider: storedProvider(item.provider),
       seconds: item.seconds ?? null,
       references: item.references ?? 0,
       refFiles,
@@ -1315,7 +1425,11 @@ export function apply(ctx, config) {
    * and its upstream is reachable. A degraded queue still accepts tasks (they
    * wait), which the badge wording says out loud.
    */
-  async function probeImageService(baseUrl = imageBaseForMode(), mode = cfg.imageApiMode, syncBase = cfg.imageSyncBaseUrl) {
+  async function probeImageService(
+    baseUrl = imageBaseForMode(),
+    mode = effectiveMode(),
+    syncBase = cfg.imageSyncBaseUrl,
+  ) {
     if (mode !== 'queue') return probeSyncService(baseUrl)
     const health = await fetchJson(`${baseUrl}/health`)
     const upstream = health.upstream && typeof health.upstream === 'object' ? health.upstream : {}
@@ -1354,9 +1468,91 @@ export function apply(ctx, config) {
     }
   }
 
+  /**
+   * Which address a provider's queue lives at, right now. H3-Image keeps the
+   * original `imageBaseUrl`; Qwen-Image-2.1 has its own. A task remembers the
+   * answer it got at submit time, so this is only ever asked when a task is
+   * created — never while polling one.
+   */
+  function queueBaseFor(provider) {
+    return storedProvider(provider) === 'qwen' ? cfg.imageQwenBaseUrl : cfg.imageBaseUrl
+  }
+
+  /**
+   * The mode a provider actually runs in. Qwen-Image-2.1 only has the queue, so
+   * `sync` in the settings means nothing there: it is read as `queue` instead of
+   * being refused, and the user's setting is left exactly as they chose it —
+   * switching back to H3 must not surprise them with a different mode.
+   */
+  function effectiveMode(provider = cfg.imageProvider) {
+    return storedProvider(provider) === 'qwen' ? 'queue' : cfg.imageApiMode
+  }
+
   /** Which address the active mode talks to; sync mode uses the blocking one. */
-  function imageBaseForMode() {
-    return cfg.imageApiMode === 'queue' ? cfg.imageBaseUrl : cfg.imageSyncBaseUrl
+  function imageBaseForMode(provider = cfg.imageProvider) {
+    return effectiveMode(provider) === 'queue' ? queueBaseFor(provider) : cfg.imageSyncBaseUrl
+  }
+
+  /** Probe the service the given provider would actually talk to. */
+  function probeProvider(provider = cfg.imageProvider) {
+    return probeImageService(imageBaseForMode(provider), effectiveMode(provider), cfg.imageSyncBaseUrl)
+  }
+
+  /**
+   * Both queues' own health, each with its own short deadline.
+   *
+   * `capabilities` is asked for before the panel paints, so one unreachable
+   * service must cost one and a half seconds at most and must not decide the
+   * other one's answer: each probe catches its own failure and answers
+   * `ok: false` with zeroed counts. The result is reused for ~15 s, because the
+   * panel asks again on every redraw and a service does not come up that often.
+   */
+  const QUEUE_PROBE_TIMEOUT_MS = 1500
+  const QUEUE_PROBE_TTL_MS = 15000
+  let queueProbeCache = { at: 0, value: null }
+
+  async function probeQueue(id) {
+    const profile = providerProfile(id)
+    const baseUrl = queueBaseFor(id)
+    try {
+      const health = await fetchJson(`${baseUrl}/health`, QUEUE_PROBE_TIMEOUT_MS)
+      const depth = health.queue && typeof health.queue === 'object' ? health.queue : {}
+      const upstream = health.upstream && typeof health.upstream === 'object' ? health.upstream : {}
+      return {
+        ok: health.status === 'ok' && upstream.ok !== false,
+        queued: Number(depth.queued || 0),
+        running: Number(depth.running || 0),
+        model: String(upstream.model || profile.model),
+        baseUrl,
+      }
+    } catch {
+      // 探不到就照实说：这只说明这条队列现在连不上，别的什么都不代表。
+      return { ok: false, queued: 0, running: 0, model: profile.model, baseUrl }
+    }
+  }
+
+  async function probeQueues() {
+    const now = Date.now()
+    if (queueProbeCache.value && now - queueProbeCache.at < QUEUE_PROBE_TTL_MS) return queueProbeCache.value
+    const [h3, qwen] = await Promise.all([probeQueue('h3'), probeQueue('qwen')])
+    const value = { h3, qwen }
+    queueProbeCache = { at: Date.now(), value }
+    return value
+  }
+
+  /** Both services as fixed facts plus what their queues just said. */
+  function providerList(queues) {
+    return Object.values(IMAGE_PROVIDERS).map((profile) => ({
+      id: profile.id,
+      label: profile.label,
+      queueBaseUrl: queueBaseFor(profile.id),
+      model: profile.model,
+      maxBatch: profile.maxBatch,
+      maxReferences: profile.maxReferences,
+      progressPercent: profile.progressPercent,
+      // 只表示「这条队列现在答不答话」：连不上不等于这套服务被禁用。
+      available: Boolean(queues && queues[profile.id] && queues[profile.id].ok),
+    }))
   }
 
   /**
@@ -1364,8 +1560,9 @@ export function apply(ctx, config) {
    * only peer for that one generation slot is whoever else is using the service,
    * so a 409 is a busy signal to back off from, not a failure.
    */
-  async function postImageService(pathname, init, timeoutMs) {
-    const base = imageBaseForMode()
+  async function postImageService(pathname, init, timeoutMs, target = {}) {
+    const base = target.baseUrl || imageBaseForMode()
+    const label = providerProfile(target.provider || cfg.imageProvider).label
     const deadline = Date.now() + timeoutMs
     let attempt = 0
     for (;;) {
@@ -1382,7 +1579,7 @@ export function apply(ctx, config) {
         })
       } catch (error) {
         if (error instanceof HttpError) throw error
-        throw new HttpError(502, `无法连接图像服务 ${base}：${error.message}`)
+        throw new HttpError(502, `无法连接图像服务 ${label}（${base}）：${error.message}`)
       }
       const text = res.body.toString('utf8')
       if (res.status >= 200 && res.status < 300) {
@@ -1405,8 +1602,8 @@ export function apply(ctx, config) {
     }
   }
 
-  async function downloadResult(url) {
-    const absolute = /^https?:\/\//i.test(url) ? url : new URL(url, imageBaseForMode()).toString()
+  async function downloadResult(url, base = imageBaseForMode()) {
+    const absolute = /^https?:\/\//i.test(url) ? url : new URL(url, base).toString()
     let res
     try {
       res = await httpRequest({ method: 'GET', url: absolute, timeoutMs: 180000 })
@@ -1417,14 +1614,14 @@ export function apply(ctx, config) {
     return res.body
   }
 
-  async function collectItems(response, request, localJobId) {
+  async function collectItems(response, request, localJobId, base = imageBaseForMode(), provider = '') {
     const list = Array.isArray(response?.data) ? response.data : []
     if (list.length === 0) throw new HttpError(502, '图像服务未返回任何结果')
     const saved = []
     for (const item of list) {
       const png = item.b64_json
         ? Buffer.from(item.b64_json, 'base64')
-        : await downloadResult(item.url)
+        : await downloadResult(item.url, base)
       saved.push(
         await saveItem({
           png,
@@ -1433,6 +1630,9 @@ export function apply(ctx, config) {
           revisedPrompt: item.revised_prompt,
           seed: item.seed,
           size: item.size || request.size,
+          // 只有服务端自己给的尺寸才算「实际尺寸」；没给就是空串，不拿请求的去凑。
+          actualSize: item.size ? String(item.size) : '',
+          provider,
           seconds: item.seconds,
           references: item.references ?? request.references ?? 0,
           refImages: request.refImages,
@@ -1467,12 +1667,18 @@ export function apply(ctx, config) {
   }
 
   /**
-   * One HTTP round trip against the queue. Transport failures are marked
+   * One HTTP round trip against one task's queue. Transport failures are marked
    * retriable: submitting again with the same Idempotency-Key is safe, and
    * losing a job because the network blinked is not.
+   *
+   * The address is the task's own (`job.baseUrl`), captured at submit time — a
+   * user who switches to the other service while a task is running must not send
+   * that task's next poll to a queue that never heard of it.
    */
   async function requestQueue(method, target, options = {}) {
-    const url = /^https?:\/\//i.test(target) ? target : `${cfg.imageBaseUrl}${target}`
+    const base = options.baseUrl || cfg.imageBaseUrl
+    const label = providerProfile(options.provider).label
+    const url = /^https?:\/\//i.test(target) ? target : `${base}${target}`
     try {
       return await httpRequest({
         method,
@@ -1483,7 +1689,7 @@ export function apply(ctx, config) {
       })
     } catch (error) {
       if (error instanceof HttpError) throw error
-      const failure = new Error(`连不上队列服务 ${cfg.imageBaseUrl}：${error.message}`)
+      const failure = new Error(`连不上队列服务 ${label}（${base}）：${error.message}`)
       failure.retriable = true
       throw failure
     }
@@ -1491,22 +1697,25 @@ export function apply(ctx, config) {
 
   /** `POST /v1/images/jobs` — returns the task object; 202 is a success. */
   async function submitQueueJob(job) {
+    const label = providerProfile(job.provider).label
     const res = await requestQueue('POST', job.submit.path, {
       headers: job.submit.headers,
       body: job.submit.body,
+      baseUrl: job.baseUrl,
+      provider: job.provider,
       // One try never outlives the submit budget: the last attempt has to end
       // with the budget instead of sitting out a full 30 s on top of it.
       timeoutMs: Math.min(QUEUE.submitTimeoutMs, Math.max(1, submitBudgetLeft(job))),
     })
     const text = res.body.toString('utf8')
     if (res.status === 429) {
-      const failure = new Error('队列已满（服务端最多 64 个任务），稍后自动重试')
+      const failure = new Error(`${label} 队列已满（服务端最多 64 个任务），稍后自动重试`)
       failure.retriable = true
       failure.retryAfterMs = retryAfterMs(res.headers)
       throw failure
     }
     if (res.status === 408 || res.status >= 500) {
-      const failure = new Error(describeServiceError(text) || `队列服务返回 HTTP ${res.status}`)
+      const failure = new Error(describeServiceError(text) || `${label} 返回 HTTP ${res.status}`)
       failure.retriable = true
       throw failure
     }
@@ -1515,20 +1724,23 @@ export function apply(ctx, config) {
       try {
         parsed = JSON.parse(text)
       } catch {
-        throw new HttpError(502, '队列服务返回了非 JSON 响应')
+        throw new HttpError(502, `${label} 返回了非 JSON 响应`)
       }
-      if (!parsed || !parsed.id) throw new HttpError(502, '队列服务没有返回任务号，无法跟进')
+      if (!parsed || !parsed.id) throw new HttpError(502, `${label} 没有返回任务号，无法跟进`)
       return parsed
     }
     // 4xx is a parameter problem: retrying the same body cannot fix it.
     throw new HttpError(400, describeServiceError(text))
   }
 
-  async function fetchQueueJob(remoteId) {
-    const res = await requestQueue('GET', `/v1/images/jobs/${encodeURIComponent(remoteId)}`)
+  async function fetchQueueJob(job) {
+    const res = await requestQueue('GET', `/v1/images/jobs/${encodeURIComponent(job.remoteId)}`, {
+      baseUrl: job.baseUrl,
+      provider: job.provider,
+    })
     const text = res.body.toString('utf8')
     if (res.status === 404) {
-      const failure = new Error('队列里查不到这个任务（可能已被清理）')
+      const failure = new Error(`${providerProfile(job.provider).label} 队列里查不到这个任务（可能已被清理）`)
       failure.gone = true
       throw failure
     }
@@ -1550,8 +1762,12 @@ export function apply(ctx, config) {
    * Fetch the finished images. The queue keeps results for 7 days, so a 404 here
    * means the result expired before it was collected — say that plainly.
    */
-  async function downloadQueueImage(url) {
-    const res = await requestQueue('GET', url, { timeoutMs: QUEUE.resultTimeoutMs })
+  async function downloadQueueImage(job, url) {
+    const res = await requestQueue('GET', url, {
+      baseUrl: job.baseUrl,
+      provider: job.provider,
+      timeoutMs: QUEUE.resultTimeoutMs,
+    })
     if (res.status === 404) {
       const failure = new Error('结果已过期（队列结果只保留 7 天）')
       failure.gone = true
@@ -1619,7 +1835,9 @@ export function apply(ctx, config) {
           }))
         : Array.from({ length: batch }, (_, index) => ({
             index,
-            url: `${cfg.imageBaseUrl}/v1/images/jobs/${encodeURIComponent(job.remoteId)}/${
+            // The task's own queue: the fallback URL is built from the address it
+            // was submitted to, not from whatever the settings hold now.
+            url: `${job.baseUrl}/v1/images/jobs/${encodeURIComponent(job.remoteId)}/${
               index === 0 ? 'result.png' : `result-${index}.png`
             }`,
           }))
@@ -1627,7 +1845,7 @@ export function apply(ctx, config) {
     const fetched = []
     for (const entry of entries) {
       if (byIndex.has(entry.index)) continue
-      fetched.push({ entry, png: await downloadQueueImage(entry.url) })
+      fetched.push({ entry, png: await downloadQueueImage(job, entry.url) })
     }
     for (const { entry, png } of fetched) {
       byIndex.set(
@@ -1639,6 +1857,10 @@ export function apply(ctx, config) {
           revisedPrompt: entry.revised_prompt,
           seed: entry.seed ?? job.request.seed ?? undefined,
           size: entry.size || job.request.size,
+          // 服务端报告的尺寸单独留一份：`size` 可能是请求的那个，两者不能混。
+          actualSize: entry.size ? String(entry.size) : '',
+          // 这条结果归哪套服务：写在旁车里，画廊「按这张的参数重做」照它恢复。
+          provider: job.provider,
           seconds: entry.seconds ?? (Number(state.seconds) || undefined),
           references: job.request.references ?? 0,
           refImages: job.refImages,
@@ -1737,23 +1959,52 @@ export function apply(ctx, config) {
    * Progress comes straight from the queue; a queued task also reports how many
    * are ahead of it, which is the only honest thing we can show while waiting.
    */
+  /**
+   * 服务端回报的实际尺寸。一条任务的几张结果通常同尺寸，取第一张就够；服务端
+   * 压根没报（或还没出图）就给空串——不拿请求尺寸去凑，否则「要求的」和
+   * 「实际出的」又混成一个数了。
+   */
+  function actualSizeOf(job) {
+    const items = Array.isArray(job && job.items) ? job.items : []
+    const first = items[0]
+    return first && first.actualSize ? String(first.actualSize) : ''
+  }
+
   function jobView(job) {
     const now = Date.now()
-    const localIndex = pendingJobs().indexOf(job)
+    const provider = storedProvider(job.provider)
+    // 本地第几个，只数同一套服务的任务：两条队列各排各的，一条在等不该让另一条
+    // 的号码往后挪。服务端给出的 `progress.queue_position` 优先（见下面），那本来
+    // 就是本队列内的位置。
+    const localIndex = pendingJobs()
+      .filter((entry) => storedProvider(entry.provider) === provider)
+      .indexOf(job)
     return {
       id: job.id,
       kind: job.kind,
       status: job.status,
       label: job.label,
+      // Which of the two services this task belongs to. It is decided at submit
+      // time and never follows the setting afterwards, so the panel can label a
+      // running task with the queue it is really on.
+      provider,
+      providerLabel: providerProfile(provider).label,
       createdAt: job.createdAt,
       startedAt: job.startedAt || null,
       finishedAt: job.finishedAt || null,
       elapsedSeconds: job.startedAt
         ? Math.round(((job.finishedAt || now) - job.startedAt) / 1000)
         : 0,
+      // What the service itself says it has been running (Qwen reports this and
+      // no percentage). 0 while the service has not said anything yet.
+      modelSeconds: Number(job.modelSeconds) || 0,
       waitedSeconds: Math.round((now - job.createdAt) / 1000),
       queuePosition: job.queuePosition || (localIndex >= 0 ? localIndex + 1 : 0),
-      percent: job.percent ?? 0,
+      // `null` is a real answer here: Qwen-Image-2.1 does not report a
+      // percentage at all. Turning it into 0 would make the panel claim the task
+      // had not started. H3-Image does report one, and keeps the old `0` until
+      // its first status read arrives, so nothing about that service changes.
+      percent: typeof job.percent === 'number' ? job.percent : providerProfile(provider).progressPercent ? 0 : null,
       etaSeconds: job.etaSeconds || 0,
       remoteId: job.remoteId || '',
       remoteStatus: job.remoteStatus || '',
@@ -1772,7 +2023,10 @@ export function apply(ctx, config) {
       // it holds a multipart body and request headers.
       retryable: job.status === 'failed' && Boolean(job.submit && job.submit.kind === 'queue'),
       refUrls: taskRefUrls(job),
-      mode: cfg.imageApiMode,
+      // 这条任务自己是怎么走的：Qwen 永远排队，哪怕设置里选着直连。
+      mode: effectiveMode(provider),
+      // 要求的尺寸在 `request.size`；这里是服务端真的出了多大，取不到就是空串。
+      actualSize: actualSizeOf(job),
       request: job.request,
       items: job.items || [],
       error: job.error || '',
@@ -1813,6 +2067,10 @@ export function apply(ctx, config) {
           id: job.id,
           kind: job.kind,
           label: job.label,
+          // 归属也要活过重启：恢复后的轮询必须回到这条任务自己那套队列上，
+          // 而不是按此时设置里的地址去问。
+          provider: storedProvider(job.provider),
+          baseUrl: job.baseUrl || queueBaseFor(job.provider),
           createdAt: job.createdAt,
           status: job.status,
           request: job.request,
@@ -1866,6 +2124,10 @@ export function apply(ctx, config) {
         id: saved.id,
         kind: saved.kind === 'image2image' ? 'image2image' : 'text2image',
         label: String(saved.label || ''),
+        // A snapshot written before the second service existed carries neither:
+        // it can only have been H3-Image, and its address was the one saved then.
+        provider: storedProvider(saved.provider),
+        baseUrl: String(saved.baseUrl || '') || queueBaseFor(saved.provider),
         createdAt: Number(saved.createdAt) || Date.now(),
         status: 'queued',
         request: saved.request && typeof saved.request === 'object' ? saved.request : {},
@@ -1902,8 +2164,10 @@ export function apply(ctx, config) {
   }
 
   /** A task the queue still owns. A queued one can be cancelled, a running one cannot. */
-  async function cancelQueueJob(remoteId) {
-    const res = await requestQueue('POST', `/v1/images/jobs/${encodeURIComponent(remoteId)}/cancel`, {
+  async function cancelQueueJob(job) {
+    const res = await requestQueue('POST', `/v1/images/jobs/${encodeURIComponent(job.remoteId)}/cancel`, {
+      baseUrl: job.baseUrl,
+      provider: job.provider,
       timeoutMs: QUEUE.statusTimeoutMs,
     })
     if (res.status >= 200 && res.status < 300) return true
@@ -1927,13 +2191,20 @@ export function apply(ctx, config) {
       // 精修存下来的就是用户原话，所以「填回面板」直接读这一个字段就够：
       // 不必另存一份 note，也不必分辨哪句是用户写的、哪句是拼出来的。
       prompt: String(request.prompt || ''),
+      // `size` 是要求的尺寸（填回面板用），`actualSize` 是服务端真的出的尺寸。
       size: String(request.size || ''),
+      actualSize: actualSizeOf(job),
       count: Number(request.batch) || items.length || 1,
       error: job.error || '',
       resultNames: items.map((item) => String(item && item.name ? item.name : '')).filter(Boolean),
       referenceFiles: Array.isArray(job.taskRefFiles) ? job.taskRefFiles.slice() : [],
       remoteId: job.remoteId || '',
-      percent: Number.isFinite(job.percent) ? job.percent : 0,
+      // 这条任务是在哪套服务上做的：记录要能自己说清归属，重启后继续取回
+      // 时按它自己的地址去问，而不是按那一刻的设置。
+      provider: storedProvider(job.provider),
+      baseUrl: job.baseUrl || queueBaseFor(job.provider),
+      // Qwen 不给百分比，`null` 必须原样留下：写成 0 就成了「还没开始」。
+      percent: Number.isFinite(job.percent) ? job.percent : providerProfile(job.provider).progressPercent ? 0 : null,
     }
   }
 
@@ -2128,10 +2399,14 @@ export function apply(ctx, config) {
       id,
       kind: record && record.kind === 'image2image' ? 'image2image' : 'text2image',
       label: (record && record.label) || '',
+      // 继续取回也要回到原来那套队列：记录里写着它在哪做的，就按那个地址问。
+      provider: storedProvider(record && record.provider),
+      baseUrl: String((record && record.baseUrl) || '') || queueBaseFor(record && record.provider),
       createdAt: Number(record && record.createdAt) || Date.now(),
       request,
       taskRefFiles: Array.isArray(record && record.referenceFiles) ? record.referenceFiles.slice() : [],
     }
+    if (!job.baseUrl) job.baseUrl = queueBaseFor(job.provider)
 
     job.status = 'queued'
     job.remoteId = remoteId
@@ -2195,13 +2470,25 @@ export function apply(ctx, config) {
       kind: record.kind === 'image2image' ? 'image2image' : 'text2image',
       status: isTerminalStatus(record.status) ? record.status : 'failed',
       label: String(record.label || ''),
+      // A record says which service made it; an older one only knew H3-Image.
+      provider: storedProvider(record.provider),
+      providerLabel: providerProfile(record.provider).label,
+      // 记录里存了服务端回报的尺寸就给，没存（老记录）就是空串，不猜。
+      actualSize: String(record.actualSize || ''),
       createdAt: Number(record.createdAt) || 0,
       startedAt: null,
       finishedAt: Number(record.finishedAt) || null,
       elapsedSeconds: 0,
+      modelSeconds: 0,
       waitedSeconds: 0,
       queuePosition: 0,
-      percent: Number(record.percent) || 0,
+      // Qwen writes no percentage; a record from it must not read as 0 %.
+      percent:
+        typeof record.percent === 'number' && Number.isFinite(record.percent)
+          ? record.percent
+          : providerProfile(record.provider).progressPercent
+            ? 0
+            : null,
       etaSeconds: 0,
       remoteId: String(record.remoteId || ''),
       remoteStatus: '',
@@ -2217,7 +2504,7 @@ export function apply(ctx, config) {
         .map((name) => /^ref-(\d+)\.png$/.exec(String(name)))
         .filter(Boolean)
         .map((match) => `${cfg.routePrefix}/taskref/${encodeURIComponent(String(record.id))}/${match[1]}`),
-      mode: cfg.imageApiMode,
+      mode: effectiveMode(record.provider),
       request: {
         mode: record.kind,
         prompt: String(record.prompt || ''),
@@ -2311,10 +2598,13 @@ export function apply(ctx, config) {
   async function readBack(job) {
     let state
     try {
-      state = await fetchQueueJob(job.remoteId)
+      state = await fetchQueueJob(job)
       job.statusFailures = 0
     } catch (error) {
-      if (error.gone) return finishJob(job, 'failed', `队列里查不到这个任务了：${error.message}`)
+      if (error.gone) {
+        // 服务名与地址已经在消息里了，这里不再叠一层「队列里查不到」。
+        return finishJob(job, 'failed', error.message || `${providerProfile(job.provider).label} 队列里查不到这个任务了`)
+      }
       job.statusFailures = (job.statusFailures || 0) + 1
       // This is a connection budget, not a task deadline: the task itself is
       // fine, we just cannot see it. Giving up on the *record* here was the bug —
@@ -2333,8 +2623,14 @@ export function apply(ctx, config) {
     const progress = state.progress && typeof state.progress === 'object' ? state.progress : {}
     const status = String(state.status || '')
     job.remoteStatus = status
-    job.percent = clampInt(progress.percent, 0, 100, 0)
+    // Qwen answers `progress.percent: null`; that stays `null` so the panel shows
+    // elapsed seconds and queue position instead of a bar that is stuck at 0 %.
+    job.percent = percentFrom(progress)
     job.etaSeconds = Math.max(0, Math.round(Number(progress.eta_seconds) || 0))
+    // Qwen reports how long the model has been running, which is the only honest
+    // number it has; kept apart from `elapsedSeconds`, which counts our own wait.
+    const modelSeconds = Number(progress.elapsed_seconds)
+    job.modelSeconds = Number.isFinite(modelSeconds) && modelSeconds >= 0 ? Math.round(modelSeconds) : 0
     const ahead = Number(progress.queue_position)
     job.queuePosition = status === 'queued' && Number.isFinite(ahead) && ahead > 0 ? Math.round(ahead) : 0
 
@@ -2357,7 +2653,7 @@ export function apply(ctx, config) {
   async function abandonJob(job) {
     if (job.remoteId && job.remoteStatus !== 'running') {
       try {
-        await cancelQueueJob(job.remoteId)
+        await cancelQueueJob(job)
       } catch {
         /* the deadline already decided; a failed cancel must not mask it */
       }
@@ -2383,18 +2679,30 @@ export function apply(ctx, config) {
   function submitFailureNote(job, error) {
     const seconds = Math.max(1, Math.round((Date.now() - submitPhaseStart(job)) / 1000))
     const tries = Math.max(1, Number(job.attempts) || 1)
-    return `${seconds} 秒内试了 ${tries} 次都没能提交到队列服务：${error.message}`
+    return `${seconds} 秒内试了 ${tries} 次都没能提交到队列服务（${providerProfile(job.provider).label}）：${error.message}`
   }
 
-  /** Re-submit with the same Idempotency-Key so a retry cannot produce a second image. */
+  /**
+   * Re-submit with the same Idempotency-Key so a retry cannot produce a second image.
+   *
+   * Which tasks are sent here is per task, not per setting: a Qwen-Image-2.1 task
+   * has no other road than the queue, so `sync` in the settings must not park it
+   * forever. H3-Image tasks keep the old rule — switching to the direct call
+   * pauses the ones still waiting to be submitted.
+   */
   async function submitPending() {
-    const pending = pendingJobs()
+    const pending = pendingJobs().filter((job) => storedProvider(job.provider) === 'qwen' || cfg.imageApiMode === 'queue')
     if (pending.length === 0) return
-    let slots = Math.max(0, QUEUE.maxPending - inflightJobs().length)
+    // 本地能同时跟进几个也是按套服务算的：两条队列互不相干，一条的本地名额
+    // 满了不该让另一条也跟着等。刚提交出去的任务已经带 remoteId，会立刻被
+    // `inflightJobs` 数进去，所以这里不必再自己减。
+    const slotsFor = (id) =>
+      Math.max(0, QUEUE.maxPending - inflightJobs().filter((entry) => storedProvider(entry.provider) === id).length)
     for (const job of pending) {
       if (job.status !== 'queued') continue
-      if (slots <= 0) {
-        job.note = `本地最多同时跟进 ${QUEUE.maxPending} 个任务，等前面的完成`
+      const providerId = storedProvider(job.provider)
+      if (slotsFor(providerId) <= 0) {
+        job.note = `${providerProfile(providerId).label} 本地最多同时跟进 ${QUEUE.maxPending} 个任务，等前面的完成`
         continue
       }
       // A queued task has no deadline to miss: this can only stop a direct call,
@@ -2407,7 +2715,6 @@ export function apply(ctx, config) {
       // The first try is what starts the clock: waiting for a local slot is not
       // the user's network being down, so it must not spend the budget.
       if (!job.submitStartedAt) job.submitStartedAt = Date.now()
-      slots -= 1
       try {
         const accepted = await submitQueueJob(job)
         job.remoteId = String(accepted.id)
@@ -2422,7 +2729,7 @@ export function apply(ctx, config) {
         if (job.cancelRequested) {
           let stopped = false
           try {
-            stopped = await cancelQueueJob(job.remoteId)
+            stopped = await cancelQueueJob(job)
           } catch {
             /* the local cancel already happened; nothing else to do */
           }
@@ -2479,12 +2786,17 @@ export function apply(ctx, config) {
     job.blocking = true
     job.startedAt = Date.now()
     try {
-      const response = await postImageService(job.submit.path, { body: job.submit.body, headers: job.submit.headers }, cfg.imageTimeoutMs)
+      const response = await postImageService(
+        job.submit.path,
+        { body: job.submit.body, headers: job.submit.headers },
+        cfg.imageTimeoutMs,
+        { baseUrl: job.baseUrl, provider: job.provider },
+      )
       // A blocking call cannot be interrupted, so the image was generated
       // anyway. Cancelling only ended the user's wait; the picture is still
       // theirs, so it is saved like any other result.
       if (job.cancelRequested) job.stoppedWaiting = true
-      const result = await collectItems(response, job.submit.request, job.id)
+      const result = await collectItems(response, job.submit.request, job.id, job.baseUrl, job.provider)
       job.items = result.items
       job.savedTo = result.savedTo
       finishJob(job, 'done', '')
@@ -2517,7 +2829,9 @@ export function apply(ctx, config) {
           if (expired && (job.status === 'queued' || job.status === 'running')) await abandonJob(job)
         }),
       )
-      if (cfg.imageApiMode === 'queue') await submitPending()
+      // Qwen tasks reach here even in `sync` mode (the queue is their only road),
+      // so the filter lives in `submitPending`, per task, not here.
+      await submitPending()
       lastQueueError = ''
     } catch (error) {
       lastQueueError = error.message || String(error)
@@ -2528,6 +2842,13 @@ export function apply(ctx, config) {
   }
 
   function enqueueJob(job) {
+    // 归属在这里定死：provider 决定队列地址与模型号，之后这条任务一直用它自己
+    // 那一份。用户中途换服务，在跑的这条不会打到另一套队列上。
+    if (!job.provider) job.provider = cfg.imageProvider
+    job.provider = storedProvider(job.provider)
+    if (!job.baseUrl) {
+      job.baseUrl = job.submit && job.submit.kind === 'sync' ? cfg.imageSyncBaseUrl : queueBaseFor(job.provider)
+    }
     jobs.set(job.id, job)
     if (job.submit && job.submit.kind === 'sync') {
       void runBlockingJob(job)
@@ -2566,6 +2887,12 @@ export function apply(ctx, config) {
       kind: source.kind,
       status: 'queued',
       label: source.label,
+      // A retry is the same request to the same service, so it keeps the
+      // provider — but the *address* is resolved again on purpose: the usual
+      // reason a submit failed is that the address was wrong, and the user is
+      // pressing 重试 precisely because it is right now.
+      provider: storedProvider(source.provider),
+      baseUrl: queueBaseFor(source.provider),
       createdAt: now,
       // A retry is a new wait with a new budget, not the leftovers of the old one.
       submitStartedAt: now,
@@ -2589,22 +2916,27 @@ export function apply(ctx, config) {
     const template = body?.template && typeof body.template === 'object' ? body.template : null
     const typed = String(body?.prompt || '').trim()
     if (!template && !typed) throw new HttpError(400, '请先写提示词')
+    // 一次请求可以指定这次交给哪套服务（面板切换用）；不带就用设置里的。
+    const provider = resolveProvider(body?.provider, cfg.imageProvider)
+    const profile = providerProfile(provider)
+    const mode = effectiveMode(provider)
     const conservative = normalizeSize(body?.size, false)
-    const caps = await probeImageService().catch(() => null)
+    const caps = await probeProvider(provider).catch(() => null)
     const bounds = caps && caps.allow4k ? normalizeSize(body?.size, true) : conservative
     const prompt = template ? composeTextPrompt({ template, size: bounds.size }) : typed
-    const batch = clampInt(body?.n, 1, IMAGE_LIMITS.maxBatch, 1)
+    // 每套服务能出几张是它自己的规矩：H3-Image 最多 2 张，Qwen-Image-2.1 只有 1 张。
+    const batch = clampInt(body?.n, 1, profile.maxBatch, 1)
     const seed = parsePositiveInt(body?.seed, undefined)
 
     const payload = {
-      model: 'minimax-h3-image',
+      model: profile.model,
       prompt,
       size: bounds.size,
       n: batch,
     }
     // The queue always answers with its own result URL; only the blocking
     // service still honours `response_format`.
-    if (cfg.imageApiMode !== 'queue') payload.response_format = 'url'
+    if (mode !== 'queue') payload.response_format = 'url'
     if (seed !== undefined) payload.seed = seed
 
     const id = newJobId()
@@ -2614,12 +2946,14 @@ export function apply(ctx, config) {
       kind: 'text2image',
       status: 'queued',
       label: prompt.slice(0, 40),
+      provider,
+      baseUrl: mode === 'queue' ? queueBaseFor(provider) : cfg.imageSyncBaseUrl,
       createdAt: Date.now(),
       idemKey,
       request: { mode: 'text2image', prompt, size: bounds.size, batch, seed: seed ?? null },
     }
 
-    if (cfg.imageApiMode === 'queue') {
+    if (mode === 'queue') {
       job.submit = {
         kind: 'queue',
         path: '/v1/images/jobs',
@@ -2642,18 +2976,26 @@ export function apply(ctx, config) {
   }
 
   async function runEdit(body) {
+    // 精修同样可以指定这次交给哪套服务；不带就用设置里的。
+    const provider = resolveProvider(body?.provider, cfg.imageProvider)
+    const profile = providerProfile(provider)
+    const mode = effectiveMode(provider)
     const refs = usableRefs(body?.refs)
     // 三件在提交前就该拒掉的事——没有图、两张以上的图、没写要改什么——都由
     // composeEditPrompt 一处判断，免得两条分支各拒一半。
     const composed = composeEditPrompt({ refs, prompt: body?.prompt, note: body?.note })
 
     const conservative = normalizeSize(body?.size, false)
-    const caps = await probeImageService().catch(() => null)
+    const caps = await probeProvider(provider).catch(() => null)
     const bounds = caps && caps.allow4k ? normalizeSize(body?.size, true) : conservative
     const seed = parsePositiveInt(body?.seed, undefined)
 
+    // 参考图张数按这套服务的上限夹取：Qwen-Image-2.1 只收一张。精修本来就只
+    // 处理一张，两条规矩在这里指向同一个数；写成夹取是为了将来放宽精修时，
+    // 不会悄悄把第二张发给只认一张的服务。
+    const referenceCap = Math.min(profile.maxReferences, MAX_EDIT_REFERENCES)
     // Decode once at submit time; the queue must not keep the request object alive.
-    const images = refs.map((ref) => decodeDataUrl(ref.dataUrl))
+    const images = refs.slice(0, referenceCap).map((ref) => decodeDataUrl(ref.dataUrl))
 
     const id = newJobId()
     const idemKey = `glow-${id}`
@@ -2662,6 +3004,8 @@ export function apply(ctx, config) {
       kind: 'image2image',
       status: 'queued',
       label: composed.prompt.slice(0, 36),
+      provider,
+      baseUrl: mode === 'queue' ? queueBaseFor(provider) : cfg.imageSyncBaseUrl,
       createdAt: Date.now(),
       idemKey,
       // The bytes stay in memory for the gallery copies, and are written to
@@ -2681,7 +3025,7 @@ export function apply(ctx, config) {
     }
 
     const fields = { prompt: composed.prompt, size: bounds.size }
-    if (cfg.imageApiMode !== 'queue') fields.response_format = 'url'
+    if (mode !== 'queue') fields.response_format = 'url'
     if (seed !== undefined) fields.seed = String(seed)
     const multipart = buildMultipart(
       fields,
@@ -2695,7 +3039,7 @@ export function apply(ctx, config) {
       })),
     )
 
-    if (cfg.imageApiMode === 'queue') {
+    if (mode === 'queue') {
       job.submit = {
         kind: 'queue',
         path: '/v1/images/jobs/edits',
@@ -2949,9 +3293,12 @@ export function apply(ctx, config) {
       if (sub === 'capabilities') {
         const image = await probeImageService().catch((e) => ({
           ok: false,
-          mode: cfg.imageApiMode,
+          mode: effectiveMode(),
           error: e.message,
         }))
+        // 两套队列各自探活、各自超时：一条挂了只能是它自己那格显示不可用，
+        // 不能把整个接口拖住，也不能让另一条跟着变红。
+        const queues = await probeQueues()
         sendJson(res, 200, {
           image,
           limits: IMAGE_LIMITS,
@@ -2961,6 +3308,11 @@ export function apply(ctx, config) {
           running: activeJobs().length > 0,
           fixed: { steps: IMAGE_LIMITS.steps, guidance: IMAGE_LIMITS.guidance, negativePrompt: 'ignored' },
           mode: cfg.imageApiMode,
+          // 当前生效的是哪套服务，以及两套各自的能力与地址。
+          provider: cfg.imageProvider,
+          providerLabel: providerProfile(cfg.imageProvider).label,
+          providers: providerList(queues),
+          queues,
           baseUrls: { image: cfg.imageBaseUrl, sync: cfg.imageSyncBaseUrl },
           queuePolicy: { pollIntervalMs: QUEUE.pollIntervalMs, maxPending: QUEUE.maxPending, retentionDays: QUEUE.retentionDays },
           lastBusyNote,
@@ -2983,6 +3335,11 @@ export function apply(ctx, config) {
         sendJson(res, 200, {
           items: result.items.map((meta) => ({
             ...meta,
+            // 老旁车没有归属，读的时候按 H3-Image 归一：画廊的「按这张的参数
+            // 重做」要还原当时那一套，猜错会把它发到另一套服务上。
+            provider: storedProvider(meta.provider),
+            // 形状固定：没有实际尺寸就是空串，界面不用再分辨 undefined。
+            actualSize: String(meta.actualSize || ''),
             fileUrl: `${prefix}/file/${encodeURIComponent(meta.name)}`,
           })),
           counts: result.counts,
@@ -3078,23 +3435,31 @@ export function apply(ctx, config) {
         stored = {}
         cfg = buildConfig()
         outputDir = resolveOutputDir()
+        // 回到缺省地址了，两条队列的探活结果也就过期了。
+        queueProbeCache = { at: 0, value: null }
         sendJson(res, 200, publicSettings())
         return
       }
       if (sub === 'settings/test') {
         const body = await readJsonBody(req)
-        const mode = resolveMode(body?.imageApiMode, cfg.imageApiMode)
+        const provider = resolveProvider(body?.imageProvider, cfg.imageProvider)
+        // 模式仍是那两个值之一（非法值照旧在这里拒掉）；Qwen 只有队列，面板上
+        // 选着「直连」也按队列探——这就是它真实的走法，也不该改用户的设置。
+        const asked = resolveMode(body?.imageApiMode, cfg.imageApiMode)
+        const mode = storedProvider(provider) === 'qwen' ? 'queue' : asked
         const imageUrl = normalizeServiceUrl(body?.imageBaseUrl, cfg.imageBaseUrl)
+        const qwenUrl = normalizeServiceUrl(body?.imageQwenBaseUrl, cfg.imageQwenBaseUrl)
         const syncUrl = normalizeServiceUrl(body?.imageSyncBaseUrl, cfg.imageSyncBaseUrl)
-        // Probe the address the chosen mode will actually use, not the other one.
-        const image = await probeImageService(mode === 'sync' ? syncUrl : imageUrl, mode, syncUrl).catch((error) => ({
+        // Probe the address the chosen provider and mode will actually use.
+        const target = mode === 'sync' ? syncUrl : storedProvider(provider) === 'qwen' ? qwenUrl : imageUrl
+        const image = await probeImageService(target, mode, syncUrl).catch((error) => ({
           ok: false,
           mode,
           error: error.message,
         }))
         sendJson(res, 200, {
           image,
-          tested: { mode, imageBaseUrl: imageUrl, imageSyncBaseUrl: syncUrl },
+          tested: { provider, mode, imageBaseUrl: imageUrl, imageQwenBaseUrl: qwenUrl, imageSyncBaseUrl: syncUrl },
         })
         return
       }
@@ -3156,7 +3521,7 @@ export function apply(ctx, config) {
         }
         let canceled = false
         try {
-          canceled = await cancelQueueJob(job.remoteId)
+          canceled = await cancelQueueJob(job)
         } catch (error) {
           job.cancelRequested = false
           throw new HttpError(502, `取消没成功：${error.message}`)
@@ -3388,6 +3753,11 @@ export const __test = {
   resolveSettings,
   migrateSettings,
   ratioLabel,
+  // 两套服务的固定档案与设置白名单：断言直接按它们算，不再另抄一份数字。
+  IMAGE_PROVIDERS,
+  EDITABLE_FIELDS,
+  resolveProvider,
+  percentFrom,
   // 导出/导入文件的格式与校验：两边都不碰磁盘，所以能在断言里逐字节比较。
   buildConfigExport,
   applyConfigImport,

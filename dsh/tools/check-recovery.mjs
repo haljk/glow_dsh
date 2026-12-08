@@ -298,6 +298,14 @@ statusScript = 'queued'
 response = await call('/edit', { refs, note: '换个背景', size: '1024x1024' })
 const queuedJob = response.json?.job?.id
 const beforeQueued = await galleryCount()
+// 提交是异步的：机器忙时这一拍取消可能赶在任务真正到达队列之前，
+// 那种取消走的是「本地丢弃」分支，状态不一定是 canceled。先等它拿到
+// 服务端任务号再取消，测的才是「排队中取消」本身。
+const submittedJob = await waitFor(async () => {
+  const job = await findJob(queuedJob)
+  return job && job.remoteId ? job : null
+}, 5000)
+check('取消前任务已提交到队列', Boolean(submittedJob), String(submittedJob && submittedJob.remoteId))
 cancelAnswers = 'accepted'
 response = await call('/jobs/cancel', { id: queuedJob })
 check('排队中取消是真取消', response.json?.canceled === true, response.text)

@@ -486,19 +486,45 @@ globalThis.createImageBitmap = async (blob) => {
 /**
  * The panel polls on an interval; nothing here should depend on wall-clock
  * time, so timers are neutralised. Promises alone drive state.
+ *
+ * The callbacks are kept, not dropped: one assertion needs to fire the panel's
+ * own 2.5 s tick by hand, to prove the two queues ride along with the poll that
+ * already existed instead of a second, dedicated queue timer.
  */
 let timerId = 0
-globalThis.setInterval = () => {
+const intervalFns = []
+globalThis.setInterval = (fn) => {
   timerId += 1
+  if (typeof fn === 'function') intervalFns.push(fn)
   return timerId
 }
 globalThis.clearInterval = () => {}
 
 // --------------------------------------------------------------- fake backend
 
+/**
+ * 和宿主同一份 capabilities 契约：两个服务（provider + providers）、两套队列
+ * （queues），原来的 limits / 地址照旧还在——尺寸上限与 32 对齐仍然只从那里取。
+ * 这里的数字是**假后端的**，正好用来证明界面没有把 2 / 1 写死在自己的代码里。
+ */
 const CAPABILITIES = {
   status: 200,
   body: {
+    provider: 'h3',
+    providers: [
+      {
+        id: 'h3', label: 'H3-Image', queueBaseUrl: 'http://127.0.0.1:9742', model: 'h3-image',
+        maxBatch: 2, maxReferences: 1, progressPercent: true, available: true,
+      },
+      {
+        id: 'qwen', label: 'Qwen-Image-2.1', queueBaseUrl: 'http://127.0.0.1:9745', model: 'qwen-image-2.1',
+        maxBatch: 1, maxReferences: 1, progressPercent: false, available: true,
+      },
+    ],
+    queues: {
+      h3: { ok: true, queued: 0, running: 0, model: 'h3-image', baseUrl: 'http://127.0.0.1:9742' },
+      qwen: { ok: true, queued: 2, running: 1, model: 'qwen-image-2.1', baseUrl: 'http://127.0.0.1:9745' },
+    },
     image: { ok: true, mode: 'queue', maxEdge: 2048, multipleOf: 32 },
     imageTimeoutMs: 1800000,
   },
@@ -507,6 +533,8 @@ const SETTINGS = {
   status: 200,
   body: {
     settings: {
+      imageProvider: 'h3',
+      imageQwenBaseUrl: 'http://127.0.0.1:9745',
       imageApiMode: 'queue',
       imageBaseUrl: 'http://127.0.0.1:9742',
       imageSyncBaseUrl: 'http://127.0.0.1:9741',
@@ -515,6 +543,7 @@ const SETTINGS = {
       keepReferenceCopies: true,
     },
     defaults: {
+      imageQwenBaseUrl: 'http://127.0.0.1:9745',
       imageBaseUrl: 'http://127.0.0.1:9742',
       imageSyncBaseUrl: 'http://127.0.0.1:9741',
     },
@@ -524,7 +553,17 @@ const PRESETS = { status: 200, body: { presets: [], roles: [] } }
 const JOBS = { status: 200, body: { active: [], recent: [] } }
 
 /**
- * 一份导出文件，和 Host 组装的那份同形：6 项设置 + 两条常用提示词（不带 id）。
+ * 设置的白名单：面板存下去的那一份必须**正好**是这几项。写完改一项只改这里，
+ * 断言不会因为"写死 6 项"而把新增的两项当成多出来的键。
+ */
+const SETTING_KEYS = [
+  'imageProvider', 'imageQwenBaseUrl',
+  'imageApiMode', 'imageBaseUrl', 'imageSyncBaseUrl',
+  'outputDir', 'imageTimeoutMs', 'keepReferenceCopies',
+]
+
+/**
+ * 一份导出文件，和 Host 组装的那份同形：8 项设置 + 两条常用提示词（不带 id）。
  * 导出按钮拿到它之后必须原样写成文件，一个字段都不能自己补或删。
  */
 const CONFIG_EXPORT = {
@@ -535,6 +574,8 @@ const CONFIG_EXPORT = {
     exportedAt: '2026-12-03T19:05:00.000Z',
     source: 'dsh',
     settings: {
+      imageProvider: 'h3',
+      imageQwenBaseUrl: 'http://127.0.0.1:9745',
       imageApiMode: 'queue',
       imageBaseUrl: 'http://100.99.63.62:9742',
       imageSyncBaseUrl: 'http://100.99.63.62:9741',
@@ -680,8 +721,24 @@ globalThis.fetch = async (url, init) => {
     reply = replies.favorites
   } else if (target.startsWith('/api/glow/capabilities')) {
     reply = CAPABILITIES
+  } else if (target.startsWith('/api/glow/settings/test')) {
+    // 测试连接：说清楚"哪台连上了"，界面就靠这句话回话。
+    reply = { status: 200, body: { image: { ok: true, error: '', baseUrl: 'http://127.0.0.1:9745' } } }
   } else if (target.startsWith('/api/glow/settings')) {
-    reply = SETTINGS
+    // 宿主存下来之后回的就是存下去的那一份。这里照同一个口径回话，于是
+    // "面板里切了服务 → 设置里存住了 → 再读一次还是它"可以真的被走一遍。
+    if (method === 'POST' && init && init.body) {
+      const sent = JSON.parse(String(init.body))
+      reply = {
+        status: 200,
+        body: {
+          settings: Object.assign({}, SETTINGS.body.settings, sent),
+          defaults: SETTINGS.body.defaults,
+        },
+      }
+    } else {
+      reply = SETTINGS
+    }
   } else if (target.startsWith('/api/glow/config/export')) {
     reply = CONFIG_EXPORT
   } else if (target.startsWith('/api/glow/config/import')) {
@@ -4516,13 +4573,14 @@ check(
   JSON.stringify(savedSettings && savedSettings.body),
 )
 check(
-  '保存的正文就是面板上那 6 项',
+  '保存的正文就是面板上那 8 项（按白名单长度，不写死数字）',
   Boolean(savedSettings) &&
-    Object.keys(savedSettings.body).sort().join(',') ===
-      ['imageApiMode', 'imageBaseUrl', 'imageSyncBaseUrl', 'imageTimeoutMs', 'keepReferenceCopies', 'outputDir']
-        .sort()
-        .join(','),
-  JSON.stringify(savedSettings && Object.keys(savedSettings.body).sort()),
+    Object.keys(savedSettings.body).length === SETTING_KEYS.length &&
+    Object.keys(savedSettings.body).sort().join(',') === SETTING_KEYS.slice().sort().join(','),
+  JSON.stringify({
+    got: savedSettings && Object.keys(savedSettings.body).sort(),
+    want: SETTING_KEYS.slice().sort(),
+  }),
 )
 check(
   '「配置」区块在现有设置项之后、重新检查服务之前',
@@ -4561,11 +4619,13 @@ check(
 const exportedText = lastDownloadText()
 check('导出的文件是两空格缩进', exportedText.startsWith('{\n  "format": "glow-config"'), exportedText.slice(0, 40))
 check(
-  '导出的文件带着 6 项设置',
+  '导出的文件带着 8 项设置（含两个服务）',
   exportedText.includes('"settings": {') &&
     exportedText.includes('"imageBaseUrl": "http://100.99.63.62:9742"') &&
+    exportedText.includes('"imageProvider": "h3"') &&
+    exportedText.includes('"imageQwenBaseUrl": "http://127.0.0.1:9745"') &&
     exportedText.includes('"keepReferenceCopies": true'),
-  exportedText.slice(0, 160),
+  exportedText.slice(0, 200),
 )
 check(
   '导出的文件里没有 LLM 三项',
@@ -4599,8 +4659,8 @@ if (confirmCover) confirmCover.props.onClick()
 cfgTree = paint()
 check('点「确认覆盖」还没有发导入请求', importPosts().length === importPostsBefore, String(importPosts().length - importPostsBefore))
 check(
-  '二次确认写明会覆盖本机 6 项配置与 2 条常用提示词',
-  textOf(cfgTree).includes('会覆盖本机 6 项配置与 2 条常用提示词'),
+  '二次确认写明会覆盖本机 8 项配置与 2 条常用提示词',
+  textOf(cfgTree).includes('会覆盖本机 ' + SETTING_KEYS.length + ' 项配置与 2 条常用提示词'),
   textOf(cfgTree).slice(0, 320),
 )
 const importDialog = dialogOf(cfgTree, 'glow-config-import-title')
@@ -4617,7 +4677,7 @@ check(
 if (importButtons[0]) importButtons[0].props.onClick()
 cfgTree = paint()
 check('点「不导入」仍然没有发请求', importPosts().length === importPostsBefore)
-check('点「不导入」确认对话框关掉', !textOf(cfgTree).includes('会覆盖本机 6 项配置'), textOf(cfgTree).slice(0, 260))
+check('点「不导入」确认对话框关掉', !textOf(cfgTree).includes('会覆盖本机 ' + SETTING_KEYS.length + ' 项配置'), textOf(cfgTree).slice(0, 260))
 check('点「不导入」预览还在，可以再想一次', textOf(cfgTree).includes('要导入的文件：'))
 
 const settingsReadsBefore = requests.filter((url) => url === '/api/glow/settings').length
@@ -4680,7 +4740,7 @@ if (coverMany) coverMany.props.onClick()
 cfgTree = paint()
 check(
   '二次确认说的是会进来的 10 条，不是文件里的 13 条',
-  textOf(cfgTree).includes('会覆盖本机 6 项配置与 10 条常用提示词'),
+  textOf(cfgTree).includes('会覆盖本机 ' + SETTING_KEYS.length + ' 项配置与 10 条常用提示词'),
   textOf(cfgTree).slice(0, 340),
 )
 check(
@@ -4753,6 +4813,759 @@ CONFIG_IMPORT = {
   status: 200,
   body: { ok: true, settings: CONFIG_EXPORT.body.settings, favorites: { count: 2, truncated: 0 } },
 }
+
+// ---------------------------------------------- 图像服务：两个服务、两套队列
+//
+// 这一段管的是"一台还是两台"。宿主按 capabilities 同时报两个服务（h3 / qwen）和
+// 两套队列（queues），界面要能选、能当场切、切完上限跟着换、两套队列同屏看得见，
+// 并且把这次选择**写回设置**（不存 localStorage）。Qwen 只走队列、只报用时与排队
+// 位次，`percent` 是 null——null 不是 0，写成 0% 就是在说"没动"。
+//
+// 每一条都写明"把行为改回去哪条会红"，改回去跑一遍就知道断言不是空的。
+
+/** 服务选择用的胶囊（选中时文字前面带 ✓）。 */
+function chipOf(tree, label) {
+  return findAll(
+    tree,
+    (node) => node.type === 'button' &&
+      String(node.props.className || '').includes('mw-chip') &&
+      textOf(node).replace(/^✓\s*/, '') === label,
+  )[0]
+}
+
+/**
+ * 工作台里那一行服务选择（`.mw-provider`）。设置对话框里也有一组同名的胶囊，
+ * 所以查工作台时必须圈在这一行里——否则"工作台有没有服务选择"会被对话框里的
+ * 那两个胶囊冒充过去，断言就成了空的。
+ */
+function providerRowOf(tree) {
+  return findAll(tree, (node) => String(node.props.className || '').includes('mw-provider'))[0]
+}
+
+function providerChipOf(tree, label) {
+  const row = providerRowOf(tree)
+  return row ? chipOf(row, label) : undefined
+}
+
+/** 顶栏胶囊（任务 / 两套队列 / 连接），按整段文字找。 */
+function pillOf(tree, label) {
+  return findAll(
+    tree,
+    (node) => node.type === 'button' &&
+      String(node.props.className || '').includes('mw-pill') &&
+      textOf(node) === label,
+  )[0]
+}
+
+/** 找不到也不炸：让后面几条断言都能把自己的名字报出来。 */
+function propsOf(node) {
+  return (node && node.props) || {}
+}
+
+/** 「一次出几张」那组胶囊现在给了哪几个选项（去掉选中态的 ✓）。 */
+function batchLabels(tree) {
+  const group = findAll(
+    tree,
+    (node) => node.props.role === 'group' && node.props['aria-label'] === '一次出几张',
+  )[0]
+  if (!group) return []
+  return findAll(group, (node) => node.type === 'button').map((node) => textOf(node).replace(/^✓\s*/, ''))
+}
+
+/** 任务行里那根 <progress>。 */
+function progressOf(tree) {
+  return findAll(tree, (node) => node.type === 'progress')[0]
+}
+
+const settingsPosts = () => posts.filter((entry) => entry.url === '/api/glow/settings')
+
+// ---- ① 选择器渲染与切换：两个服务都在，点一下换过去，并且写回设置
+JOBS.body = { active: [], recent: [] }
+replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
+replies.favorites = { status: 200, body: { items: [] } }
+CAPABILITIES.body.queues.qwen.queued = 2
+CAPABILITIES.body.queues.qwen.running = 1
+
+let provTree = await mountText()
+check(
+  '工作台里有服务选择，两个服务都在（H3-Image / Qwen-Image-2.1）',
+  Boolean(providerChipOf(provTree, 'H3-Image')) && Boolean(providerChipOf(provTree, 'Qwen-Image-2.1')),
+  textOf(provTree).slice(0, 160),
+)
+// 改回去：把 providerRow 从布局里去掉，这条就红。
+check(
+  '默认选中设置里那一个（H3），选中态在 aria-pressed 上，不只靠颜色',
+  Boolean(providerChipOf(provTree, 'H3-Image')) &&
+    providerChipOf(provTree, 'H3-Image').props['aria-pressed'] === true &&
+    providerChipOf(provTree, 'Qwen-Image-2.1').props['aria-pressed'] === false,
+  JSON.stringify([
+    providerChipOf(provTree, 'H3-Image') && providerChipOf(provTree, 'H3-Image').props['aria-pressed'],
+    providerChipOf(provTree, 'Qwen-Image-2.1') && providerChipOf(provTree, 'Qwen-Image-2.1').props['aria-pressed'],
+  ]),
+)
+
+const settingsPostsBeforePick = settingsPosts().length
+const qwenChipInWorkbench = providerChipOf(provTree, 'Qwen-Image-2.1')
+if (qwenChipInWorkbench) qwenChipInWorkbench.props.onClick()
+await settle()
+provTree = paint()
+check(
+  '点一下就切到 Qwen（选中态跟着走）',
+  propsOf(providerChipOf(provTree, 'Qwen-Image-2.1'))['aria-pressed'] === true &&
+    propsOf(providerChipOf(provTree, 'H3-Image'))['aria-pressed'] === false,
+  textOf(provTree).slice(0, 160),
+)
+// 改回去：只 setProviderChoice 不 persistProvider，这条就红。
+check(
+  '切换写回了设置（POST /settings 带 imageProvider=qwen），不是只存在浏览器里',
+  settingsPosts().length === settingsPostsBeforePick + 1 &&
+    Boolean(lastPost('/api/glow/settings')) &&
+    lastPost('/api/glow/settings').body.imageProvider === 'qwen',
+  JSON.stringify(lastPost('/api/glow/settings') && lastPost('/api/glow/settings').body),
+)
+check(
+  '写回设置时也是整份 8 项，不会把别的设置清空',
+  Boolean(lastPost('/api/glow/settings')) &&
+    Object.keys(lastPost('/api/glow/settings').body).length === SETTING_KEYS.length &&
+    lastPost('/api/glow/settings').body.imageBaseUrl === 'http://127.0.0.1:9742',
+  JSON.stringify(lastPost('/api/glow/settings') && Object.keys(lastPost('/api/glow/settings').body)),
+)
+// Qwen 自己的口径直接来自 capabilities（不是界面写死的 1 张 / 1 张）。
+check(
+  '选中 Qwen 时写明它只走队列，并把上限摊开（一次 1 张、参考图最多 1 张）',
+  textOf(provTree).includes('Qwen 只走队列') && textOf(provTree).includes('一次 1 张、参考图最多 1 张'),
+  textOf(provTree).slice(0, 260),
+)
+
+// ---- ② 上限跟随：H3 能出 2 张，切到 Qwen 只剩 1 张，且已选的 2 张被收回去
+provTree = await mountText()
+check(
+  'H3 下「一次出几张」仍然有 1 张和 2 张（maxBatch＝2 来自 capabilities）',
+  JSON.stringify(batchLabels(provTree)) ===
+    JSON.stringify(['1 张', '2 张（更慢，但可以挑一张）']),
+  JSON.stringify(batchLabels(provTree)),
+)
+const twoChip = findAll(
+  provTree,
+  (node) => node.type === 'button' && textOf(node).replace(/^✓\s*/, '') === '2 张（更慢，但可以挑一张）',
+)[0]
+if (twoChip) twoChip.props.onClick()
+provTree = paint()
+check('选成 2 张，摘要里也是 2 张（说明下面不是白捡的）', sizeLineOf(provTree).includes('2 张'), sizeLineOf(provTree))
+
+providerChipOf(provTree, 'Qwen-Image-2.1').props.onClick()
+await settle()
+provTree = paint()
+// 改回去：把 items 写死成 1 张 / 2 张，这条就红（Qwen 的 maxBatch 是 1）。
+check(
+  '切到 Qwen 后「一次出几张」只剩 1 张（不再给出一个选不出来的 2 张）',
+  JSON.stringify(batchLabels(provTree)) === JSON.stringify(['1 张（这个服务一次只出 1 张）']),
+  JSON.stringify(batchLabels(provTree)),
+)
+// 改回去：去掉那个 setBatch 的收敛，这条就红——2 张会跟着提交一起发出去。
+check(
+  '切过去时已经选的 2 张被收成 1 张（否则会按旧上限发出去）',
+  sizeLineOf(provTree).includes('1 张') && !sizeLineOf(provTree).includes('2 张'),
+  sizeLineOf(provTree),
+)
+
+// ---- ③ 进度兼容 null：Qwen 报的 percent 是 null，不是 0
+JOBS.body = {
+  active: [{
+    id: 'qwen-run-1', status: 'running', percent: null,
+    // 宿主给的是 modelSeconds（Qwen 用它替代百分比），不是 elapsedSeconds：
+    // 界面必须读这个字段，改回去读 createdAt 现算就只能得到 0 秒。
+    modelSeconds: 105, queuePosition: 1, etaSeconds: 240,
+    note: '海边的日落', provider: 'qwen', createdAt: 1700000000000,
+  }],
+  recent: [],
+}
+provTree = await mount()
+const nullPercentRow = findAll(provTree, (node) => node.props.className === 'mw-job')[0]
+check(
+  '没有百分比时改说「已用 105 秒 · 本队列第 1 位」',
+  Boolean(nullPercentRow) &&
+    textOf(nullPercentRow).includes('已用 105 秒') &&
+    textOf(nullPercentRow).includes('本队列第 1 位'),
+  textOf(nullPercentRow),
+)
+// 改回去：percent 用 Number(job.percent)||0，这条就红（会写 0% 或 NaN%）。
+check(
+  '不写「0%」，也不写「NaN%」',
+  Boolean(nullPercentRow) &&
+    !textOf(nullPercentRow).includes('0%') &&
+    !textOf(provTree).includes('NaN'),
+  textOf(nullPercentRow),
+)
+// 改回去：progress 的 value 照旧传 0，这条就红（一条永远不动的空条）。
+check(
+  '进度条换成「不报百分比」的那一种：没有 value，读屏说清原因',
+  Boolean(progressOf(provTree)) &&
+    progressOf(provTree).props.value === undefined &&
+    String(progressOf(provTree).props['aria-label']).includes('不报百分比') &&
+    !String(progressOf(provTree).props['aria-label']).includes('0%'),
+  JSON.stringify(progressOf(provTree) && progressOf(provTree).props),
+)
+// 改回去：顶栏聚合照旧把 null 当 0 平均，这条就红（「1 个任务 · 0%」）。
+check(
+  '顶栏聚合把不报百分比的任务算成「进行中」，不是 0%',
+  textOf(provTree).includes('1 个任务 · 进行中'),
+  textOf(provTree).slice(0, 120),
+)
+
+// 有百分比时维持现状：37% 仍然照旧显示。
+JOBS.body = {
+  active: [{ id: 'h3-run-1', status: 'running', percent: 37, provider: 'h3', note: '窗台上的猫' }],
+  recent: [],
+}
+provTree = await mount()
+const percentRow = findAll(provTree, (node) => node.props.className === 'mw-job')[0]
+check(
+  '报了百分比的服务照旧显示「37%」',
+  Boolean(percentRow) && textOf(percentRow).includes('37%'),
+  textOf(percentRow),
+)
+check(
+  '有百分比时进度条仍然是真的值',
+  Boolean(progressOf(provTree)) && progressOf(provTree).props.value === 37,
+  JSON.stringify(progressOf(provTree) && progressOf(provTree).props),
+)
+check('有百分比时顶栏仍然算得出「1 个任务 · 37%」', textOf(provTree).includes('1 个任务 · 37%'), textOf(provTree).slice(0, 120))
+
+// ---- ④ 两套队列同屏：当前选中那套高亮，另一套淡出但仍可见可点
+JOBS.body = { active: [], recent: [] }
+CAPABILITIES.body.queues.h3 = { ok: true, queued: 0, running: 0, model: 'h3-image', baseUrl: 'http://127.0.0.1:9742' }
+CAPABILITIES.body.queues.qwen = { ok: true, queued: 2, running: 1, model: 'qwen-image-2.1', baseUrl: 'http://127.0.0.1:9745' }
+provTree = await mount()
+// 改回去：只画当前服务那一枚，这条就红。
+check(
+  '两套队列同屏：「H3 空闲 · 排队 0」和「Qwen 忙 · 排队 2」都在',
+  Boolean(pillOf(provTree, 'H3 空闲 · 排队 0')) && Boolean(pillOf(provTree, 'Qwen 忙 · 排队 2')),
+  textOf(provTree).slice(0, 200),
+)
+// 改回去：两枚都挂同一个类名，这条就红（分不出哪套是现在的）。
+check(
+  '当前这套高亮（on），另一套淡出（dim）但仍然是一枚可点的按钮',
+  String(propsOf(pillOf(provTree, 'H3 空闲 · 排队 0')).className || '').includes('on') &&
+    String(propsOf(pillOf(provTree, 'Qwen 忙 · 排队 2')).className || '').includes('dim') &&
+    propsOf(pillOf(provTree, 'H3 空闲 · 排队 0'))['aria-pressed'] === true &&
+    propsOf(pillOf(provTree, 'Qwen 忙 · 排队 2'))['aria-pressed'] === false &&
+    typeof propsOf(pillOf(provTree, 'Qwen 忙 · 排队 2')).onClick === 'function',
+  JSON.stringify([
+    propsOf(pillOf(provTree, 'H3 空闲 · 排队 0')).className,
+    propsOf(pillOf(provTree, 'Qwen 忙 · 排队 2')).className,
+  ]),
+)
+// 数字必须来自 capabilities.queues：把队列改了，胶囊跟着变。
+CAPABILITIES.body.queues.qwen.queued = 5
+provTree = await mount()
+check(
+  '队列数字跟着 capabilities 走（改成排队 5，胶囊就是 5）',
+  Boolean(pillOf(provTree, 'Qwen 忙 · 排队 5')),
+  textOf(provTree).slice(0, 200),
+)
+CAPABILITIES.body.queues.qwen.queued = 2
+provTree = await mount()
+check(
+  '改回来就是排队 2（说明上一条读的确实是 capabilities）',
+  Boolean(pillOf(provTree, 'Qwen 忙 · 排队 2')),
+  textOf(provTree).slice(0, 200),
+)
+
+// 队列状态跟着**已有的一拍**走：手工点一下面板自己注册的那个 2.5 秒回调，
+// 必须发出一次 /capabilities（queues 在里面），而且不能多注册一个定时器。
+// 改回去：队列另开一个 setInterval，这条就红（interval 数会多一个）。
+const capsReadsBeforeTick = requests.filter((url) => url.startsWith('/api/glow/capabilities')).length
+const intervalsBeforeTick = intervalFns.length
+const tick = intervalFns[intervalFns.length - 1]
+if (typeof tick === 'function') tick()
+// 还没等回话的那一刻：安静的刷新不该把顶栏从「已连接」退回「检查中」——那会让
+// 连接状态每 2.5 秒闪一次。改回去：quiet 参数不起作用，这条就红。
+const tickingTree = paint()
+check(
+  '刷新队列的那一拍不把顶栏退回「检查中」',
+  textOf(tickingTree).includes('已连接') && !textOf(tickingTree).includes('检查中'),
+  textOf(tickingTree).slice(0, 120),
+)
+await settle()
+provTree = paint()
+check(
+  '两套队列跟着现有的 2.5 秒轮询一起取，没有新增一个队列轮询',
+  typeof tick === 'function' &&
+    requests.filter((url) => url.startsWith('/api/glow/capabilities')).length === capsReadsBeforeTick + 1 &&
+    intervalFns.length === intervalsBeforeTick,
+  JSON.stringify({
+    capsReads: requests.filter((url) => url.startsWith('/api/glow/capabilities')).length - capsReadsBeforeTick,
+    intervals: intervalFns.length - intervalsBeforeTick,
+  }),
+)
+check(
+  '这一拍读完，两套队列仍然都在（状态区没被清空）',
+  Boolean(pillOf(provTree, 'H3 空闲 · 排队 0')) && Boolean(pillOf(provTree, 'Qwen 忙 · 排队 2')),
+  textOf(provTree).slice(0, 160),
+)
+
+if (pillOf(provTree, 'Qwen 忙 · 排队 2')) pillOf(provTree, 'Qwen 忙 · 排队 2').props.onClick()
+await settle()
+provTree = paint()
+check(
+  '点了 Qwen 那枚之后，高亮换到 Qwen 上',
+  String(propsOf(pillOf(provTree, 'Qwen 忙 · 排队 2')).className || '').includes('on') &&
+    String(propsOf(pillOf(provTree, 'H3 空闲 · 排队 0')).className || '').includes('dim'),
+  JSON.stringify([
+    propsOf(pillOf(provTree, 'Qwen 忙 · 排队 2')).className,
+    propsOf(pillOf(provTree, 'H3 空闲 · 排队 0')).className,
+  ]),
+)
+
+// ---- ④b 位次与等待只算**自己那条队列**：H3 和 Qwen 互不相干，一边在跑不会让
+// 另一边等，所以任何「位次 / 前面还有几个」都不能把两条队列加在一起数。
+JOBS.body = {
+  active: [
+    { id: 'h3-q', status: 'queued', queuePosition: 4, note: 'H3 排队的那张', provider: 'h3', createdAt: 1700000001000 },
+    { id: 'qwen-q', status: 'queued', queuePosition: 1, note: 'Qwen 排队的那张', provider: 'qwen', createdAt: 1700000002000 },
+  ],
+  recent: [],
+}
+provTree = await mount()
+const rowWithNote = (note) => rowsOf(provTree, 'mw-job').find((row) => textOf(row).includes(note))
+// 改回去：位次用"本地列表里第几个"（跨队列数），这条就红。
+check(
+  '两条队列各排各的：H3 那张说「本队列前面还有 3 个」（来自它自己的 queuePosition）',
+  Boolean(rowWithNote('H3 排队的那张')) &&
+    textOf(rowWithNote('H3 排队的那张')).includes('本队列前面还有 3 个'),
+  rowWithNote('H3 排队的那张') ? textOf(rowWithNote('H3 排队的那张')) : '(没有这一行)',
+)
+// 改回去：位次跨队列累加，这条就红（Qwen 那张会被算成第 5 位）。
+check(
+  '同一屏上 Qwen 那张说「本队列下一个就轮到」，没有被 H3 的任务挤到后面',
+  Boolean(rowWithNote('Qwen 排队的那张')) &&
+    textOf(rowWithNote('Qwen 排队的那张')).includes('本队列下一个就轮到'),
+  rowWithNote('Qwen 排队的那张') ? textOf(rowWithNote('Qwen 排队的那张')) : '(没有这一行)',
+)
+// 两条排队任务各自的位次加起来会变成一个更大的数（4 + 1 - 2），屏幕上一句都不许出现。
+check(
+  '没有跨队列合计出来的位次（不出现「前面还有 3 个」之外的更大数字）',
+  Boolean(rowWithNote('H3 排队的那张')) &&
+    !textOf(rowWithNote('H3 排队的那张')).includes('本队列第 5 位') &&
+    !/前面还有 [4-9]\d* 个/.test(textOf(provTree)),
+  textOf(provTree).slice(0, 220),
+)
+
+// 两枚胶囊各数各的：一条排队 3、另一条排队 2，谁都不许加总成 5。
+CAPABILITIES.body.queues.h3 = { ok: true, queued: 3, running: 1, model: 'h3-image', baseUrl: 'http://127.0.0.1:9742' }
+CAPABILITIES.body.queues.qwen = { ok: true, queued: 2, running: 0, model: 'qwen-image-2.1', baseUrl: 'http://127.0.0.1:9745' }
+JOBS.body = { active: [], recent: [] }
+provTree = await mount()
+// 改回去：胶囊用 queued 总和，这条就红。
+check(
+  '两枚队列胶囊各数各的：H3 排队 3、Qwen 排队 2，不加总成 5',
+  Boolean(pillOf(provTree, 'H3 忙 · 排队 3')) &&
+    Boolean(pillOf(provTree, 'Qwen 空闲 · 排队 2')) &&
+    !textOf(provTree).includes('排队 5'),
+  textOf(provTree).slice(0, 200),
+)
+
+// 顶栏总览可以跨队列合计（"我手上有几个任务"），但文案不能说它们在一条队伍里。
+JOBS.body = {
+  active: [
+    { id: 'a1', status: 'running', percent: 40, provider: 'h3', note: 'H3 跑着的那张', createdAt: 1700000001000 },
+    { id: 'a2', status: 'running', percent: null, provider: 'qwen', note: 'Qwen 跑着的第一张', createdAt: 1700000002000 },
+    { id: 'a3', status: 'running', percent: null, provider: 'qwen', note: 'Qwen 跑着的第二张', createdAt: 1700000003000 },
+  ],
+  recent: [],
+}
+provTree = await mount()
+const totalPill = pillOf(provTree, '3 个任务 · 40%')
+check(
+  '顶栏总览仍然跨队列合计（3 个任务），百分比只按报了百分比的那个算',
+  Boolean(totalPill),
+  textOf(provTree).slice(0, 160),
+)
+// 改回去：总览文案写成「3 个任务排队中」，这条就红。
+check(
+  '总览文案不暗示它们在同一条队伍里（不带「排队」，也没有「第 N 位」）',
+  Boolean(totalPill) &&
+    !textOf(totalPill).includes('排队') &&
+    !textOf(totalPill).includes('位'),
+  totalPill ? textOf(totalPill) : '(没有这枚胶囊)',
+)
+// 改回去：提示写回「会自动排队」，这条就红。
+check(
+  '提交按钮下的提示写明各排各的队（按各自的服务排队）',
+  textOf(provTree).includes('会按各自的服务排队') && !textOf(provTree).includes('会自动排队'),
+  textOf(provTree).slice(0, 200),
+)
+
+// ---- ⑤ 提交带服务：精修与文生图都要带 provider
+JOBS.body = { active: [], recent: [failedJob({ provider: 'qwen' })] }
+copyReply = { status: 200, width: 640, height: 512, fail: [] }
+provTree = await openRecent(await mount())
+const refillBtn = rowButton(provTree, '100.99.63.62', '填回面板')
+if (refillBtn) refillBtn.props.onClick()
+await settleRefs()
+provTree = paint()
+// 改回去：fillFromJob 不还原 provider，这条就红（面板还是 H3）。
+check(
+  '填回面板还原那条任务用的服务（Qwen）',
+  Boolean(providerChipOf(provTree, 'Qwen-Image-2.1')) &&
+    providerChipOf(provTree, 'Qwen-Image-2.1').props['aria-pressed'] === true,
+  textOf(provTree).slice(0, 200),
+)
+const editsBeforeProvider = postCount('/api/glow/edit')
+press(provTree, '开始修改')
+await settle()
+check(
+  '精修提交带着 provider=qwen',
+  postCount('/api/glow/edit') === editsBeforeProvider + 1 &&
+    Boolean(lastPost('/api/glow/edit')) &&
+    lastPost('/api/glow/edit').body.provider === 'qwen',
+  JSON.stringify(lastPost('/api/glow/edit') && lastPost('/api/glow/edit').body),
+)
+
+// 文生图这一路：按这张的参数重做 → 服务一起回来 → 提交也带着它
+// size 记的是当时要求的 896x1216，服务端实际回的是 832x1216——卡片要显示实际的。
+const REDO_ITEM = {
+  name: 'qwen-tall.png',
+  mode: 'text2image',
+  size: '896x1216',
+  actualSize: '832x1216',
+  prompt: '海边日落下的白房子',
+  fileUrl: '/api/glow/file/qwen-tall.png',
+  archived: false,
+  provider: 'qwen',
+}
+replies.history = { status: 200, body: { items: [REDO_ITEM], counts: { archived: 0 } } }
+JOBS.body = { active: [], recent: [] }
+provTree = await mountText()
+const redoBtn = buttonByText(provTree, '按这张的参数重做')
+check('作品卡片上有「按这张的参数重做」', Boolean(redoBtn))
+if (redoBtn) redoBtn.props.onClick()
+await settleRefs()
+provTree = paint()
+// 改回去：fillReuse 不还原 provider，这条就红。
+check(
+  '按这张重做还原那条结果用的服务（Qwen）',
+  Boolean(providerChipOf(provTree, 'Qwen-Image-2.1')) &&
+    providerChipOf(provTree, 'Qwen-Image-2.1').props['aria-pressed'] === true,
+  textOf(provTree).slice(0, 200),
+)
+const generatesBeforeProvider = postCount('/api/glow/generate')
+press(provTree, '生成图片')
+await settle()
+check(
+  '文生图提交也带着 provider=qwen',
+  postCount('/api/glow/generate') === generatesBeforeProvider + 1 &&
+    Boolean(lastPost('/api/glow/generate')) &&
+    lastPost('/api/glow/generate').body.provider === 'qwen',
+  JSON.stringify(lastPost('/api/glow/generate') && lastPost('/api/glow/generate').body),
+)
+
+// ---- ⑥ 作品显示尺寸：优先用服务端回来的实际尺寸（data[].size）
+const cardMeta = findAll(provTree, (node) => node.props.className === 'mw-meta')[0]
+// 改回去：显示 item.size（当时要求的 896x1216），这条就红。
+check(
+  '卡片显示服务端实际尺寸 832×1216，而不是当时要求的 896×1216',
+  Boolean(cardMeta) && textOf(cardMeta).includes('832×1216') && !textOf(cardMeta).includes('896×1216'),
+  textOf(cardMeta),
+)
+// 宿主说了：取不到实际尺寸时 `actualSize` 是空串（老作品也是）。这时要退回记录的
+// size，不能变成一片空白。改回去：`item.actualSize || ''`（空串不回退），这条就红。
+replies.history = {
+  status: 200,
+  body: {
+    items: [{
+      name: 'old-one.png',
+      mode: 'text2image',
+      size: '1024x1024',
+      actualSize: '',
+      prompt: '一张老作品',
+      fileUrl: '/api/glow/file/old-one.png',
+      archived: false,
+      provider: 'h3',
+    }],
+    counts: { archived: 0 },
+  },
+}
+provTree = await mountText()
+const oldCardMeta = findAll(provTree, (node) => node.props.className === 'mw-meta')[0]
+check(
+  '取不到实际尺寸（actualSize 是空串）时退回记录的 1024×1024，不留空白',
+  Boolean(oldCardMeta) && textOf(oldCardMeta).includes('1024×1024'),
+  textOf(oldCardMeta),
+)
+replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
+
+// ---- ⑦ 设置页：能选服务、能填 Qwen 队列地址，选 Qwen 时「出图方式」不可选
+provTree = await mount()
+press(provTree, '⚙')
+provTree = paint()
+const provDialog = dialogOf(provTree, 'glow-settings-title')
+check('设置对话框打开了（服务选择在里面）', Boolean(provDialog))
+check(
+  '设置里有「用哪个服务出图」两个选项',
+  Boolean(provDialog) && Boolean(chipOf(provDialog, 'H3-Image')) && Boolean(chipOf(provDialog, 'Qwen-Image-2.1')),
+  provDialog ? textOf(provDialog).slice(0, 200) : '',
+)
+const qwenChipInDialog = provDialog ? chipOf(provDialog, 'Qwen-Image-2.1') : null
+if (qwenChipInDialog) qwenChipInDialog.props.onClick()
+provTree = paint()
+const qwenDialog = dialogOf(provTree, 'glow-settings-title')
+const dialogText = qwenDialog ? textOf(qwenDialog) : ''
+// 改回去：不认 qwenOnly，这两个胶囊还是可点的，这条就红。
+check(
+  '选 Qwen 后「出图方式」两个胶囊都不可选，并写明 Qwen 只走队列',
+  Boolean(qwenDialog) &&
+    Boolean(chipOf(qwenDialog, '后台排队（推荐）')) &&
+    chipOf(qwenDialog, '后台排队（推荐）').props.disabled === true &&
+    Boolean(chipOf(qwenDialog, '直连出图（旧方式）')) &&
+    chipOf(qwenDialog, '直连出图（旧方式）').props.disabled === true &&
+    dialogText.includes('Qwen 只走队列'),
+  dialogText.slice(0, 260),
+)
+// 改回去：地址框只认 imageBaseUrl，这条就红（就填不到 Qwen 的 9745）。
+check(
+  '设置里有「Qwen 队列地址」这一栏，并且是它自己的字段',
+  Boolean(qwenDialog) && Boolean(fieldByLabel(qwenDialog, 'Qwen 队列地址')),
+  dialogText.slice(0, 260),
+)
+const qwenAddr = qwenDialog ? fieldByLabel(qwenDialog, 'Qwen 队列地址') : null
+if (qwenAddr) qwenAddr.props.onChange({ target: { value: 'http://100.99.63.62:9745' } })
+provTree = paint()
+const saveQwen = buttonByText(dialogOf(provTree, 'glow-settings-title'), '保存并生效')
+if (saveQwen) saveQwen.props.onClick()
+await settle()
+provTree = paint()
+const savedQwen = lastPost('/api/glow/settings')
+check(
+  '保存时把 imageProvider / imageQwenBaseUrl 一起存下去，并且仍然是 8 项',
+  Boolean(savedQwen) &&
+    savedQwen.body.imageProvider === 'qwen' &&
+    savedQwen.body.imageQwenBaseUrl === 'http://100.99.63.62:9745' &&
+    savedQwen.body.imageApiMode === 'queue' &&
+    Object.keys(savedQwen.body).length === SETTING_KEYS.length,
+  JSON.stringify(savedQwen && savedQwen.body),
+)
+
+// ------------------------------------ 队列标签（任务 / 作品 / 归档）与删除当场消失
+//
+// A. 任务卡与记录行写清"这条任务当初提交到哪条队列"：来源是 `job.providerLabel`
+//    （缺了按 `job.provider` 兜底），跟着**任务自己**的归属走，不跟当前设置走。
+// B. 作品卡与归档箱的卡片用同一套短标签（H3 / Qwen）。归档箱是分页读的，标签
+//    跟着每一条自己的 provider，所以读第二页也不会写错。
+// C. 从归档箱删一张要当场消失。以前删除只过滤了 `results`，而归档箱的列表是另一个
+//    state `archivedItems`，作品集的「历史」那一栏来自 `history`——所以那张图要等
+//    下次进页签、或者等 `refreshHistory` 回来才消失（用户报的"点了删除还在"）。
+
+/** 服务短标签（`.mw-svc`），按出现顺序给文字。 */
+function svcTextOf(scope) {
+  return findAll(scope, (node) => String(node.props.className || '') === 'mw-svc').map((node) => textOf(node))
+}
+
+/** 屏幕上有没有这张图（按文件地址找 <img>）：卡片上不写名字，只有图。 */
+function hasImage(tree, url) {
+  return findAll(tree, (node) => node.type === 'img' && node.props.src === url).length > 0
+}
+
+/** 走完"点删除 → 确认删掉"这条路。 */
+async function deleteThrough(cardLabel) {
+  const card = cardsOf(provTree)[cardLabel]
+  const button = card
+    ? findAll(card, (node) => node.type === 'button' && textOf(node) === '删除')[0]
+    : null
+  if (!button) return false
+  button.props.onClick()
+  provTree = paint()
+  const dialog = dialogOf(provTree, 'glow-delete-title')
+  const confirm = dialog
+    ? findAll(dialog, (node) => node.type === 'button' && textOf(node) === '删掉')[0]
+    : null
+  if (confirm) confirm.props.onClick()
+  await settle()
+  provTree = paint()
+  return true
+}
+
+// ---- ① 任务行：标签跟任务自己走，不跟设置走
+SETTINGS.body.settings.imageProvider = 'qwen' // 现在设置里选的是 Qwen
+JOBS.body = {
+  active: [
+    {
+      id: 'h3-run', status: 'running', percent: 30, note: 'H3 正在做的那张',
+      provider: 'h3', providerLabel: 'H3-Image', createdAt: 1700000001000,
+    },
+    {
+      id: 'qwen-queued', status: 'queued', queuePosition: 2, note: 'Qwen 排队的那张',
+      provider: 'qwen', providerLabel: 'Qwen-Image-2.1', createdAt: 1700000002000,
+    },
+  ],
+  recent: [{
+    id: 'h3-failed', status: 'failed', error: '提交没成功', note: 'H3 失败的那张',
+    provider: 'h3', providerLabel: 'H3-Image', finishedAt: 1700000003000,
+    request: { mode: 'text2image', prompt: 'H3 失败的那张' },
+  }],
+}
+replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
+replies.archived = { status: 200, body: { items: [] } }
+provTree = await mount()
+// 改回去：标签改成"当前设置的那一个"，这条就红（设置是 qwen，会写成 Qwen）。
+check(
+  '正在跑 / 排队的两条任务各写自己那条队列（H3、Qwen），不跟设置里的 Qwen 一起变成 Qwen',
+  JSON.stringify(rowsOf(provTree, 'mw-job').map((row) => svcTextOf(row)[0] || '')) ===
+    JSON.stringify(['H3', 'Qwen']),
+  JSON.stringify(rowsOf(provTree, 'mw-job').map((row) => svcTextOf(row)[0] || '')),
+)
+check(
+  '工作台的服务选择此刻确实是 Qwen（说明上一条不是白捡的）',
+  Boolean(providerChipOf(provTree, 'Qwen-Image-2.1')) &&
+    providerChipOf(provTree, 'Qwen-Image-2.1').props['aria-pressed'] === true,
+  '服务选择没跟上设置',
+)
+// 记录行（失败 / 已生成）也要写清它当初排的是哪条队列。
+// 改回去：只给"进行中"加标签，这条就红。
+press(provTree, '最近记录')
+provTree = paint()
+const failedRec = rowsOf(provTree, 'mw-jobsrow')[0]
+check(
+  '失败记录行也带它自己的队列标签（H3）',
+  Boolean(failedRec) && JSON.stringify(svcTextOf(failedRec)) === JSON.stringify(['H3']),
+  failedRec ? textOf(failedRec) : '(没有记录行)',
+)
+// 宿主没给 providerLabel 时按 provider 兜底。
+JOBS.body = {
+  active: [{ id: 'no-label', status: 'running', percent: 10, provider: 'qwen', note: '没有标签字段的任务' }],
+  recent: [],
+}
+provTree = await mount()
+// 改回去：只认 providerLabel，这条就红（会一个标签都不显示）。
+check(
+  '宿主没给 providerLabel 时按 provider 兜底（qwen → Qwen）',
+  JSON.stringify(svcTextOf(rowsOf(provTree, 'mw-job')[0] || provTree)) === JSON.stringify(['Qwen']),
+  JSON.stringify(svcTextOf(provTree)),
+)
+
+// ---- ② 作品卡与归档箱卡片：同一套短标签，跟着每条作品自己的归属
+SETTINGS.body.settings.imageProvider = 'h3'
+const CARD_H3 = {
+  name: 'label-h3.png', mode: 'text2image', size: '1024x1024', actualSize: '',
+  provider: 'h3', providerLabel: 'H3-Image', prompt: 'H3 出的那张',
+  fileUrl: '/api/glow/file/label-h3.png', archived: false,
+}
+const CARD_QWEN = {
+  ...CARD_H3, name: 'label-qwen.png', prompt: 'Qwen 出的那张',
+  fileUrl: '/api/glow/file/label-qwen.png', provider: 'qwen', providerLabel: undefined,
+}
+JOBS.body = { active: [], recent: [] }
+replies.history = { status: 200, body: { items: [CARD_H3, CARD_QWEN], counts: { archived: 0 } } }
+provTree = await mount()
+// 改回去：卡片不显示服务标签，这条就红（两张都是空的）。
+check(
+  '作品卡各写各的队列（H3 / Qwen），和任务卡是同一套短标签',
+  JSON.stringify(cardsOf(provTree).map((card) => svcTextOf(card)[0] || '')) ===
+    JSON.stringify(['H3', 'Qwen']),
+  JSON.stringify(cardsOf(provTree).map((card) => svcTextOf(card)[0] || '')),
+)
+
+// 归档箱分页：第一页 200 张都是 H3，第二页那张是 Qwen——标签得跟着每一条走。
+const LABEL_ARCHIVE_TOTAL = 201
+const archivedAll = Array.from({ length: LABEL_ARCHIVE_TOTAL }, (_, index) => ({
+  ...CARD_H3,
+  name: 'arch-' + index + '.png',
+  prompt: '归档第 ' + index + ' 张',
+  fileUrl: '/api/glow/file/arch-' + index + '.png',
+  archived: true,
+}))
+archivedAll[LABEL_ARCHIVE_TOTAL - 1] = {
+  ...archivedAll[LABEL_ARCHIVE_TOTAL - 1],
+  name: 'arch-200-qwen.png',
+  provider: 'qwen',
+  providerLabel: 'Qwen-Image-2.1',
+}
+replies.history = { status: 200, body: { items: [], counts: { archived: LABEL_ARCHIVE_TOTAL } } }
+replies.archived = { status: 200, body: { items: archivedAll } }
+provTree = await mount()
+check('归档箱入口写着 201 张', press(provTree, '归档箱（201）'))
+await settle()
+provTree = paint()
+check('第一页读到 200 张（分页照旧）', cardsOf(provTree).length === 200, String(cardsOf(provTree).length))
+check(
+  '归档箱第一页的卡片也带标签（H3）',
+  JSON.stringify(svcTextOf(cardsOf(provTree)[0])) === JSON.stringify(['H3']),
+  JSON.stringify(svcTextOf(cardsOf(provTree)[0] || provTree)),
+)
+const moreArchive = buttonByText(provTree, '加载更多（还有 1 张）')
+check('第二页有「加载更多（还有 1 张）」', Boolean(moreArchive))
+if (moreArchive) moreArchive.props.onClick()
+await settle()
+provTree = paint()
+// 改回去：标签用"当前设置的服务"或第一页的归属，这条就红（会写成 H3）。
+check(
+  '第二页那张写着自己的队列（Qwen），不跟着第一页的 H3',
+  cardsOf(provTree).length === 201 &&
+    JSON.stringify(svcTextOf(cardsOf(provTree)[200])) === JSON.stringify(['Qwen']),
+  JSON.stringify(cardsOf(provTree).slice(-1).map((card) => svcTextOf(card))),
+)
+
+// ---- ③ 从归档箱删一张：当场少一张，计数同步，作品集不受影响
+const ARCH_ONE = { ...CARD_H3, name: 'trash-a.png', prompt: 'A 张', fileUrl: '/api/glow/file/trash-a.png', archived: true }
+const ARCH_TWO = { ...CARD_H3, name: 'trash-b.png', prompt: 'B 张', fileUrl: '/api/glow/file/trash-b.png', archived: true }
+const ARCH_THREE = { ...CARD_H3, name: 'trash-c.png', prompt: 'C 张', fileUrl: '/api/glow/file/trash-c.png', archived: true }
+const WORKS_ONE = { ...CARD_H3, name: 'keep-me.png', prompt: '作品集里的那张', fileUrl: '/api/glow/file/keep-me.png', archived: false }
+replies.history = { status: 200, body: { items: [WORKS_ONE], counts: { archived: 3 } } }
+replies.archived = { status: 200, body: { items: [ARCH_ONE, ARCH_TWO, ARCH_THREE] } }
+provTree = await mount()
+check('切到归档箱（3 张）', press(provTree, '归档箱（3）'))
+await settle()
+provTree = paint()
+check('归档箱里确实是 3 张（说明下面不是白捡的）', cardsOf(provTree).length === 3, String(cardsOf(provTree).length))
+// 服务端那边删完之后全量条数就少一张。
+replies.history = { status: 200, body: { items: [WORKS_ONE], counts: { archived: 2 } } }
+replies.archived = { status: 200, body: { items: [ARCH_ONE, ARCH_THREE] } }
+check('点第二张的「删除」并确认', await deleteThrough(1))
+// 改回去：删完只过滤 results、不碰 archivedItems，这条就红（屏幕上还是 3 张）。
+check(
+  '删完当场只剩 2 张，不用重新进页签',
+  cardsOf(provTree).length === 2,
+  String(cardsOf(provTree).length),
+)
+check(
+  '被删的那张图从屏幕上消失了，别的那张还在',
+  !hasImage(provTree, '/api/glow/file/trash-b.png') && hasImage(provTree, '/api/glow/file/trash-c.png'),
+  'trash-b 还在：' + String(hasImage(provTree, '/api/glow/file/trash-b.png')),
+)
+// 改回去：不同步 archivedCount，这条就红（页签还写 3、下面还写共 3 张）。
+check(
+  '计数同步：页签写「归档箱（2）」，下面写「已显示 2 / 共 2 张」',
+  textOf(provTree).includes('归档箱（2）') && textOf(provTree).includes('已显示 2 / 共 2 张'),
+  textOf(provTree).slice(0, 200),
+)
+// 从归档箱删除不许动作品集。
+check('点「我的作品」切回作品栏', press(provTree, '我的作品'))
+provTree = paint()
+check(
+  '从归档箱删一张不影响作品集（那张还在）',
+  cardsOf(provTree).length === 1 && hasImage(provTree, '/api/glow/file/keep-me.png'),
+  String(cardsOf(provTree).length) + ' 张作品',
+)
+
+// ---- ④ 作品集里删一张：历史那一次读不回来也要当场消失
+const WORKS_TWO = { ...WORKS_ONE, name: 'keep-two.png', prompt: '作品集里的第二张', fileUrl: '/api/glow/file/keep-two.png' }
+replies.history = { status: 200, body: { items: [WORKS_ONE, WORKS_TWO], counts: { archived: 0 } } }
+replies.archived = { status: 200, body: { items: [] } }
+provTree = await mount()
+check('作品集里两张（说明下面不是白捡的）', cardsOf(provTree).length === 2, String(cardsOf(provTree).length))
+// 删完之后 host 那一次「读历史」读不回来：只剩本地过滤能让它当场消失。
+replies.history = { status: 500, body: {} }
+check('点第一张的「删除」并确认', await deleteThrough(0))
+// 改回去：不过滤 history，这条就红（屏幕上还是 2 张）。
+check(
+  '作品集删完当场只剩 1 张（历史没读回来也不影响）',
+  cardsOf(provTree).length === 1,
+  String(cardsOf(provTree).length),
+)
+replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
+SETTINGS.body.settings.imageProvider = 'h3'
+JOBS.body = { active: [], recent: [] }
 
 // ---------------------------------------------------------------------- 收尾
 
