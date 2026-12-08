@@ -30,6 +30,13 @@ const {
   percentFrom,
   buildConfigExport,
   applyConfigImport,
+  // 一条常用提示词里两个内容版本（H3 一份、Qwen 一份）：常量、归一、写盘形状、
+  // 以及导入时逐版本的校验。断言全按这里的真函数算，不在脚本里另抄一份规则。
+  FAVORITE_PROVIDER_KEYS,
+  favoriteProviderLabel,
+  favoriteTextVersions,
+  savedFavoriteShape,
+  readImportedFavorite,
 } = __test
 
 let failed = 0
@@ -421,7 +428,11 @@ equal('设置项数就是白名单长度', Object.keys(EXPORTED.settings).length
 equal('设置的键就是白名单，顺序也固定', Object.keys(EXPORTED.settings), CONFIG_SETTINGS_KEYS)
 equal('设置的值原样写出', EXPORTED.settings.imageBaseUrl, 'http://100.99.63.62:9742')
 equal('导出不再写 LLM 三项', LLM_SETTING_KEYS.some((key) => key in EXPORTED.settings), false)
-equal('常用提示词每条只有名字、原话、模式三项', Object.keys(EXPORTED.favorites[0]), ['title', 'text', 'mode'])
+equal(
+  '常用提示词每条是名字 + 两套文案 + 镜像 + 模式',
+  Object.keys(EXPORTED.favorites[0]),
+  ['title', 'texts', 'text', 'mode'],
+)
 ok('导出的常用提示词不带本机 id', EXPORTED.favorites.every((item) => !('id' in item)), JSON.stringify(EXPORTED.favorites))
 equal('导出的常用提示词条数不变', EXPORTED.favorites.length, 2)
 equal('导出的第一条原话没被改写', EXPORTED.favorites[0].text, '背景换成海边日落')
@@ -767,7 +778,200 @@ equal('前 10 条里有非法条目时仍然拒绝', sixthBad.status, 400)
 ok('并点名是第 6 条常用提示词', sixthBad.message.includes('第 6 条常用提示词'), sixthBad.message)
 ok('说明 mode 只能是那两个值', sixthBad.message.includes('text2image'), sixthBad.message)
 
+// ------------------------------------- 一条词条里两个内容版本（H3 / Qwen 各一份）
+/*
+ * 用户要的是「同一个标题下，H3 一份文案、Qwen 一份文案，各自可以有、可以没有」，
+ * 而不是「一条词条绑一个服务」。这一组钉的是那两句话之间最容易悄悄退回去的地方：
+ * 老数据（只有一句扁平的话）读出来必须两套都当有，空版本必须被丢掉，
+ * 镜像字段必须永远等于 H3 那份（没有 H3 才轮到 Qwen）。
+ */
 
+equal('两个版本的键只有 h3 和 qwen，顺序固定', FAVORITE_PROVIDER_KEYS, ['h3', 'qwen'])
+
+// 老数据：只有扁平 text/mode。两套版本都填同一句，mode 也各存一份。
+const LEGACY_SHAPED = savedFavoriteShape({
+  id: 'p-old',
+  title: '老扁平的',
+  text: '老扁平的这一句',
+  mode: 'image2image',
+  createdAt: 7,
+})
+equal(
+  '老条目没有 texts 时两套版本都填同一句',
+  LEGACY_SHAPED.texts,
+  {
+    h3: { text: '老扁平的这一句', mode: 'image2image' },
+    qwen: { text: '老扁平的这一句', mode: 'image2image' },
+  },
+)
+equal('老条目的镜像 text 就是那一句', LEGACY_SHAPED.text, '老扁平的这一句')
+equal('老条目的镜像 mode 也跟着', LEGACY_SHAPED.mode, 'image2image')
+equal('写出来的键顺序是 id/title/texts/text/mode/createdAt', Object.keys(LEGACY_SHAPED), [
+  'id',
+  'title',
+  'texts',
+  'text',
+  'mode',
+  'createdAt',
+])
+
+// 两套都在，各自带 mode：同一个标题下可以一份文生图、一份图生图。
+const BOTH_SHAPED = savedFavoriteShape({
+  id: 'p-both',
+  title: '两套都在',
+  texts: { qwen: { text: 'Qwen 那版', mode: 'image2image' }, h3: { text: 'H3 那版', mode: 'text2image' } },
+  createdAt: 8,
+})
+equal('两套版本各自带着自己的 mode', BOTH_SHAPED.texts, {
+  h3: { text: 'H3 那版', mode: 'text2image' },
+  qwen: { text: 'Qwen 那版', mode: 'image2image' },
+})
+equal('镜像跟着 H3 那版走', [BOTH_SHAPED.text, BOTH_SHAPED.mode], ['H3 那版', 'text2image'])
+equal('两套版本的存储顺序是 h3 在前（文件里也这么写）', Object.keys(BOTH_SHAPED.texts), ['h3', 'qwen'])
+
+// 只有 Qwen 那版：镜像要跟着它，否则界面显示的那一句会是空的。
+const QWEN_ONLY = savedFavoriteShape({
+  id: 'p-q',
+  title: '只有 Qwen',
+  texts: { qwen: { text: '只有 Qwen 的这句', mode: 'image2image' } },
+})
+equal('只有 Qwen 版本时镜像取 Qwen 那份', [QWEN_ONLY.text, QWEN_ONLY.mode], ['只有 Qwen 的这句', 'image2image'])
+equal('只有 Qwen 版本时 texts 里也只留一个键', Object.keys(QWEN_ONLY.texts), ['qwen'])
+
+// 空版本被丢掉：那是「这一套没有文案」，不是「有一套空文案」。
+const EMPTY_H3 = savedFavoriteShape({
+  id: 'p-e',
+  texts: { h3: { text: '   ', mode: 'text2image' }, qwen: { text: 'Qwen 顶上来', mode: 'text2image' } },
+})
+equal('H3 那一版是空的就被丢掉，只剩 Qwen', Object.keys(EMPTY_H3.texts), ['qwen'])
+equal('丢掉空版本后镜像换成 Qwen 那份', EMPTY_H3.text, 'Qwen 顶上来')
+
+// 一个版本都不剩：整条丢掉，和以前丢掉空 text 是同一条规矩。
+equal('一个可用版本都没有时不写出这一条', savedFavoriteShape({ id: 'p-none', texts: {} }), null)
+equal('texts 两版都空时同样不写出这一条', savedFavoriteShape({ id: 'p-none', texts: { h3: { text: '' }, qwen: { text: ' ' } } }), null)
+equal('扁平 text 也是空的时候不写出这一条', savedFavoriteShape({ id: 'p-none', text: '  ' }), null)
+
+// 读磁盘时的宽容：texts 写坏了、混进未知键，都不能让一条词条凭空消失。
+const BROKEN_TEXTS = savedFavoriteShape({ id: 'p-b', texts: 'h3', text: '写坏时退回这一句', mode: 'text2image' })
+equal('texts 不是对象时按老的扁平 text 算', BROKEN_TEXTS.text, '写坏时退回这一句')
+equal('texts 不是对象时两套版本都填同一句', Object.keys(BROKEN_TEXTS.texts), ['h3', 'qwen'])
+const UNKNOWN_KEY = favoriteTextVersions({ texts: { h3: { text: '认得的' }, 'dall-e': { text: '不认得的' } } })
+equal('读磁盘时只认 h3 / qwen，多余的键丢掉', Object.keys(UNKNOWN_KEY), ['h3'])
+equal('版本里 mode 不认识时归一文生图', favoriteTextVersions({ texts: { h3: { text: '一句', mode: 'video' } } }).h3.mode, 'text2image')
+
+// 导出的每条必须同时带 texts 与镜像：安卓只认扁平三键，镜像保证它读到 H3 那版。
+const TWO_VERSION_EXPORT = buildConfigExport({
+  settings: CONFIG_SETTINGS,
+  favorites: [
+    {
+      id: 'p-local',
+      title: '两套都在',
+      texts: { h3: { text: 'H3 那版', mode: 'text2image' }, qwen: { text: 'Qwen 那版', mode: 'image2image' } },
+    },
+  ],
+  at: EXPORT_AT,
+})
+equal('导出带 texts', TWO_VERSION_EXPORT.favorites[0].texts, {
+  h3: { text: 'H3 那版', mode: 'text2image' },
+  qwen: { text: 'Qwen 那版', mode: 'image2image' },
+})
+equal('导出的镜像 text 是 H3 那版', TWO_VERSION_EXPORT.favorites[0].text, 'H3 那版')
+equal('导出的镜像 mode 也是 H3 那版的', TWO_VERSION_EXPORT.favorites[0].mode, 'text2image')
+equal('只有 Qwen 版本的条目导出时镜像取 Qwen', buildConfigExport({
+  settings: CONFIG_SETTINGS,
+  favorites: [{ title: '只有 Qwen', texts: { qwen: { text: 'Qwen 那份', mode: 'image2image' } } }],
+  at: EXPORT_AT,
+}).favorites[0].text, 'Qwen 那份')
+
+// 老条目的导出：老文件只有扁平 text，导出时两套版本都写上同一句。
+equal(
+  '老条目导出时两套版本同文（老文件不丢内容）',
+  legacyExport.favorites[0].texts,
+  {
+    h3: { text: '很早以前存的一句', mode: 'text2image' },
+    qwen: { text: '很早以前存的一句', mode: 'text2image' },
+  },
+)
+
+// 导入：新文件优先读 texts，两套版本各自的 mode 都要留住。
+const TEXTS_IMPORT = applyConfigImport(
+  {
+    ...EXPORTED,
+    favorites: [
+      {
+        title: '两套都在',
+        texts: { h3: { text: 'H3 那版', mode: 'text2image' }, qwen: { text: 'Qwen 那版', mode: 'image2image' } },
+      },
+      { title: '只有 Qwen', texts: { qwen: { text: 'Qwen 那份', mode: 'image2image' } } },
+    ],
+  },
+  { local: CONFIG_SETTINGS, at: 1764771900000 },
+)
+equal('导入按 texts 读，两套版本各自 mode 都留住', TEXTS_IMPORT.items[0].texts, {
+  h3: { text: 'H3 那版', mode: 'text2image' },
+  qwen: { text: 'Qwen 那版', mode: 'image2image' },
+})
+equal('导入后的镜像跟着 H3 那版', [TEXTS_IMPORT.items[0].text, TEXTS_IMPORT.items[0].mode], ['H3 那版', 'text2image'])
+equal('导入只有 Qwen 版本的条目', TEXTS_IMPORT.items[1].texts, { qwen: { text: 'Qwen 那份', mode: 'image2image' } })
+equal('只有 Qwen 版本时镜像跟着 Qwen', TEXTS_IMPORT.items[1].text, 'Qwen 那份')
+
+// 导入：老文件（只有扁平 text/mode）两套版本填同一句。
+const FLAT_IMPORT = applyConfigImport(
+  { ...EXPORTED, favorites: [{ title: '老的', text: '老文件这一句', mode: 'image2image' }] },
+  { local: CONFIG_SETTINGS, at: 1764771900000 },
+)
+equal('老文件导入后两套版本同文', FLAT_IMPORT.items[0].texts, {
+  h3: { text: '老文件这一句', mode: 'image2image' },
+  qwen: { text: '老文件这一句', mode: 'image2image' },
+})
+equal('老文件导入后的镜像', [FLAT_IMPORT.items[0].text, FLAT_IMPORT.items[0].mode], ['老文件这一句', 'image2image'])
+
+// 导入拒收：texts 里出现第三个键、某版本文案为空、texts 不是对象、一个版本都没有。
+const unknownVersionKey = importRefusal({
+  ...EXPORTED,
+  favorites: [{ title: '多了键', texts: { h3: { text: '一句' }, 'dall-e': { text: '另一句' } } }],
+})
+equal('texts 里出现 h3/qwen 之外的键时拒绝', unknownVersionKey.status, 400)
+ok('拒绝时点名是第几条常用提示词', unknownVersionKey.message.includes('第 1 条常用提示词'), unknownVersionKey.message)
+ok(
+  '拒绝时写清只认 h3 和 qwen',
+  unknownVersionKey.message.includes('h3') && unknownVersionKey.message.includes('qwen'),
+  unknownVersionKey.message,
+)
+ok(
+  '拒绝时说明 h3/qwen 分别是哪套服务',
+  unknownVersionKey.message.includes('H3-Image') && unknownVersionKey.message.includes('Qwen-Image-2.1'),
+  unknownVersionKey.message,
+)
+
+const emptyVersionText = importRefusal({
+  ...EXPORTED,
+  favorites: [{ title: '空版本', texts: { h3: { text: '   ', mode: 'text2image' } } }],
+})
+equal('某套文案是空的时候拒绝', emptyVersionText.status, 400)
+ok('并点名是第几条、哪一套', emptyVersionText.message.includes('第 1 条常用提示词') && emptyVersionText.message.includes('H3-Image'), emptyVersionText.message)
+ok('说的是提示词是空的', emptyVersionText.message.includes('提示词是空的'), emptyVersionText.message)
+
+const textsNotObject = importRefusal({
+  ...EXPORTED,
+  favorites: [{ title: 'texts 写坏', texts: ['一句'] }],
+})
+equal('texts 不是对象时拒绝', textsNotObject.status, 400)
+ok('拒绝时说明 texts 里放两套文案', textsNotObject.message.includes('texts'), textsNotObject.message)
+
+const noVersions = importRefusal({ ...EXPORTED, favorites: [{ title: '没有版本', texts: {} }] })
+equal('texts 里一个版本都没有时拒绝', noVersions.status, 400)
+ok('拒绝时说明至少要有一套文案', noVersions.message.includes('至少要有一套文案'), noVersions.message)
+
+// 每版本各自校验 mode：同一标题下，Qwen 那份写错了也要拒，不能因为 H3 那份对就放过。
+const secondVersionBadMode = importRefusal({
+  ...EXPORTED,
+  favorites: [{ title: '两版', texts: { h3: { text: '一句' }, qwen: { text: '另一句', mode: 'video' } } }],
+})
+equal('第二个版本的 mode 写错时同样拒绝', secondVersionBadMode.status, 400)
+ok('并点名是哪一套的 mode 错了', secondVersionBadMode.message.includes('Qwen-Image-2.1'), secondVersionBadMode.message)
+
+equal('版本标签说人话', [favoriteProviderLabel('h3'), favoriteProviderLabel('qwen')], ['H3-Image', 'Qwen-Image-2.1'])
 
 if (failed > 0) {
   console.error(`\n${failed} 项不通过，${passed} 项通过`)

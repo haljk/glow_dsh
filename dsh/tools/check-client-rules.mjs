@@ -33,9 +33,9 @@
  *      「已替换为这张图」。
  *   9. 常用提示词的下拉在输入框**上方**，块里没有「删掉」；要改的都在「管理常用
  *      提示词」浮层里，而那个浮层是**左右两栏**：左边只有标题列表（一行一条、
- *      选中项带 aria-current），右边编辑选中那条的名字和内容；删除仍然先问一句；
- *      有没保存的改动就切走时明说改动丢掉了。顺序只记在本机（localStorage），
- *      关掉面板后下拉的顺序跟着变；窄屏改成上下堆叠，仍然先选后改。
+ *      选中项带 aria-current），右边编辑选中那条的名字和**每个服务一版**的文案；
+ *      删除仍然先问一句；有没保存的改动就切走时明说改动丢掉了。顺序只记在本机
+ *      （localStorage），关掉面板后下拉的顺序跟着变；窄屏改成上下堆叠，仍然先选后改。
  *  10. 那个浮层里的两件事各有一条专门的口径：
  *      · **「＋ 新增」是动作，不是列表里的一行**——它在左栏标题行右侧，描边胶囊、
  *        读屏名字是「新增一条常用提示词」，样式和条目分得开（用户原话：跟条目
@@ -53,6 +53,14 @@
  *      跟着变，切页签与移出归档之后回到第一页重读（旧分页会和新条目错位）。
  *      以前宿主的归档列表是 `slice(0, limit)`：标签写 250、屏幕上只有 200，
  *      剩下 50 张没有任何入口——用户说的「图片未能显示全部」就是它。
+ *  12. 常用提示词一条词条里**每个服务各存一版**（texts.h3 / texts.qwen，各自带
+ *      出图方式）：下拉只列当前服务有那一版的条目、挑中填的是那一版原话、当前
+ *      服务一条都没有时给空态；保存只存成当前服务的版本（请求带 provider），同
+ *      标题再存一次并成第二版而不是多出一条；管理面板每条带两枚版本徽标，右栏
+ *      每版一行，可改可单独删，没写的那版写「未设」+「补一份」，删到最后一版
+ *      不让删（删掉这条就空了）。反向验证：去掉过滤 → 5 条红；挑词时把服务写死
+ *      h3 → 1 条红；保存时把 provider 写死或去掉 → 5/7 条红；管理只显示一版 →
+ *      9 条红。
  *
  * All of them are driven through the real client half: the factory from `client.js`
  * is loaded against a small React runtime, a DOM stub and a fake plugin context,
@@ -612,51 +620,115 @@ const posts = []
 let copyReply = { status: 200, width: 640, height: 512, fail: [] }
 
 /**
- * 常用提示词的写接口，照宿主的规矩实现：同一句原话 = 给没名字的条目补名，
- * 已经有名字就算重复；否则新增（新的在最前面）；满 10 条拒绝。
+/**
+ * 常用提示词的写接口，照宿主的规矩实现：一条词条里**每个服务存一版**
+ * （texts.h3 / texts.qwen），`text` / `mode` 是 h3 的镜像。
  *
- * 这一份状态跟着 GET 一起变，所以"面板里改完，左栏下拉跟着变"这条可以真的
- * 被走一遍，而不是靠手写回话。
+ *   POST /favorites        { title, text, mode, provider }  同标题 → 并成该服务那一版
+ *   POST /favorites/update { id, title?, provider?, text?, mode?, remove? }
+ *   POST /favorites/remove { id }                           整条删
+ *
+ * 这一份状态跟着 GET 一起变，所以「管理里补了 Qwen 版，关掉面板下拉里就有了」
+ * 可以真的被走一遍，而不是靠手写回话。
  */
 let favoriteSeq = 0
 
+function favoriteItems() {
+  const body = replies.favorites && replies.favorites.body
+  return body && Array.isArray(body.items) ? body.items : []
+}
+
+/** 一条词条的两版；老形状（只有 text）当成 h3 那一版。 */
+function favoriteTexts(item) {
+  if (item && item.texts && typeof item.texts === 'object') return item.texts
+  const text = String((item && item.text) || '')
+  return text ? { h3: { text, mode: String(item.mode || '') } } : {}
+}
+
+function favoriteTextOf(item, provider) {
+  const version = favoriteTexts(item)[provider]
+  return version ? String(version.text || '') : ''
+}
+
+function favoritesReply(items) {
+  replies.favorites = { status: 200, body: { items, limit: 10 } }
+  return replies.favorites
+}
+
+/** 把 h3 那一版（没有就 qwen）镜像回 text / mode，和宿主的兼容字段一致。 */
+function withMirror(item, texts) {
+  const mirror = texts.h3 || texts.qwen || null
+  return Object.assign({}, item, {
+    texts,
+    text: mirror ? String(mirror.text || '') : String(item.text || ''),
+    mode: mirror ? String(mirror.mode || '') : String(item.mode || ''),
+  })
+}
+
 function favoritesWrite(path, body) {
-  const items = (replies.favorites && replies.favorites.body && Array.isArray(replies.favorites.body.items))
-    ? replies.favorites.body.items
-    : []
-  const keep = (next) => {
-    replies.favorites = { status: 200, body: { items: next, limit: 10 } }
-    return replies.favorites
-  }
+  const items = favoriteItems().slice()
+  const provider = body.provider === 'qwen' ? 'qwen' : 'h3'
   if (path.endsWith('/favorites/remove')) {
-    return keep(items.filter((item) => item.id !== body.id))
+    return favoritesReply(items.filter((item) => item.id !== body.id))
   }
-  const text = String(body.text || '')
-  const same = items.find((item) => String(item.text || '') === text)
-  if (same) {
-    if (!same.title) {
-      const renamed = items.map((item) =>
-        (String(item.text || '') === text ? { ...item, title: String(body.title || '') } : item))
-      keep(renamed)
-      return { status: 200, body: { items: renamed, limit: 10, renamed: true } }
+  if (path.endsWith('/favorites/update')) {
+    const at = items.findIndex((item) => item.id === body.id)
+    if (at < 0) return { status: 404, body: { error: '找不到这条常用提示词' } }
+    const item = items[at]
+    const texts = Object.assign({}, favoriteTexts(item))
+    if (body.remove) {
+      const left = Object.keys(texts).filter((id) => String((texts[id] || {}).text || '').trim())
+      if (left.length <= 1) {
+        return { status: 400, body: { error: '最后一份版本不能单独删，要删就删整条' } }
+      }
+      delete texts[provider]
+    } else if (body.text !== undefined) {
+      const text = String(body.text || '').trim()
+      if (!text) return { status: 400, body: { error: '这一版的内容不能空着' } }
+      texts[provider] = { text, mode: String(body.mode || '') }
     }
+    let next = withMirror(item, texts)
+    if (body.title !== undefined) {
+      const title = String(body.title || '').trim()
+      if (!title) return { status: 400, body: { error: '名字不能空着' } }
+      if (items.some((row) => String(row.title || '') === title)) {
+        return { status: 409, body: { error: '已经有同名的一条了' } }
+      }
+      next = Object.assign({}, next, { title })
+    }
+    items[at] = next
+    return favoritesReply(items)
+  }
+  // POST /favorites：同标题就把这段并成该服务的那一版
+  const title = String(body.title || '').trim()
+  const text = String(body.text || '').trim()
+  if (!title) return { status: 400, body: { error: '先给这条起个名字' } }
+  if (!text) return { status: 400, body: { error: '内容不能空着' } }
+  const at = items.findIndex((item) => String(item.title || '') === title)
+  if (at >= 0) {
+    const item = items[at]
+    const before = favoriteTextOf(item, provider)
+    const texts = Object.assign({}, favoriteTexts(item), { [provider]: { text, mode: String(body.mode || '') } })
+    items[at] = withMirror(item, texts)
+    const reply = favoritesReply(items)
+    reply.body.merged = true
+    reply.body.duplicate = before === text
+    return reply
+  }
+  // 同一个内容换个标题再存＝重复：老规矩，不多出一条
+  if (items.some((item) => Object.keys(favoriteTexts(item)).some((id) => favoriteTextOf(item, id) === text))) {
     return { status: 200, body: { items, limit: 10, duplicate: true } }
   }
   if (items.length >= 10) {
     return { status: 409, body: { error: '最多存 10 条，先删掉一条再存' } }
   }
-  // 宿主给的 id 是唯一的：「先删旧、再存新」之后同一条会换一个全新 id。
-  // 从前这里拿条数拼 id，删一条再存一条就会撞号，两条不同的话共用一个 id，
-  // 本机顺序和"当前选中"都跟着串味——所以这里发号，不拼内容。
   favoriteSeq += 1
-  const created = {
-    id: 'p-' + favoriteSeq,
-    title: String(body.title || ''),
-    text,
-    mode: String(body.mode || ''),
-  }
-  keep([created].concat(items))
-  return replies.favorites
+  const created = withMirror(
+    { id: 'p-' + favoriteSeq, title },
+    { [provider]: { text, mode: String(body.mode || '') } },
+  )
+  items.unshift(created)
+  return favoritesReply(items)
 }
 
 /** 一个查询参数的值；没有就是 null。 */
@@ -1468,7 +1540,9 @@ const favItem = (node, name) => favItemNodes(node).find((item) => textOf(item) =
 const favHandles = (node) => findAll(node, (item) => item.type === 'button' && hasClass(item, 'mw-favdrag'))
 const favStatus = (node) => findAll(node, (item) => item.props.role === 'status' && hasClass(item, 'mw-sr'))[0]
 const favNameInput = (node) => findAll(node, (item) => item.type === 'input' && item.props.id === 'glow-fav-name')[0]
-const favTextInput = (node) => findAll(node, (item) => item.type === 'textarea' && item.props.id === 'glow-fav-text')[0]
+const favTextInputFor = (node, provider) =>
+  findAll(node, (item) => item.type === 'textarea' && item.props.id === 'glow-fav-text-' + provider)[0]
+const favTextInput = (node) => favTextInputFor(node, 'h3')
 const favAction = (node, label) => findAll(node, (item) => item.type === 'button' && textOf(item) === label)[0]
 const favPosts = () => posts.filter((entry) => entry.url === '/api/glow/favorites').length
 
@@ -1600,21 +1674,24 @@ check(
   String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
 )
 
-// ---- 改内容：请求体对、左栏标题不动、不多出一条
+// ---- 改内容：走 /favorites/update 只改这一版，左栏标题不动、不多出一条
 favItem(tree, '海边日落').props.onClick()
 tree = paint()
-const postsBeforeText = favPosts()
+const updateCalls = () => posts.filter((entry) => entry.url === '/api/glow/favorites/update').length
+const lastUpdatePost = () => posts.filter((entry) => entry.url === '/api/glow/favorites/update').pop()
+const updatesBeforeText = updateCalls()
 favTextInput(tree).props.onChange({ target: { value: '背景换成黄昏的海边' } })
 tree = paint()
-check('只改了内容、还没点「保存修改」时不发请求', favPosts() === postsBeforeText, String(favPosts() - postsBeforeText))
+check('只改了内容、还没点「保存修改」时不发请求', updateCalls() === updatesBeforeText, String(updateCalls() - updatesBeforeText))
 favAction(tree, '保存修改').props.onClick()
 await settle()
 tree = paint()
-const contentPost = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(postsBeforeText)[0]
+const contentPost = lastUpdatePost()
 check(
-  '改内容保存发的是新内容，名字原样',
-  Boolean(contentPost) && contentPost.body.text === '背景换成黄昏的海边' &&
-    contentPost.body.title === '海边日落',
+  '改内容保存发的是 update：这一条的 id + provider + 新文案，不碰标题',
+  Boolean(contentPost) && contentPost.body.id === 'f1' &&
+    contentPost.body.provider === 'h3' && contentPost.body.text === '背景换成黄昏的海边' &&
+    contentPost.body.title === undefined,
   JSON.stringify(contentPost && contentPost.body),
 )
 check(
@@ -1628,20 +1705,21 @@ check(
   String(favTextInput(tree).props.value),
 )
 
-// ---- 重命名：没名字的走「补名」，有名字的走「删旧存新」，位置都不许乱
+// ---- 改名字：也是 /favorites/update，id 不变，所以顺序和座次都不动
 favItem(tree, '未命名').props.onClick()
 tree = paint()
-const postsBeforeRename = favPosts()
+const updatesBeforeRename = updateCalls()
 favNameInput(tree).props.onChange({ target: { value: '早先那句' } })
 tree = paint()
 favAction(tree, '保存修改').props.onClick()
 await settle()
 tree = paint()
-const renamePost = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(postsBeforeRename)[0]
+const renamePost = lastUpdatePost()
 check(
-  '重命名把新名字和原话一起发出去',
-  Boolean(renamePost) && renamePost.body.title === '早先那句' &&
-    renamePost.body.text === '早先存的一句旧话',
+  '改名字发的是 update：只带 id 和新名字，不重发文案',
+  updateCalls() === updatesBeforeRename + 1 &&
+    Boolean(renamePost) && renamePost.body.id === 'f2' && renamePost.body.title === '早先那句' &&
+    renamePost.body.text === undefined,
   JSON.stringify(renamePost && renamePost.body),
 )
 check(
@@ -1655,7 +1733,7 @@ check(
   String(favNameInput(tree).props.value),
 )
 
-const postsBeforeSecondRename = favPosts()
+const updatesBeforeSecondRename = updateCalls()
 const removesBeforeSecondRename = removeCalls()
 favItem(tree, '窗台猫').props.onClick()
 tree = paint()
@@ -1664,14 +1742,15 @@ tree = paint()
 favAction(tree, '保存修改').props.onClick()
 await settle()
 tree = paint()
-const secondRenamePosts = posts.filter((entry) => entry.url === '/api/glow/favorites').slice(postsBeforeSecondRename)
+const secondRenamePost = lastUpdatePost()
 check(
-  '已经有名字的条目改名：先试补名，再删旧 + 存新（两步都真的走了）',
-  secondRenamePosts.length === 2 &&
-    removeCalls() === removesBeforeSecondRename + 1 &&
-    secondRenamePosts[1].body.title === '窗边猫' &&
-    secondRenamePosts[1].body.text === '一只猫在窗台',
-  JSON.stringify(secondRenamePosts.map((entry) => entry.body)) +
+  '已经有名字的条目改名：一次 update 就够了，不再「删旧 + 存新」',
+  updateCalls() === updatesBeforeSecondRename + 1 &&
+    removeCalls() === removesBeforeSecondRename &&
+    Boolean(secondRenamePost) && secondRenamePost.body.id === 'f3' &&
+    secondRenamePost.body.title === '窗边猫' &&
+    secondRenamePost.body.provider === undefined,
+  JSON.stringify(secondRenamePost && secondRenamePost.body) +
     ' / removes ' + String(removeCalls() - removesBeforeSecondRename),
 )
 check(
@@ -5567,6 +5646,347 @@ replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
 SETTINGS.body.settings.imageProvider = 'h3'
 JOBS.body = { active: [], recent: [] }
 
+// ---------------- 常用提示词：同一个标题下，每个服务各存一版（texts）
+//
+// 用户要的是「一条词条里两套文案」：同一个标题，H3 一份、Qwen 一份，下拉按当前
+// 服务取对应那份；保存只存成当前服务那一版，同标题再存一次就并成第二版。
+// 每条都写明「把行为改回去哪条会红」。
+
+const TWO_VERSION = {
+  id: 'v1',
+  title: '海边日落',
+  texts: {
+    h3: { text: 'H3 版：海边日落，保持原来的光线', mode: 'image2image' },
+    qwen: { text: 'Qwen 版：海边日落，短一点', mode: 'text2image' },
+  },
+  text: 'H3 版：海边日落，保持原来的光线',
+  mode: 'image2image',
+}
+const ONLY_H3 = {
+  id: 'v2',
+  title: '只有 H3 的一条',
+  texts: { h3: { text: '只写了 H3 的那句', mode: 'image2image' } },
+  text: '只写了 H3 的那句',
+  mode: 'image2image',
+}
+const ONLY_QWEN = {
+  id: 'v3',
+  title: '只有 Qwen 的一条',
+  texts: { qwen: { text: '只写了 Qwen 的那句', mode: 'text2image' } },
+  text: '',
+  mode: '',
+}
+/** 升级前的老条目：只有一句原话，没有 texts。 */
+const OLD_SHAPE = { id: 'v4', title: '升级前的老条目', text: '老条目只有一句原话', mode: 'image2image' }
+
+/** 换一份常用提示词；写接口会就地改这一份，所以每个场景都拿新的深拷贝。 */
+function setFavoritesFixture(items) {
+  replies.favorites = {
+    status: 200,
+    body: { items: items.map((item) => JSON.parse(JSON.stringify(item))), limit: 10 },
+  }
+}
+
+/** 从下拉里挑一条（value 是 favoriteKey，这里就是 id）。 */
+function pickFavorite(node, key) {
+  const select = favSelectOf(node)
+  if (!select) return false
+  select.props.onChange({ target: { value: key } })
+  return true
+}
+
+const favShape = module.__test || {}
+check(
+  '只有 text 的老形状当成「两版同文」——升级后不会从某个服务的下拉里消失',
+  favShape.favoriteVersionOf({ text: '一句老话', mode: 'image2image' }, 'h3').text === '一句老话' &&
+    favShape.favoriteVersionOf({ text: '一句老话', mode: 'image2image' }, 'qwen').text === '一句老话',
+  JSON.stringify(favShape.favoriteVersionOf({ text: '一句老话' }, 'qwen')),
+)
+check(
+  '空白的那一版算「没写」，不算一版空文案',
+  favShape.favoriteVersionOf({ texts: { qwen: { text: '   ' } } }, 'qwen') === null,
+  JSON.stringify(favShape.favoriteVersionOf({ texts: { qwen: { text: '   ' } } }, 'qwen')),
+)
+check(
+  '两版的顺序固定 H3 → Qwen',
+  favShape.favoriteVersionList({}).map((each) => each.id).join('/') === 'h3/qwen',
+  favShape.favoriteVersionList({}).map((each) => each.id).join('/'),
+)
+
+// ---- ① 下拉只列「当前服务写了那一版」的条目；挑中填的也是那一版
+SETTINGS.body.settings.imageProvider = 'h3'
+setFavoritesFixture([TWO_VERSION, ONLY_H3, ONLY_QWEN, OLD_SHAPE])
+localStore.clear()
+tree = await mountText()
+check(
+  'H3 下只列有 H3 版的条目（只有 Qwen 版的那条不出现）',
+  favoriteOptionText(tree) === '选一条常用提示词…/海边日落/只有 H3 的一条/升级前的老条目',
+  favoriteOptionText(tree),
+)
+check(
+  '升级前的老条目照样在两个服务的下拉里（两版同文）',
+  favoriteOptionText(tree).includes('升级前的老条目'),
+  favoriteOptionText(tree),
+)
+check('两条分明都在列表里（计数按条算，不按版本算）', textOf(tree).includes('（4/10）'), textOf(tree).slice(0, 200))
+check(
+  '保存区写清这段存成哪一版',
+  textOf(tree).includes('这段只存成 H3-Image 的版本'),
+  textOf(tree).slice(0, 260),
+)
+
+pickFavorite(tree, 'v1')
+tree = paint()
+check(
+  '选中后填进框里的是 H3 那一版的原话',
+  String(fieldByLabel(tree, '你想画什么').props.value) === 'H3 版：海边日落，保持原来的光线',
+  String(fieldByLabel(tree, '你想画什么').props.value),
+)
+
+// ---- ② 切服务：下拉立刻换一批，同一条填的是另一版
+providerChipOf(tree, 'Qwen-Image-2.1').props.onClick()
+await settle()
+tree = paint()
+check(
+  '切到 Qwen 之后下拉随之变（只列有 Qwen 版的）',
+  favoriteOptionText(tree) === '选一条常用提示词…/海边日落/只有 Qwen 的一条/升级前的老条目',
+  favoriteOptionText(tree),
+)
+check(
+  '保存区的说明也跟着换成 Qwen',
+  textOf(tree).includes('这段只存成 Qwen-Image-2.1 的版本'),
+  textOf(tree).slice(0, 260),
+)
+pickFavorite(tree, 'v1')
+tree = paint()
+check(
+  '同一条在 Qwen 下填的是 Qwen 那一版，不是 H3 那句',
+  String(fieldByLabel(tree, '你想画什么').props.value) === 'Qwen 版：海边日落，短一点',
+  String(fieldByLabel(tree, '你想画什么').props.value),
+)
+
+// ---- ③ 一条都没有对应版本时：写明原因，不显示成空白
+setFavoritesFixture([ONLY_H3])
+tree = await mountText()
+providerChipOf(tree, 'Qwen-Image-2.1').props.onClick()
+await settle()
+tree = paint()
+check(
+  '当前服务一条都没有时给空态文案（不是空白、不报错）',
+  textOf(tree).includes('还没有 Qwen-Image-2.1 版') && textOf(tree).includes('补一份'),
+  textOf(tree).slice(0, 400),
+)
+check('空态里没有那个空下拉', !favSelectOf(tree), String(Boolean(favSelectOf(tree))))
+check(
+  '这条空态不是「一条都没存」那句——两种空态分得开',
+  !textOf(tree).includes('存下几句常写的'),
+  textOf(tree).slice(0, 300),
+)
+
+// ---- ④ 保存：带 provider；同标题第二次保存并成第二版，不多出一条
+setFavoritesFixture([])
+localStore.clear()
+tree = await mountText()
+fieldByLabel(tree, '你想画什么').props.onChange({ target: { value: 'H3 写的一句' } })
+fieldByLabel(tree, '给这条常用提示词起个名字').props.onChange({ target: { value: '海边夜色' } })
+tree = paint()
+buttonByText(tree, '把上面这句存为常用').props.onClick()
+await settle()
+tree = paint()
+const firstSavePost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
+check(
+  '保存时带 provider（H3 下存的就是 h3 那一版）',
+  Boolean(firstSavePost) && firstSavePost.body.provider === 'h3' &&
+    firstSavePost.body.text === 'H3 写的一句',
+  JSON.stringify(firstSavePost && firstSavePost.body),
+)
+check('第一条存下去之后是 1 条', textOf(tree).includes('（1/10）'), textOf(tree).slice(0, 200))
+
+providerChipOf(tree, 'Qwen-Image-2.1').props.onClick()
+await settle()
+tree = paint()
+fieldByLabel(tree, '你想画什么').props.onChange({ target: { value: 'Qwen 写的一句' } })
+fieldByLabel(tree, '给这条常用提示词起个名字').props.onChange({ target: { value: '海边夜色' } })
+tree = paint()
+buttonByText(tree, '把上面这句存为常用').props.onClick()
+await settle()
+tree = paint()
+const mergePost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
+check(
+  '第二次保存带的是 provider=qwen',
+  Boolean(mergePost) && mergePost.body.provider === 'qwen' && mergePost.body.text === 'Qwen 写的一句',
+  JSON.stringify(mergePost && mergePost.body),
+)
+check(
+  '同标题第二次保存没有多出一条（还是 1 条），而且当场说明并成了两版',
+  textOf(tree).includes('（1/10）') && textOf(tree).includes('同名条目已经有了一版'),
+  textOf(tree).slice(0, 400),
+)
+
+// ---- ⑤ 管理面板：一条两行版本，各自可改可删；删到最后一版就不让删
+press(tree, '管理常用提示词')
+await settle()
+tree = paint()
+const versionRow = favRows(tree)[0]
+check(
+  '左栏每条带两枚版本徽标（H3 / Qwen 都在写着的状态）',
+  Boolean(versionRow) && String(textOf(versionRow)).includes('H3') &&
+    String(textOf(versionRow)).includes('Qwen') && !String(textOf(versionRow)).includes('未设'),
+  String(versionRow && textOf(versionRow)),
+)
+const versionValues = () =>
+  String((favTextInputFor(tree, 'h3') || { props: {} }).props.value) + ' | ' +
+  String((favTextInputFor(tree, 'qwen') || { props: {} }).props.value)
+check(
+  '右栏两行版本：H3 一行、Qwen 一行，各自是自己的文案',
+  versionValues() === 'H3 写的一句 | Qwen 写的一句',
+  versionValues(),
+)
+const updatesAll = () => posts.filter((entry) => entry.url === '/api/glow/favorites/update')
+const qwenTextInput = favTextInputFor(tree, 'qwen')
+if (qwenTextInput) qwenTextInput.props.onChange({ target: { value: 'Qwen 版改过的' } })
+tree = paint()
+favAction(tree, '保存修改').props.onClick()
+await settle()
+tree = paint()
+const versionPost = updatesAll().pop()
+check(
+  '改某一版只发这一版的 update：id + provider=qwen + 新文案',
+  Boolean(versionPost) && versionPost.body.provider === 'qwen' &&
+    versionPost.body.text === 'Qwen 版改过的' && versionPost.body.title === undefined,
+  JSON.stringify(versionPost && versionPost.body),
+)
+check(
+  '改完 H3 那一版一个字没动（两版互不牵连）',
+  versionValues() === 'H3 写的一句 | Qwen 版改过的',
+  versionValues(),
+)
+
+const versionEntryKey = String(favRows(tree)[0].props['data-favkey'])
+const delQwen = findAll(
+  favEditor(tree),
+  (node) => node.type === 'button' && node.props['aria-label'] === '删掉这一条的 Qwen-Image-2.1 版',
+)[0]
+check('写过的版本有「删除这一版」', Boolean(delQwen), textOf(favEditor(tree)).slice(0, 200))
+if (delQwen) delQwen.props.onClick()
+await settle()
+tree = paint()
+const removeVersionPost = updatesAll().pop()
+check(
+  '删某一版发的是 update + provider + remove',
+  Boolean(removeVersionPost) && removeVersionPost.body.provider === 'qwen' &&
+    removeVersionPost.body.remove === true && removeVersionPost.body.id === versionEntryKey,
+  JSON.stringify(removeVersionPost && removeVersionPost.body),
+)
+check(
+  '删掉之后那一行变成「未设」，H3 那版还留着',
+  textOf(favEditor(tree)).includes('未设') &&
+    String((favTextInputFor(tree, 'h3') || { props: {} }).props.value) === 'H3 写的一句',
+  textOf(favEditor(tree)).slice(0, 240),
+)
+const delH3 = findAll(
+  favEditor(tree),
+  (node) => node.type === 'button' && node.props['aria-label'] === '删掉这一条的 H3-Image 版',
+)[0]
+check(
+  '只剩一版时「删除这一版」不可用（不许把这条删成空卡片）',
+  Boolean(delH3) && delH3.props.disabled === true,
+  JSON.stringify(delH3 && delH3.props.disabled),
+)
+check('删掉的那一版在左栏徽标上随之变成「未设」', String(textOf(favRows(tree)[0])).includes('未设'), String(textOf(favRows(tree)[0])))
+
+press(tree, '关闭')
+await settle()
+tree = paint()
+check(
+  '关掉面板：Qwen 下没有这一版了，回到空态而不是空白',
+  textOf(tree).includes('还没有 Qwen-Image-2.1 版'),
+  textOf(tree).slice(0, 400),
+)
+
+// ---- ⑥ 挑来的那一版自带出图方式：再存一次时沿用它的 mode，不按面板场景猜
+SETTINGS.body.settings.imageProvider = 'h3'
+setFavoritesFixture([TWO_VERSION])
+localStore.clear()
+tree = await mountText()
+pickFavorite(tree, 'v1')
+tree = paint()
+fieldByLabel(tree, '给这条常用提示词起个名字').props.onChange({ target: { value: '海边日落' } })
+tree = paint()
+buttonByText(tree, '把上面这句存为常用').props.onClick()
+await settle()
+tree = paint()
+const modePost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
+check(
+  '从下拉挑来的图生图版本，存回去还是 image2image（不是面板的 text2image）',
+  Boolean(modePost) && modePost.body.mode === 'image2image' && modePost.body.provider === 'h3',
+  JSON.stringify(modePost && modePost.body),
+)
+
+// ---- ⑦ 没有那一版时：写「未设」+「补一份」，点开才出现输入框；补完两版都在
+SETTINGS.body.settings.imageProvider = 'h3'
+setFavoritesFixture([ONLY_H3])
+localStore.clear()
+tree = await mountText()
+press(tree, '管理常用提示词')
+await settle()
+tree = paint()
+const qwenBlock = () =>
+  findAll(favEditor(tree), (node) => node.props['data-favver-edit'] === 'qwen')[0]
+check(
+  '没有的那一版写「未设」，不摆一个不知道要不要写的空框',
+  Boolean(qwenBlock()) && String(textOf(qwenBlock())).includes('未设') &&
+    !favTextInputFor(tree, 'qwen'),
+  String(qwenBlock() && textOf(qwenBlock())),
+)
+const fillBtn = findAll(
+  favEditor(tree),
+  (node) => node.type === 'button' && node.props['aria-label'] === '给这一条补一份 Qwen-Image-2.1 版',
+)[0]
+check('「未设」旁边有「补一份」', Boolean(fillBtn), textOf(favEditor(tree)).slice(0, 220))
+if (fillBtn) fillBtn.props.onClick()
+tree = paint()
+check(
+  '点了「补一份」才出现输入的地方',
+  Boolean(favTextInputFor(tree, 'qwen')),
+  textOf(favEditor(tree)).slice(0, 220),
+)
+const updatesBeforeFill = updatesAll().length
+if (favTextInputFor(tree, 'qwen')) {
+  favTextInputFor(tree, 'qwen').props.onChange({ target: { value: '补上的 Qwen 版' } })
+}
+tree = paint()
+favAction(tree, '保存修改').props.onClick()
+await settle()
+tree = paint()
+const fillPost = updatesAll().pop()
+check(
+  '补的那一版发的是 update（provider=qwen），H3 那一版不跟着变',
+  updatesAll().length === updatesBeforeFill + 1 && Boolean(fillPost) &&
+    fillPost.body.provider === 'qwen' && fillPost.body.text === '补上的 Qwen 版' &&
+    String((favTextInputFor(tree, 'h3') || { props: {} }).props.value) === '只写了 H3 的那句',
+  JSON.stringify(fillPost && fillPost.body),
+)
+check(
+  '补完左栏两枚徽标都变成「写着」的状态',
+  Boolean(favRows(tree)[0]) && !String(textOf(favRows(tree)[0])).includes('未设'),
+  String(favRows(tree)[0] && textOf(favRows(tree)[0])),
+)
+press(tree, '关闭')
+await settle()
+tree = paint()
+providerChipOf(tree, 'Qwen-Image-2.1').props.onClick()
+await settle()
+tree = paint()
+check(
+  '补完之后 Qwen 下也看得见这条了（不用回管理里点第二次）',
+  favoriteOptionText(tree).includes('只有 H3 的一条'),
+  favoriteOptionText(tree),
+)
+
+SETTINGS.body.settings.imageProvider = 'h3'
+setFavoritesFixture([])
+localStore.clear()
 // ---------------------------------------------------------------------- 收尾
 
 if (failed > 0) {
@@ -5576,3 +5996,5 @@ if (failed > 0) {
 console.log(`界面规则检查通过：${passed} 项断言全部成立`)
 // A three-second toast timer is still armed; the assertions are done.
 process.exit(0)
+
+

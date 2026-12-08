@@ -227,6 +227,11 @@ window.__ModuleLoader__.load({
       { id: 'qwen', label: 'Qwen-Image-2.1', short: 'Qwen', note: '只走队列，一次 1 张、参考图 1 张' },
     ]
 
+    /** 一个服务的全名（下拉、提示语里用）；不认识的 id 原样给回来。 */
+    function providerLabel(id) {
+      return (PROVIDERS.find((item) => item.id === id) || {}).label || String(id || '')
+    }
+
     /**
      * 设置就是这 8 项：保存、导出、覆盖提示都按这份白名单走，以后再多一项
      * 只改这里一处，不会再出现「文案写 6 项、实际存了 7 项」这种漂移。
@@ -238,9 +243,10 @@ window.__ModuleLoader__.load({
     ]
 
     /**
-     * 常用提示词的顺序是**本机偏好**：宿主的常用提示词接口只有新增、删除、补名，
-     * 没有"排序"这个动作，所以顺序存在浏览器本地，按条目的稳定标识（id，其次
-     * 名字/原话）记一串 key。换台机器上新装的顺序回到服务端给的顺序，不影响内容。
+     * 常用提示词的顺序是**本机偏好**：宿主的常用提示词接口只有新增/合并某一版、
+     * 改某一版或改名、整条删除，没有"排序"这个动作，所以顺序存在浏览器本地，
+     * 按条目的稳定标识（id，其次名字/原话）记一串 key。换台机器上新装的顺序回到
+     * 服务端给的顺序，不影响两版文案。
      */
     const FAVORITE_ORDER_KEY = 'glow.favorites.order'
 
@@ -261,6 +267,50 @@ window.__ModuleLoader__.load({
       } catch {
         // 存不下（隐私模式、配额满）只影响这一次的顺序，不是错误。
       }
+    }
+
+    /**
+     * 一条常用提示词里存着**每个服务一份文案**：同一个标题下，H3 一份、Qwen 一份，
+     * 每份自带出图方式（同一标题下两版可以一个是文生图、一个是图生图）。
+     *
+     *   { id, title?, texts: { h3?: { text, mode }, qwen?: { text, mode } }, text, mode }
+     *
+     * `text` / `mode` 是兼容镜像（h3 优先），界面只读 `texts`。升级前的老词条
+     * 根本没有 `texts`，按「两版同文」读——宿主那边把老数据升级出来的也是这个样子，
+     * 少了这一步它们会在两个服务的下拉里一起消失。
+     */
+    const FAVORITE_MODES = { text2image: '文生图', image2image: '图生图' }
+
+    function favoriteTextsOf(item) {
+      const raw = item && item.texts && typeof item.texts === 'object' ? item.texts : null
+      if (raw) return raw
+      const text = String((item && item.text) || '')
+      if (!text.trim()) return {}
+      const mode = item && FAVORITE_MODES[item.mode] ? item.mode : ''
+      return { h3: { text, mode }, qwen: { text, mode } }
+    }
+
+    /** 某个服务那一版；**空串算没写**，不算一版空文案（否则列表里会出现空卡片）。 */
+    function favoriteVersionOf(item, provider) {
+      const version = favoriteTextsOf(item)[provider]
+      if (!version || typeof version !== 'object') return null
+      const text = String(version.text || '')
+      if (!text.trim()) return null
+      const mode = FAVORITE_MODES[version.mode] ? version.mode : ''
+      return { text, mode }
+    }
+
+    /** 这条在某个服务下看不看得见——下拉的过滤就用这一条。 */
+    function favoriteHasVersion(item, provider) {
+      return Boolean(favoriteVersionOf(item, provider))
+    }
+
+    /** 两版都列出来，顺序固定 H3 → Qwen；管理面板按这个渲染每一行。 */
+    function favoriteVersionList(item) {
+      return PROVIDERS.map((each) => ({
+        id: each.id, label: each.label, short: each.short,
+        version: favoriteVersionOf(item, each.id),
+      }))
     }
 
     /**
@@ -1170,6 +1220,26 @@ cursor: pointer; font: inherit; font-size: 13px;
 .mw-favmove .mw-btn { flex: 1 1 auto; }
 .mw-faveditops { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .mw-faveditops .mw-btn { flex: 1 1 auto; }
+/* 常用提示词存成**当前服务的版本**：一句说明，紧贴在保存按钮上面，
+   和起名、保存同属一块（左栏 404px，纵向已排满，不新开一整块）。 */
+.mw-favsavenote { margin-top: 6px; font-size: 12px; line-height: 1.5;
+  color: var(--dsw-alias-label-secondary); }
+/* 管理面板每条下面两枚版本徽标（H3 / Qwen）：写了的那版实心，没写的虚线 +「未设」，
+   当前服务那一枚加一道品牌色描边。左栏只有 190px，所以只放标签、不放正文。 */
+.mw-favvers { display: flex; flex-direction: column; gap: 2px; flex: none;
+  align-self: center; padding-inline-end: 6px; }
+.mw-favver { font-size: 11px; line-height: 1.4; padding: 0 6px; border-radius: 6px;
+  border: 1px dashed var(--mw-hair); color: var(--dsw-alias-label-secondary);
+  white-space: nowrap; }
+.mw-favver.on { border-style: solid; border-color: var(--mw-edge);
+  background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.mw-favver.current { border-color: var(--dsw-alias-brand-primary); }
+/* 右栏：一个服务一版（H3 一行、Qwen 一行），标题右边标着这一版的出图方式。 */
+.mw-favedver { margin-top: 10px; }
+.mw-favedverhead { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
+.mw-favedvername { font-size: 12px; font-weight: 600; }
+.mw-favedvermode { font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.mw-favdeldver { margin-top: 4px; }
 .mw-favtext { flex: 1 1 auto; font: inherit; font-size: 12px; line-height: 1.5; text-align: left;
   color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2);
   border: 1px solid transparent; border-radius: 10px; padding: 6px 8px; cursor: pointer;
@@ -1583,6 +1653,36 @@ cursor: pointer; font: inherit; font-size: 13px;
       )
     }
 
+    /**
+    /**
+     * 管理面板每条下面那两枚版本徽标（H3 / Qwen）：这一版有文案就是实心的，
+     * 没写就是虚线 +「未设」，当前服务那一枚另加一道品牌色描边。
+     *
+     * 只是标记、不带正文——左栏一行一条，文案留给右栏编辑。
+     */
+    function FavVersionBadges(props) {
+      return h(
+        'div',
+        { className: 'mw-favvers' },
+        favoriteVersionList(props.item).map((each) =>
+          h(
+            'span',
+            {
+              key: each.id,
+              className: 'mw-favver' + (each.version ? ' on' : '') +
+                (each.id === props.provider ? ' current' : ''),
+              'data-favver': each.id,
+              title: each.version
+                ? each.label + ' 版：' + (FAVORITE_MODES[each.version.mode] || '没记出图方式') +
+                  '，' + each.version.text.length + ' 字'
+                : each.label + ' 版还没写',
+            },
+            each.version ? each.short : each.short + ' 未设',
+          ),
+        ),
+      )
+    }
+
     function useT(ctx) {
       const translate = ctx.locale.bind(NS)
       const [, force] = React.useReducer((x) => x + 1, 0)
@@ -1818,9 +1918,12 @@ cursor: pointer; font: inherit; font-size: 13px;
         // 管理面板是左右两栏：左栏选中哪条（key），右栏就是它的草稿。
         // 草稿只在点「保存修改」时落回服务端，之前一个字不写。
         const [favoriteSel, setFavoriteSel] = React.useState('')
-        const [favoriteDraft, setFavoriteDraft] = React.useState({ title: '', text: '' })
+        // 右栏草稿：名字 + 每个服务一版（texts.h3 / texts.qwen，各自带 text、mode）。
+        const [favoriteDraft, setFavoriteDraft] = React.useState({ title: '', texts: {} })
         // 「新增一条」：左栏先出现一条虚线的「还没保存」，右栏写它的名字和内容。
         const [favoriteAdding, setFavoriteAdding] = React.useState(false)
+        // 正在给哪一版「补一份」：点开才显示输入框，没点开只写「未设」。
+        const [favoriteFill, setFavoriteFill] = React.useState('')
         // 切走时没保存的改动被丢掉了——说一句，不假装什么都没发生。
         const [favoriteNotice, setFavoriteNotice] = React.useState('')
         // 拖完/挪完播报一次「「X」移到第 N 位」：一个视觉隐藏的 role="status"。
@@ -1995,19 +2098,34 @@ cursor: pointer; font: inherit; font-size: 13px;
             setFavoritesError('先给这条起个名字')
             return
           }
+          // 出图方式跟着这段文案走：从下拉里挑来的那一版记着自己的方式，就沿用它的；
+          // 自己现写的一段按面板此刻的场景算。
+          const picked = favoritesOrdered.find((item) => favoriteKey(item) === favoritePicked)
+          const pickedVersion = picked ? favoriteVersionOf(picked, provider) : null
+          const mode = (pickedVersion && pickedVersion.text === text ? pickedVersion.mode : '') ||
+            (target === 'text' ? 'text2image' : 'image2image')
           setFavoritesBusy(true)
           setFavoritesError('')
           try {
             const data = await call('/favorites', {
               method: 'POST',
-              body: { title, text, mode: target === 'text' ? 'text2image' : 'image2image' },
+              // provider 说明这段是哪个服务的版本：同标题已经有条目时，宿主把这段
+              // 并成那一版（回包 merged），于是同一个标题下两套服务各一份。
+              body: { title, text, mode, provider },
             })
             const items = Array.isArray(data.items) ? data.items : []
             setFavorites(items)
             if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
-            if (!data.renamed && !data.duplicate) rememberNewFavorite(items, text)
+            if (data.merged) {
+              // 没多出一条，只是给同标题补了另一版——说清楚，免得用户以为存丢了。
+              notify('同名条目已经有了一版：这段存成了 ' + providerLabel(provider) + ' 那一版')
+            } else if (data.duplicate) {
+              notify('这条已经在常用里了')
+            } else {
+              if (!data.renamed) rememberNewFavorite(items, title)
+              notify('已存为 ' + providerLabel(provider) + ' 版常用提示词')
+            }
             setFavoriteTitle('')
-            notify(data.renamed ? '已给这条补上名字' : data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
           } catch (err) {
             setFavoritesError(err.message)
           } finally {
@@ -2038,10 +2156,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               const nextKey = rest.length ? rest[Math.min(goneAt, rest.length - 1)] : ''
               const nextItem = nextKey ? left.find((item) => favoriteKey(item) === nextKey) : undefined
               setFavoriteSel(nextKey)
-              setFavoriteDraft({
-                title: nextItem ? String(nextItem.title || '') : '',
-                text: nextItem ? String(nextItem.text || '') : '',
-              })
+              setFavoriteDraft(draftFrom(nextItem))
             }
             notify('已删掉这一条')
           } catch (err) {
@@ -2053,11 +2168,13 @@ cursor: pointer; font: inherit; font-size: 13px;
 
         // ------------------------------------------------- 管理常用提示词
         //
-        // 宿主只认三件事：新增（POST /favorites）、删除（POST /favorites/remove）、
-        // 给没名字的条目补名（同一句原话再 POST 一次 /favorites）。所以这里：
+        // 宿主这边：新增 / 合并某一版（POST /favorites，同标题就并成该服务那一版）、
+        // 改某一版或改名或删某一版（POST /favorites/update）、整条删除（/favorites/remove）。
+        // 所以这里：
         //   · 排序 → 只存在本机（localStorage），不动服务端；
-        //   · 改名 → 用"同一句原话 + 新名字"再 POST 一次；
-        //   · 改内容 → 服务端没有"改"这个动作，按"先存新的、再删旧的"两步走。
+        //   · 改名 → /favorites/update { id, title }，id 不变，顺序自然不动；
+        //   · 改文案 → /favorites/update { id, provider, text, mode }，只动这一版；
+        //   · 删某一版 → /favorites/update { id, provider, remove: true }。
 
         /** 按本机顺序排好的列表：没记过座次的条目排在最后，服务端给的先后不变。 */
         function sortByFavoriteOrder(list) {
@@ -2490,12 +2607,12 @@ cursor: pointer; font: inherit; font-size: 13px;
 
         /**
          * 新存的一条排在本机顺序的最前面：否则它会被排到所有"有座次"的条目后面，
-         * 用户刚存的东西反而要翻到最后才找得到。
+         * 用户刚存的东西反而要翻到最后才找得到。按标题认——同一个标题只有一条。
          */
-        function rememberNewFavorite(items, text) {
+        function rememberNewFavorite(items, title) {
           if (!favoriteOrder.length) return
           const created = (Array.isArray(items) ? items : []).find(
-            (entry) => String(entry.text || '') === String(text || ''),
+            (entry) => String(entry.title || '') === String(title || ''),
           )
           if (!created) return
           const key = favoriteKey(created)
@@ -2506,28 +2623,45 @@ cursor: pointer; font: inherit; font-size: 13px;
           })
         }
 
-        /** 右栏的草稿换人：一律从"这一刻的那条"抄过来，不继承上一条改了一半的字。 */
-        function seedFavoriteDraft(entry) {
-          setFavoriteDraft({
-            title: entry ? String(entry.title || '') : '',
-            text: entry ? String(entry.text || '') : '',
+        /**
+         * 右栏的草稿：名字 + 每个服务一版（h3 / qwen）。一律从"这一刻的那条"
+         * 抄过来，不继承上一条改了一半的字。
+         */
+        function draftFrom(entry) {
+          const texts = {}
+          PROVIDERS.forEach((each) => {
+            const version = favoriteVersionOf(entry, each.id)
+            texts[each.id] = { text: version ? version.text : '', mode: version ? version.mode : '' }
           })
+          return { title: entry ? String(entry.title || '') : '', texts }
         }
 
-        /** 选中左栏的一条：右栏换成它的名字和内容。 */
+        function seedFavoriteDraft(entry) {
+          setFavoriteDraft(draftFrom(entry))
+        }
+
+        /** 选中左栏的一条：右栏换成它的名字和两版文案。 */
         function selectFavorite(key) {
           setFavoriteAdding(false)
+          setFavoriteFill('')
           setFavoriteSel(String(key || ''))
           seedFavoriteDraft(favoritesOrdered.find((item) => favoriteKey(item) === key))
         }
 
         /** 右栏现在有没有还没保存的改动（正在写的新条目也算）。 */
         function draftDirty() {
-          if (favoriteAdding) return Boolean(favoriteDraft.title.trim() || favoriteDraft.text.trim())
+          if (favoriteAdding) {
+            if (favoriteDraft.title.trim()) return true
+            return PROVIDERS.some((each) => String((favoriteDraft.texts[each.id] || {}).text || '').trim())
+          }
           const entry = favoritesOrdered.find((item) => favoriteKey(item) === favoriteSel)
           if (!entry) return false
-          return favoriteDraft.title !== String(entry.title || '') ||
-            favoriteDraft.text !== String(entry.text || '')
+          if (favoriteDraft.title !== String(entry.title || '')) return true
+          return PROVIDERS.some((each) => {
+            const before = favoriteVersionOf(entry, each.id)
+            const now = String((favoriteDraft.texts[each.id] || {}).text || '')
+            return now !== (before ? before.text : '')
+          })
         }
 
         /**
@@ -2556,15 +2690,17 @@ cursor: pointer; font: inherit; font-size: 13px;
           if (favoriteAdding) return
           setFavoriteNotice(leavingDirtyText())
           setFavoriteAdding(true)
+          setFavoriteFill('')
           setFavoriteSel('')
-          setFavoriteDraft({ title: '', text: '' })
+          setFavoriteDraft(draftFrom(null))
         }
 
         function closeFavoritesManager() {
           setFavoritesManageOpen(false)
           setFavoriteAdding(false)
+          setFavoriteFill('')
           setFavoriteSel('')
-          setFavoriteDraft({ title: '', text: '' })
+          setFavoriteDraft(draftFrom(null))
           setFavoriteNotice('')
         }
 
@@ -2572,8 +2708,9 @@ cursor: pointer; font: inherit; font-size: 13px;
           setFavoritesError('')
           setFavoriteNotice('')
           setFavoriteAdding(false)
+          setFavoriteFill('')
           setFavoriteSel('')
-          setFavoriteDraft({ title: '', text: '' })
+          setFavoriteDraft(draftFrom(null))
           setFavoritesManageOpen(true)
           loadFavorites().then((items) => {
             // 一进来就选中第一条：右栏立刻有东西可改，不用先猜"要先点一下"。
@@ -2584,15 +2721,13 @@ cursor: pointer; font: inherit; font-size: 13px;
         }
 
         /**
-         * 改名 / 改内容在服务端会换掉 id（可能"删旧存新"）。本机顺序里那个座位
-         * 要跟着换人，否则这一条会从原来的位置掉到队尾——重命名一次就跑到最后，
-         * 用户会以为顺序乱了。
+         * 改名**不换 id**（走的是 /favorites/update），所以本机顺序里的座次天然不动。
+         * 这里留着「按标题把座次换成新 key」的兜底：万一哪天宿主换了 id，这一条也
+         * 不会掉到队尾——重命名一次就跑到最后，用户会以为顺序乱了。
          */
-        function reseatFavoriteOrder(oldKey, items, title, text) {
+        function reseatFavoriteOrder(oldKey, items, title) {
           if (!oldKey || !Array.isArray(items)) return
-          const created = items.find(
-            (entry) => String(entry.title || '') === title && String(entry.text || '') === text,
-          )
+          const created = items.find((entry) => String(entry.title || '') === String(title || ''))
           if (!created) return
           const nextKey = favoriteKey(created)
           if (!nextKey || nextKey === oldKey) return
@@ -2609,26 +2744,91 @@ cursor: pointer; font: inherit; font-size: 13px;
           })
         }
 
-        /** 右栏新增一条：名字和内容都要有；存完左栏多一条，并且选中它。 */
-        async function createFavorite(title, text) {
+        /** 改名字：/favorites/update 只换标题，两版文案一个字都不动。 */
+        async function updateFavoriteTitle(item, title) {
+          const data = await call('/favorites/update', { method: 'POST', body: { id: item.id, title } })
+          const items = Array.isArray(data.items) ? data.items : []
+          setFavorites(items)
+          if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
+          return items
+        }
+
+        /** 改某一版的文案：/favorites/update { id, provider, text, mode }。 */
+        async function updateFavoriteVersion(item, id, text, mode) {
+          const data = await call('/favorites/update', {
+            method: 'POST',
+            body: { id: item.id, provider: id, text, mode },
+          })
+          const items = Array.isArray(data.items) ? data.items : []
+          setFavorites(items)
+          if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
+          return items
+        }
+
+        /**
+         * 只删某一版：/favorites/update { id, provider, remove: true }。
+         * 最后一版不让删（宿主也会 400）：删掉它这条就成了空卡片，要删就删整条。
+         */
+        async function removeFavoriteVersion(item, id) {
+          if (favoriteVersionList(item).filter((each) => each.version).length <= 1) {
+            setFavoritesError('这是「' + (item.title || '未命名') + '」唯一的版本，删掉这条就空了；要删就点「删除这条」')
+            return
+          }
           setFavoritesBusy(true)
           setFavoritesError('')
           try {
-            const data = await call('/favorites', {
+            const data = await call('/favorites/update', {
               method: 'POST',
-              body: { title, text, mode: scenario === 'text' ? 'text2image' : 'image2image' },
+              body: { id: item.id, provider: id, remove: true },
             })
             const items = Array.isArray(data.items) ? data.items : []
             setFavorites(items)
             if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
-            if (!data.duplicate) rememberNewFavorite(items, text)
+            // 只清掉刚删那一版的草稿：另一版上没保存的改动要留在框里，不能被顺手抹掉。
+            setFavoriteDraft((current) => ({
+              ...current,
+              texts: { ...current.texts, [id]: { text: '', mode: '' } },
+            }))
+            notify('已删掉「' + (item.title || '未命名') + '」的 ' + providerLabel(id) + ' 版')
+          } catch (err) {
+            setFavoritesError(err.message)
+          } finally {
+            setFavoritesBusy(false)
+          }
+        }
+
+        /**
+         * 右栏新增一条：至少有写一版文案。写完的那几版各 POST 一次 /favorites——
+         * 第一次建条目，第二次同标题就并成另一版（宿主回 merged），所以两版都写
+         * 也只多出一条。存完选中它。
+         */
+        async function createFavorite(title, versions) {
+          const written = versions.filter((each) => each.text)
+          setFavoritesBusy(true)
+          setFavoritesError('')
+          try {
+            let items = favorites
+            let duplicate = true
+            for (const each of written) {
+              const data = await call('/favorites', {
+                method: 'POST',
+                body: { title, text: each.text, mode: each.mode, provider: each.id },
+              })
+              items = Array.isArray(data.items) ? data.items : items
+              setFavorites(items)
+              if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
+              if (!data.duplicate) duplicate = false
+            }
+            if (!duplicate) rememberNewFavorite(items, title)
             setFavoriteAdding(false)
-            const created = items.find(
-              (entry) => String(entry.title || '') === title && String(entry.text || '') === text,
-            )
+            const created = items.find((entry) => String(entry.title || '') === title)
             setFavoriteSel(created ? favoriteKey(created) : '')
             seedFavoriteDraft(created)
-            notify(data.duplicate ? '这条已经在常用里了' : '已存为常用提示词')
+            notify(duplicate
+              ? '这条已经在常用里了'
+              : written.length > 1
+                ? '已存成 ' + written.map((each) => providerLabel(each.id)).join(' + ') + ' 两版'
+                : '已存为 ' + providerLabel(written[0].id) + ' 版常用提示词')
           } catch (err) {
             setFavoritesError(err.message)
           } finally {
@@ -2637,87 +2837,9 @@ cursor: pointer; font: inherit; font-size: 13px;
         }
 
         /**
-         * 改名：先按"同一句原话再存一次"走服务端的补名逻辑。宿主只给没名字的
-         * 条目补名，已经有了名字的这条会原样返回——那时改成"先删旧的、再存新的"，
-         * 内容一个字不动，只把名字换掉。两步都失败就如实说，不假装改成了。
-         * 成功返回新的整份列表，失败返回 null（调用方据此决定还要不要往下走）。
-         */
-        async function renameFavorite(item, value) {
-          const title = String(value || '').trim()
-          if (!title) {
-            setFavoritesError('名字不能空着')
-            return null
-          }
-          setFavoritesBusy(true)
-          setFavoritesError('')
-          const mode = item.mode || (scenario === 'text' ? 'text2image' : 'image2image')
-          const text = String(item.text || '')
-          try {
-            const data = await call('/favorites', { method: 'POST', body: { title, text, mode } })
-            const items = Array.isArray(data.items) ? data.items : []
-            setFavorites(items)
-            if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
-            const same = items.find((entry) => String(entry.text || '') === text && entry.title === title)
-            if (same) return items
-            if (!item.id) {
-              setFavoritesError('服务端没有接受这次改名，请再试一次')
-              return null
-            }
-            // 补名没生效：删掉旧的、按新名字存一条一模一样的内容。
-            await call('/favorites/remove', { method: 'POST', body: { id: item.id } })
-            const added = await call('/favorites', { method: 'POST', body: { title, text, mode } })
-            const after = Array.isArray(added.items) ? added.items : items
-            setFavorites(after)
-            if (after.some((entry) => String(entry.text || '') === text && entry.title === title)) return after
-            setFavoritesError('服务端没有接受这次改名，请再试一次')
-            return null
-          } catch (err) {
-            setFavoritesError(err.message)
-            return null
-          } finally {
-            setFavoritesBusy(false)
-          }
-        }
-
-        /**
-         * 改内容：先按新内容存一条，再把旧的删掉。已经存满 10 条时存不下新的，
-         * 这一句如实说明，而不是删了旧的再失败。
-         */
-        async function updateFavoriteText(item, value) {
-          const text = String(value || '').trim()
-          if (!text) {
-            setFavoritesError('内容不能空着')
-            return null
-          }
-          if (text === String(item.text || '')) return favorites
-          if (favorites.length >= favoriteLimit) {
-            setFavoritesError('已经存满 ' + favoriteLimit + ' 条，改内容前先删一条')
-            return null
-          }
-          setFavoritesBusy(true)
-          setFavoritesError('')
-          try {
-            const mode = item.mode || (scenario === 'text' ? 'text2image' : 'image2image')
-            await call('/favorites', {
-              method: 'POST',
-              body: { title: String(item.title || ''), text, mode },
-            })
-            const data = await call('/favorites/remove', { method: 'POST', body: { id: item.id } })
-            const items = Array.isArray(data.items) ? data.items : []
-            setFavorites(items)
-            if (Number(data.limit) > 0) setFavoriteLimit(Number(data.limit))
-            return items
-          } catch (err) {
-            setFavoritesError(err.message)
-            return null
-          } finally {
-            setFavoritesBusy(false)
-          }
-        }
-
-        /**
-         * 右栏的「保存修改」：名字、内容哪个变了改哪个；两个都变就先改名、再改内容。
-         * 顺序不能反——改内容走的是"删旧存新"，删完再改名就找不回这一条了。
+         * 右栏的「保存修改」：名字改了就改名，哪一版文案改了就跟哪一版。
+         * 每一版各发一次 /favorites/update，互不牵连——改 A 版不会把 B 版弄丢。
+         * 所有校验先做完再发请求：改到一半失败，比一个字都没改更让人糊涂。
          */
         async function saveFavoriteDraft() {
           const entry = favoriteAdding
@@ -2728,50 +2850,68 @@ cursor: pointer; font: inherit; font-size: 13px;
             return
           }
           const title = favoriteDraft.title.trim()
-          const text = favoriteDraft.text.trim()
           if (!title) {
             setFavoritesError('先给这条起个名字')
             return
           }
-          if (!text) {
-            setFavoritesError('这条的内容不能空着')
+          const fallbackMode = scenario === 'text' ? 'text2image' : 'image2image'
+          const versions = PROVIDERS.map((each) => {
+            const draft = favoriteDraft.texts[each.id] || {}
+            const before = favoriteVersionOf(entry, each.id)
+            return {
+              id: each.id,
+              text: String(draft.text || '').trim(),
+              before,
+              mode: (before && before.mode) || draft.mode || fallbackMode,
+            }
+          })
+          setFavoriteNotice('')
+          if (!versions.some((each) => each.text)) {
+            setFavoritesError('这一条至少要有一份文案')
             return
           }
-          setFavoriteNotice('')
+          const emptied = versions.find((each) => !each.text && each.before)
+          if (emptied) {
+            setFavoritesError(
+              providerLabel(emptied.id) + ' 版的文案清空了；不想留这一版就点它下面的「删除这一版」',
+            )
+            return
+          }
           if (favoriteAdding) {
-            await createFavorite(title, text)
+            await createFavorite(title, versions)
             return
           }
           const oldKey = favoriteKey(entry)
-          const oldTitle = String(entry.title || '')
-          const oldText = String(entry.text || '')
-          const titleChanged = title !== oldTitle
-          const textChanged = text !== oldText
-          if (!titleChanged && !textChanged) {
+          const titleChanged = title !== String(entry.title || '')
+          const changed = versions.filter(
+            (each) => each.text && each.text !== (each.before ? each.before.text : ''),
+          )
+          if (!titleChanged && !changed.length) {
             setFavoriteNotice('这条没有改动')
             return
           }
-          let items = null
-          if (titleChanged) {
-            items = await renameFavorite(entry, title)
-            if (!items) return
+          setFavoritesBusy(true)
+          setFavoritesError('')
+          try {
+            let items = favorites
+            if (titleChanged) items = await updateFavoriteTitle(entry, title)
+            for (const each of changed) {
+              items = await updateFavoriteVersion(entry, each.id, each.text, each.mode)
+            }
+            reseatFavoriteOrder(oldKey, items, title)
+            const saved = items.find((row) => String(row.title || '') === title) || entry
+            setFavoriteSel(favoriteKey(saved))
+            seedFavoriteDraft(saved)
+            const said = []
+            if (titleChanged) said.push('名字')
+            if (changed.length) said.push(changed.map((each) => providerLabel(each.id) + ' 版').join('、'))
+            notify('已改好' + said.join('和'))
+          } catch (err) {
+            setFavoritesError(err.message)
+          } finally {
+            setFavoritesBusy(false)
           }
-          if (textChanged) {
-            const current = (items || favorites).find(
-              (row) => String(row.title || '') === title && String(row.text || '') === oldText,
-            ) || entry
-            items = await updateFavoriteText(current, text)
-            if (!items) return
-          }
-          reseatFavoriteOrder(oldKey, items || favorites, title, text)
-          const saved = (items || []).find(
-            (row) => String(row.title || '') === title && String(row.text || '') === text,
-          )
-          setFavoriteSel(saved ? favoriteKey(saved) : favoriteSel)
-          setFavoriteDraft({ title, text })
-          notify(titleChanged && textChanged ? '已改好名字和内容' : titleChanged ? '已改名' : '已改好这条的内容')
         }
-
         const PANES = ['works', 'archive']
 
         /**
@@ -4489,10 +4629,17 @@ cursor: pointer; font: inherit; font-size: 13px;
          * 常用提示词：上面这块只负责「挑一条填进框里」，下面那块负责「把框里
          * 这句存起来」。删除不在这里——所有会改动列表的动作都收进管理面板，
          * 免得左栏既当选择器又当编辑器。
+         *
+         * 一条词条里存着**每个服务一份文案**，所以这里只列「当前服务写了的那一版」
+         * 的条目；挑中之后填进去的也是那一版的原话，不是另一版。
          */
         function favoritesPickerBlock(target) {
-          const picked = favoritesOrdered.find((item) => favoriteKey(item) === favoritePicked)
-          const picker = favoritesOrdered.length > 0
+          // 只列**当前服务有这一版**的条目：切服务之后 provider 变了，这一块立刻换一批。
+          // 列表本身（favorites / favoritesOrdered）不筛：上限计数、管理面板都用全量。
+          const shown = favoritesOrdered.filter((item) => favoriteHasVersion(item, provider))
+          const picked = shown.find((item) => favoriteKey(item) === favoritePicked)
+          const emptyForProvider = favoritesOrdered.length > 0 && shown.length === 0
+          const picker = shown.length > 0
             ? h(
                 'div',
                 { className: 'mw-favrow' },
@@ -4506,19 +4653,50 @@ cursor: pointer; font: inherit; font-size: 13px;
                     onChange: (e) => {
                       const key = String(e.target.value)
                       setFavoritePicked(key)
-                      const item = favoritesOrdered.find((entry) => favoriteKey(entry) === key)
+                      const item = shown.find((entry) => favoriteKey(entry) === key)
                       if (!item) return
-                      writeDraft(target === 'text' ? 'text' : 'retouch', item.text)
-                      notify('已填入常用提示词')
+                      // 填的是**当前服务那一版**的原话；另一版是给另一套服务写的。
+                      const version = favoriteVersionOf(item, provider)
+                      if (!version) return
+                      writeDraft(target === 'text' ? 'text' : 'retouch', version.text)
+                      notify(version.mode
+                        ? '已填入 ' + providerLabel(provider) + ' 版（' + FAVORITE_MODES[version.mode] + '）'
+                        : '已填入 ' + providerLabel(provider) + ' 版')
                     },
                   },
                   h('option', { value: '' }, '选一条常用提示词…'),
-                  favoritesOrdered.map((item) =>
+                  shown.map((item) =>
                     h('option', { key: favoriteKey(item), value: favoriteKey(item) }, item.title || '未命名'),
                   ),
                 ),
               )
             : null
+          // 空态三选一，各有各的话：读失败（带重试）／一条都没存／存了但没有当前
+          // 服务的这一版。第三种以前会显示成空白，看着像"常用提示词全没了"。
+          let emptyState = null
+          if (favoritesOrdered.length === 0) {
+            emptyState = favoritesError
+              ? h(
+                  'div',
+                  { className: 'mw-err', role: 'alert', style: { marginTop: 6 } },
+                  favoritesError,
+                  h(
+                    'button',
+                    {
+                      type: 'button', className: 'mw-btn tiny', style: { marginLeft: 8 },
+                      disabled: favoritesBusy, onClick: () => loadFavorites(),
+                    },
+                    '重试',
+                  ),
+                )
+              : h('div', { className: 'mw-hint' }, '存下几句常写的，下次从下拉里选一条填回来。')
+          } else if (emptyForProvider) {
+            emptyState = h(
+              'div',
+              { className: 'mw-hint', style: { marginTop: 6 } },
+              '这些条目还没有 ' + providerLabel(provider) + ' 版：切到另一个服务用，或者在「管理常用提示词」里给它们补一份。',
+            )
+          }
           return h(
             'div',
             { key: 'fav', className: 'mw-field' },
@@ -4545,23 +4723,7 @@ cursor: pointer; font: inherit; font-size: 13px;
             favoritesError && favoritesOrdered.length > 0
               ? h('div', { className: 'mw-err', style: { marginTop: 6 } }, favoritesError)
               : null,
-            favoritesOrdered.length === 0
-              ? favoritesError
-                ? h(
-                    'div',
-                    { className: 'mw-err', role: 'alert', style: { marginTop: 6 } },
-                    favoritesError,
-                    h(
-                      'button',
-                      {
-                        type: 'button', className: 'mw-btn tiny', style: { marginLeft: 8 },
-                        disabled: favoritesBusy, onClick: () => loadFavorites(),
-                      },
-                      '重试',
-                    ),
-                  )
-                : h('div', { className: 'mw-hint' }, '存下几句常写的，下次从下拉里选一条填回来。')
-              : null,
+            emptyState,
           )
         }
 
@@ -4581,6 +4743,13 @@ cursor: pointer; font: inherit; font-size: 13px;
               'aria-label': '给这条常用提示词起个名字',
               onChange: (e) => setFavoriteTitle(String(e.target.value).slice(0, 40)),
             }),
+            // 一句话说清这段存到哪：只存成当前这个服务的版本。同一标题下另一个
+            // 服务可以另存一份——两版并存，不是把这一条改掉。
+            h(
+              'div',
+              { className: 'mw-favsavenote' },
+              '这段只存成 ' + providerLabel(provider) + ' 的版本；同标题下另一套服务可以另存一份。',
+            ),
             h('div', { style: { height: 6 } }),
             h(
               'button',
@@ -4695,6 +4864,13 @@ cursor: pointer; font: inherit; font-size: 13px;
                         },
                         title,
                       ),
+                      // 这条有哪几版：H3 / Qwen 两枚小徽标，写了的那版实心、没写的「未设」。
+                      // 列表本身**不按服务筛**——不然没法给另一个服务补一份。
+                      h(FavVersionBadges, {
+                        key: 'vers',
+                        item,
+                        provider,
+                      }),
                     )
                   }),
                 ),
@@ -4753,7 +4929,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               ? h(
                   'div',
                   { className: 'mw-hint', style: { marginTop: 0 } },
-                  '名字最多 40 字，内容最多 2000 字。改完点' +
+                  '名字最多 40 字，每一版最多 2000 字。改完点' +
                     (favoriteAdding ? '「保存这条」' : '「保存修改」') +
                     '；没保存就切到别的条目或者关掉窗口，改动会丢掉。',
                 )
@@ -4775,19 +4951,79 @@ cursor: pointer; font: inherit; font-size: 13px;
                       }))
                     },
                   }),
-                  h('div', { style: { height: 10 } }),
-                  h('label', { className: 'mw-label', htmlFor: 'glow-fav-text' }, '内容'),
-                  h('textarea', {
-                    id: 'glow-fav-text', className: 'mw-ta', rows: 5, maxLength: 2000,
-                    value: favoriteDraft.text, disabled: favoritesBusy,
-                    placeholder: '比如：背景换成海边日落，保持原来的光线',
-                    onChange: (e) => {
-                      setFavoriteNotice('')
-                      setFavoriteDraft((current) => ({
-                        ...current,
-                        text: String(e.target.value).slice(0, 2000),
-                      }))
-                    },
+                  // 同名下每个服务一版：H3 一行、Qwen 一行，各自有文案和出图方式。
+                  // 没写的那一版就在这里补一份（写进框里＋保存就是补上），
+                  // 写过的可以单独删掉——但最后一版不让删，删掉这条就成空卡片了。
+                  PROVIDERS.map((each) => {
+                    const draft = favoriteDraft.texts[each.id] || { text: '', mode: '' }
+                    const before = selected ? favoriteVersionOf(selected, each.id) : null
+                    const mode = (before && before.mode) || draft.mode || ''
+                    // 有这一版、正在新增、或者刚点了「补一份」：这一行才出现输入的地方。
+                    const writing = Boolean(before) || favoriteAdding || favoriteFill === each.id
+                    const lastOne = Boolean(before) &&
+                      favoriteVersionList(selected || {}).filter((one) => one.version).length <= 1
+                    return h(
+                      'div',
+                      { key: each.id, className: 'mw-favedver', 'data-favver-edit': each.id },
+                      h(
+                        'div',
+                        { className: 'mw-favedverhead' },
+                        h('span', { className: 'mw-favedvername' }, each.label),
+                        h(
+                          'span',
+                          { className: 'mw-favedvermode' },
+                          before || draft.text.trim()
+                            ? (FAVORITE_MODES[mode] || '出图方式没记') + ' · ' + draft.text.trim().length + ' 字'
+                            : '未设',
+                        ),
+                        // 没有这一版时不是给一个空框，而是「未设」+「补一份」：点开才出现
+                        // 输入的地方，免得每一行都摆一个看不出该不该写的空格。
+                        before || writing
+                          ? null
+                          : h(
+                              'button',
+                              {
+                                type: 'button', className: 'mw-btn tiny', disabled: favoritesBusy,
+                                'aria-label': '给这一条补一份 ' + each.label + ' 版',
+                                onClick: () => setFavoriteFill(each.id),
+                              },
+                              '补一份',
+                            ),
+                      ),
+                      writing
+                        ? h('textarea', {
+                            id: 'glow-fav-text-' + each.id, className: 'mw-ta', rows: 4, maxLength: 2000,
+                            value: draft.text, disabled: favoritesBusy,
+                            'aria-label': each.label + ' 版的文案',
+                            placeholder: before
+                              ? '这一版的文案'
+                              : each.label + ' 版还没写：写一段再点保存，就是给这条补一份',
+                            onChange: (e) => {
+                              const value = String(e.target.value).slice(0, 2000)
+                              setFavoriteNotice('')
+                              setFavoriteDraft((current) => ({
+                                ...current,
+                                texts: { ...current.texts, [each.id]: { ...(current.texts[each.id] || {}), text: value } },
+                              }))
+                            },
+                          })
+                        : null,
+                      before
+                        ? h(
+                            'button',
+                            {
+                              type: 'button', className: 'mw-btn tiny danger mw-favdeldver',
+                              disabled: favoritesBusy || lastOne,
+                              title: lastOne
+                                ? '这是最后一份版本，删掉这条就空了；要删就点「删除这条」'
+                                : '只删掉 ' + each.label + ' 这一版，另一版留着',
+                              'aria-label': '删掉这一条的 ' + each.label + ' 版',
+                              onClick: () => removeFavoriteVersion(selected, each.id),
+                            },
+                            '删除这一版',
+                          )
+                        : null,
+                    )
                   }),
                   h(
                     'div',
@@ -7438,9 +7674,15 @@ cursor: pointer; font: inherit; font-size: 13px;
       __test: {
         planFavoriteMove, dropIndexAt, favoriteDropToIndex,
         FAV_LONG_PRESS_MS, FAV_LONG_PRESS_SLOP,
+        favoriteTextsOf, favoriteVersionOf, favoriteHasVersion, favoriteVersionList,
+        FAVORITE_MODES,
       },
     }
   },
 })
+
+
+
+
 
 

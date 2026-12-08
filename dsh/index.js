@@ -358,6 +358,19 @@ const MAX_FAVORITE_TITLE = 40
 const MAX_FAVORITE_TEXT = 2000
 
 /**
+ * 一条常用提示词里可以有的两个内容版本。同一个标题下，H3-Image 一份文案、
+ * Qwen-Image-2.1 一份文案，各自独立、各自带 mode，顺序固定 h3 在前：
+ * 磁盘、接口响应、配置文件里都是这两个小写键，界面按同一份常量画两个编辑格，
+ * 不在别处再抄一遍。
+ */
+const FAVORITE_PROVIDER_KEYS = ['h3', 'qwen']
+
+/** `h3` / `qwen` 之外的键名，说人话就是「这是哪一套的出图文案」。 */
+function favoriteProviderLabel(id) {
+  return id === 'qwen' ? 'Qwen-Image-2.1' : 'H3-Image'
+}
+
+/**
  * What a transferred file says about itself. `format` is what tells a Glow file
  * apart from some other JSON picked by mistake, and `version` is what lets a
  * file written by a newer app be refused instead of half-read.
@@ -443,6 +456,109 @@ function graphemePrefix(text, max) {
 }
 
 /**
+ * 一条常用提示词的两个内容版本，读成文件里唯一一种形状。
+ *
+ * 老数据只有一句扁平的 `text`（那时候还没分两套服务出图），所以：
+ *   - 有条目带 `texts`：只认 `h3` / `qwen` 两个键，文案为空的版本丢掉，
+ *     mode 归一成那两个值；
+ *   - 没有 `texts` 但有扁平 `text`：两套版本都填这一句 —— 老词条升级后，
+ *     两套服务都还看得见它，内容一致；
+ *   - 一个可用版本都不剩：这条没有内容，会被丢掉（和以前丢掉空 text 一样）。
+ *
+ * 返回的对象只含存在的版本，顺序固定 h3 在前。镜像字段（`text` / `mode`）由
+ * `savedFavoriteShape` 统一算，任何入口写盘都不必自己维护。
+ */
+function favoriteTextVersions(item) {
+  const versions = {}
+  const raw = item?.texts
+  const hasTexts = raw && typeof raw === 'object' && !Array.isArray(raw)
+  if (hasTexts) {
+    for (const id of FAVORITE_PROVIDER_KEYS) {
+      const version = raw[id]
+      // 写成字符串、数组、null 的版本一律当作没有：它没有一句能发出去的话。
+      if (!version || typeof version !== 'object' || Array.isArray(version)) continue
+      const text = String(version.text ?? '')
+      if (!text.trim()) continue
+      versions[id] = { text, mode: version.mode === 'image2image' ? 'image2image' : 'text2image' }
+    }
+    return versions
+  }
+  // 扁平的老词条：一句话，两套版本同文。老记录里没有 mode 的读作文生图。
+  const legacyText = String(item?.text ?? '')
+  if (!legacyText.trim()) return versions
+  const legacyMode = item?.mode === 'image2image' ? 'image2image' : 'text2image'
+  for (const id of FAVORITE_PROVIDER_KEYS) versions[id] = { text: legacyText, mode: legacyMode }
+  return versions
+}
+
+/**
+ * One saved prompt as the file keeps it, and as the panel reads it back. 读和写
+ * 走同一个函数：`texts` 有三个入口（面板、导入、改文案），要是各写各的，
+ * 磁盘上迟早出现第三种形状，下一次读的时候就得再猜一遍。
+ *
+ * 镜像 `text` / `mode` 永远等于「h3 版本优先，没有就取 qwen 版本」：安卓和旧
+ * 客户端只认这三个扁平键，它们读到的必须是用户最可能看到的那一版。没有可用
+ * 版本时返回 `null` —— 一条没有内容的词条不该被写进文件。
+ */
+function savedFavoriteShape(item) {
+  const versions = favoriteTextVersions(item)
+  const keys = FAVORITE_PROVIDER_KEYS.filter((id) => versions[id])
+  if (keys.length === 0) return null
+  const mirror = versions[keys[0]]
+  const shaped = {
+    id: String(item?.id || ''),
+    // Entries saved before titles existed keep no title at all, so the page can
+    // show its own placeholder instead of a name nobody typed.
+    ...(typeof item?.title === 'string' && item.title.trim() ? { title: item.title } : {}),
+    texts: {},
+  }
+  for (const id of keys) shaped.texts[id] = { text: versions[id].text, mode: versions[id].mode }
+  shaped.text = mirror.text
+  shaped.mode = mirror.mode
+  shaped.createdAt = Number(item?.createdAt) || 0
+  return shaped
+}
+
+/**
+ * One prompt version, checked: the sentence and the mode that goes with it.
+ *
+ * 一条词条现在有两个版本，每个版本各自带 mode（同一个标题下，H3 那份可以是
+ * 文生图、Qwen 那份是图生图）。字数、空文案、mode 取值范围这三条对它和对扁平
+ * 老字段是同一套规矩，所以只有这一处。
+ */
+function readFavoriteVersion(text, mode, where = '', strictMode = false) {
+  const value = String(text === undefined || text === null ? '' : text).trim()
+  if (!value) throw new HttpError(400, `${where}提示词是空的`)
+  if (textLength(value) > MAX_FAVORITE_TEXT) {
+    throw new HttpError(400, `${where}提示词最多 ${MAX_FAVORITE_TEXT} 个字（收到 ${textLength(value)} 个字）`)
+  }
+  // The panel's own save only ever sends one of the two modes, so an unknown
+  // value is read as 文生图 there. A file was written by something else: guessing
+  // would quietly downgrade an image prompt to text only, so it is refused.
+  if (strictMode && mode !== undefined && mode !== null && mode !== '') {
+    if (mode !== 'text2image' && mode !== 'image2image') {
+      throw new HttpError(400, `${where}mode 只能是 text2image 或 image2image（收到 "${mode}"）`)
+    }
+  }
+  return { text: value, mode: mode === 'image2image' ? 'image2image' : 'text2image' }
+}
+
+/** The name of one saved prompt, checked. 两个版本共用一个标题。 */
+function readFavoriteTitle(raw, where = '', fromFile = false) {
+  const title = String(raw?.title ?? '').trim()
+  if (!title) {
+    throw new HttpError(
+      400,
+      fromFile ? `${where}这条没有名字（title 必填，最多 ${MAX_FAVORITE_TITLE} 个字）` : `${where}先给这条起个名字`,
+    )
+  }
+  if (textLength(title) > MAX_FAVORITE_TITLE) {
+    throw new HttpError(400, `${where}标题最多 ${MAX_FAVORITE_TITLE} 个字（收到 ${textLength(title)} 个字）`)
+  }
+  return title
+}
+
+/**
  * One saved prompt, checked. 存为常用 and the import file both come through
  * here, so a file this app wrote is never refused by this app: the rules (a
  * name that fits one line, text that is not empty, a mode from the same two
@@ -455,31 +571,46 @@ function graphemePrefix(text, max) {
  */
 function readFavoriteDraft(raw, options = {}) {
   const where = options.label ? `${options.label}：` : ''
-  const fromFile = options.fromFile === true
-  const title = String(raw?.title ?? '').trim()
-  const text = String(raw?.text ?? '').trim()
-  if (!text) throw new HttpError(400, `${where}提示词是空的`)
-  if (!title) {
-    throw new HttpError(
-      400,
-      fromFile ? `${where}这条没有名字（title 必填，最多 ${MAX_FAVORITE_TITLE} 个字）` : `${where}先给这条起个名字`,
-    )
-  }
-  if (textLength(title) > MAX_FAVORITE_TITLE) {
-    throw new HttpError(400, `${where}标题最多 ${MAX_FAVORITE_TITLE} 个字（收到 ${textLength(title)} 个字）`)
-  }
-  if (textLength(text) > MAX_FAVORITE_TEXT) {
-    throw new HttpError(400, `${where}提示词最多 ${MAX_FAVORITE_TEXT} 个字（收到 ${textLength(text)} 个字）`)
-  }
-  // The panel's own save only ever sends one of the two modes, so an unknown
-  // value is read as 文生图 there. A file was written by something else: guessing
-  // would quietly downgrade an image prompt to text only, so it is refused.
-  if (options.strictMode === true && raw?.mode !== undefined && raw?.mode !== null && raw?.mode !== '') {
-    if (raw.mode !== 'text2image' && raw.mode !== 'image2image') {
-      throw new HttpError(400, `${where}mode 只能是 text2image 或 image2image（收到 "${raw.mode}"）`)
+  const title = readFavoriteTitle(raw, where, options.fromFile === true)
+  return { title, ...readFavoriteVersion(raw?.text, raw?.mode, where, options.strictMode === true) }
+}
+
+/**
+ * One prompt out of a config file, checked into its versions.
+ *
+ * 优先读 `texts`（新文件）：里面只认 `h3` / `qwen` 两个键，别的键一律拒收并
+ * 点名是第几条——写文件的那一端写错了键名，静默丢掉会让用户少一份文案还以为
+ * 搬过来了。每套版本各自校验（空文案、字数、mode），和面板存一条时同一套规矩。
+ * 只有扁平 `text` 的老文件：两套版本都填这句话，老文件搬进来不丢内容。
+ */
+function readImportedFavorite(raw, options = {}) {
+  const where = options.label ? `${options.label}：` : ''
+  const title = readFavoriteTitle(raw, where, options.fromFile === true)
+  const versions = {}
+  const rawTexts = raw?.texts
+  if (rawTexts !== undefined && rawTexts !== null) {
+    if (typeof rawTexts !== 'object' || Array.isArray(rawTexts)) {
+      throw new HttpError(400, `${where}texts 应为对象，里面放 h3 / qwen 两套文案`)
     }
+    for (const key of Object.keys(rawTexts)) {
+      if (!FAVORITE_PROVIDER_KEYS.includes(key)) {
+        throw new HttpError(
+          400,
+          `${where}texts 里只认 h3 和 qwen 两个版本（收到 "${key}"）：h3 是 H3-Image、qwen 是 Qwen-Image-2.1`,
+        )
+      }
+      const version = rawTexts[key]
+      versions[key] = readFavoriteVersion(version?.text, version?.mode, `${where}${favoriteProviderLabel(key)}：`, true)
+    }
+    if (Object.keys(versions).length === 0) {
+      throw new HttpError(400, `${where}texts 里至少要有一套文案（h3 或 qwen）`)
+    }
+  } else {
+    // 老文件：一条扁平的话，两套版本同文。
+    const version = readFavoriteVersion(raw?.text, raw?.mode, where, true)
+    for (const id of FAVORITE_PROVIDER_KEYS) versions[id] = { text: version.text, mode: version.mode }
   }
-  return { title, text, mode: raw?.mode === 'image2image' ? 'image2image' : 'text2image' }
+  return { title, texts: versions }
 }
 
 /**
@@ -508,15 +639,27 @@ function buildConfigExport(input = {}) {
     source: CONFIG_SOURCE,
     settings: exported,
     favorites: favorites
-      .map((item) => ({
+      .map((item) => {
+        const shaped = savedFavoriteShape(item)
+        if (!shaped) return null
+        const texts = {}
+        for (const id of FAVORITE_PROVIDER_KEYS.filter((key) => shaped.texts[key])) {
+          texts[id] = { text: shaped.texts[id].text, mode: shaped.texts[id].mode }
+        }
         // An entry saved before names existed still has to travel. The file's
         // rule is "every prompt has a name", so its own first words become the
         // name; the wording itself is not touched.
-        title: String(item?.title ?? '').trim() || graphemePrefix(String(item?.text ?? '').trim(), MAX_FAVORITE_TITLE),
-        text: String(item?.text ?? '').trim(),
-        mode: item?.mode === 'image2image' ? 'image2image' : 'text2image',
-      }))
-      .filter((item) => item.text),
+        return {
+          title: String(item?.title ?? '').trim() || graphemePrefix(shaped.text.trim(), MAX_FAVORITE_TITLE),
+          // 新契约：两套文案各自一套，各自带自己的 mode。
+          texts,
+          // 镜像给安卓和旧客户端：它们只认这三个扁平键，读到的必须是 H3 那版
+          // 文案（没有 H3 版本时才是 Qwen 那版）。
+          text: shaped.text,
+          mode: shaped.mode,
+        }
+      })
+      .filter(Boolean),
   }
 }
 
@@ -587,25 +730,28 @@ function applyConfigImport(payload, options = {}) {
   // 第 11 条写得不对不该把整份文件退回去——那 20 条本来就要丢掉。
   const head = list.slice(0, MAX_FAVORITES)
   const dropped = list.length - head.length
-  const drafts = head.map((raw, index) =>
-    readFavoriteDraft(raw, { label: `第 ${index + 1} 条常用提示词`, fromFile: true, strictMode: true }),
-  )
+  const drafts = head.map((raw, index) => {
+    const label = `第 ${index + 1} 条常用提示词`
+    return { label, ...readImportedFavorite(raw, { label, fromFile: true }) }
+  })
   const items = []
   const seen = new Set()
   for (const draft of drafts) {
     // The panel never stores the same wording twice; a file must land on a
-    // state the panel could have produced itself. 去掉首尾空白后 text 相同即同一条。
-    if (seen.has(draft.text)) continue
-    seen.add(draft.text)
-    items.push({
+    // state the panel could have produced itself. 去重还是按「用户看到的那一句」
+    // 算（镜像 = h3 版本优先），和以前按扁平 text 去重是同一把尺子。
+    const shaped = savedFavoriteShape({
       // Ids are local and never travel: this machine mints its own, and the
       // index keeps them distinct even when one import fills the whole list.
       id: `p-${at.toString(36)}-${(items.length + 1).toString(36)}`,
       title: draft.title,
-      text: draft.text,
-      mode: draft.mode,
+      texts: draft.texts,
       createdAt: at,
     })
+    if (!shaped) continue
+    if (seen.has(shaped.text)) continue
+    seen.add(shaped.text)
+    items.push(shaped)
   }
   return { settings, items, favorites: { count: items.length, truncated: dropped } }
 }
@@ -1336,18 +1482,16 @@ export function apply(ctx, config) {
       const raw = await readFile(favoritesPath(), 'utf8')
       const parsed = JSON.parse(raw)
       const list = Array.isArray(parsed?.items) ? parsed.items : []
-      return list
-        .filter((item) => item && typeof item.text === 'string' && item.text.trim())
-        .slice(0, MAX_FAVORITES)
-        .map((item) => ({
-          id: String(item.id || ''),
-          // Entries saved before titles existed keep no title at all, so the page
-          // can show its own placeholder instead of a name nobody typed.
-          ...(typeof item.title === 'string' && item.title.trim() ? { title: item.title } : {}),
-          text: String(item.text),
-          mode: item.mode === 'image2image' ? 'image2image' : 'text2image',
-          createdAt: Number(item.createdAt) || 0,
-        }))
+      const items = []
+      // 磁盘上的形状和接口给界面的形状是同一个函数算的：`texts` 缺字段时用老
+      // 的扁平 `text` 补成两套版本，空版本被丢掉，镜像字段在这里对齐 ——
+      // 老数据不会凭空消失，也不会两个入口各说一套。
+      for (const item of list) {
+        const shaped = savedFavoriteShape(item)
+        if (shaped) items.push(shaped)
+        if (items.length >= MAX_FAVORITES) break
+      }
+      return items
     } catch {
       return []
     }
@@ -1362,8 +1506,14 @@ export function apply(ctx, config) {
   async function writeFavoritesFile(items) {
     const target = favoritesPath()
     const scratch = `${target}.scratch`
+    // 每个入口（面板新增、改文案、删一条、导入）都从 loadFavorites 拿 items，
+    // 形状已经对了；这里再按同一个函数过一遍，是让「写入的形状」只有一处定义：
+    // 镜像 text/mode 跟着版本走，没有可用版本的词条根本写不进去。
+    const shaped = (Array.isArray(items) ? items : [])
+      .map((item) => savedFavoriteShape(item))
+      .filter(Boolean)
     try {
-      await writeFile(scratch, JSON.stringify({ version: 1, items }, null, 2), 'utf8')
+      await writeFile(scratch, JSON.stringify({ version: 1, items: shaped }, null, 2), 'utf8')
       await rename(scratch, target)
     } catch (error) {
       try {
@@ -1373,12 +1523,12 @@ export function apply(ctx, config) {
       }
       throw error
     }
+    return shaped
   }
 
   async function writeFavorites(items) {
     await ensureDir()
-    await writeFavoritesFile(items)
-    return items
+    return writeFavoritesFile(items)
   }
 
   // --------------------------------------------------------------- services
@@ -3596,23 +3746,39 @@ export function apply(ctx, config) {
         return
       }
       if (sub === 'favorites') {
-        const { title, text, mode } = readFavoriteDraft(await readJsonBody(req))
+        const body = await readJsonBody(req)
+        // 一条常用提示词里有两个内容版本（H3 一份、Qwen 一份）。面板存一次，
+        // 存的就是「这一套服务的那一份文案」；缺省跟着用户当前选的服务走。
+        const { title, text, mode } = readFavoriteDraft(body)
+        const provider = resolveProvider(body?.provider, storedProvider(cfg.imageProvider))
         const items = await loadFavorites()
-        const same = items.find((item) => item.text === text)
+        const version = { text, mode }
+        const byTitle = items.find((item) => item.title && item.title === title)
+        if (byTitle) {
+          // 同一个标题再存一次 = 换掉那一套服务的文案，条目数不变。这也是
+          // 「先存了 H3 那版，再存 Qwen 那版」走的路：一条词条两个版本。
+          const next = items.map((item) =>
+            item.id === byTitle.id ? { ...item, texts: { ...item.texts, [provider]: version } } : item,
+          )
+          sendJson(res, 200, { items: await writeFavorites(next), limit: MAX_FAVORITES, merged: true })
+          return
+        }
+        const same = items.find((item) => item.texts?.[provider]?.text === text)
         if (same) {
           // Saving the same wording again is normally a no-op — except when the
           // stored entry has no name at all (saved before names existed). The
           // user is holding that very text and has just typed a name for it, so
           // naming it is what they asked for; an entry that already has a name
-          // is left exactly as it was.
+          // is left exactly as it was. 补名字只补名字，两套文案一个字都不动。
           if (!same.title) {
-            const named = items.map((item) => (item.text === text ? { ...item, title } : item))
+            const named = items.map((item) => (item.id === same.id ? { ...item, title } : item))
             sendJson(res, 200, { items: await writeFavorites(named), limit: MAX_FAVORITES, renamed: true })
             return
           }
           sendJson(res, 200, { items, limit: MAX_FAVORITES, duplicate: true })
           return
         }
+        // 上限数的是「条」＝标题，不是版本数：一条词条下两套文案仍然只算一条。
         if (items.length >= MAX_FAVORITES) {
           throw new HttpError(409, `最多存 ${MAX_FAVORITES} 条，先删掉一条再存`)
         }
@@ -3620,11 +3786,65 @@ export function apply(ctx, config) {
           {
             id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
             title,
-            text,
-            mode,
+            // 新建的这条只带刚存的那一个版本。
+            texts: { [provider]: version },
             createdAt: Date.now(),
           },
         ].concat(items)
+        sendJson(res, 200, { items: await writeFavorites(next), limit: MAX_FAVORITES })
+        return
+      }
+      if (sub === 'favorites/update') {
+        // 改一条里的某个版本：换文案、换 mode、或者删掉这一版。标题可以一起改。
+        // 请求里多给的字段（text/title 之外的）一律不看 —— 这里不改保存时间，
+        // 也不改另一套服务的文案。
+        const body = await readJsonBody(req)
+        const id = String(body?.id || '')
+        const items = await loadFavorites()
+        const target = items.find((item) => item.id === id)
+        if (!target) throw new HttpError(404, '找不到这条常用提示词，可能已经删掉了')
+        const provider = resolveProvider(body?.provider, '')
+        if (!provider) {
+          throw new HttpError(400, '没说是哪一套的出图文案：只能是 h3（H3-Image）或 qwen（Qwen-Image-2.1）')
+        }
+        const texts = { ...target.texts }
+        let nextTitle = target.title
+        let changed = false
+        if (body?.remove === true) {
+          if (!texts[provider]) {
+            throw new HttpError(400, `这条常用提示词没有 ${favoriteProviderLabel(provider)} 的文案，不用删`)
+          }
+          // 删掉最后一个版本就没有词条了。整条不要请走 /favorites/remove，
+          // 那条会一起把两个版本带走 —— 这里说清楚，不替用户做决定。
+          if (FAVORITE_PROVIDER_KEYS.filter((key) => texts[key]).length <= 1) {
+            throw new HttpError(400, '至少保留 H3 或 Qwen 其中一个版本；整条不要了请用「删除」')
+          }
+          delete texts[provider]
+          changed = true
+        }
+        const hasText = body?.text !== undefined && body?.text !== null
+        const hasMode = body?.mode !== undefined && body?.mode !== null
+        if (hasText || hasMode) {
+          const current = texts[provider] || {}
+          texts[provider] = readFavoriteVersion(
+            hasText ? body.text : current.text,
+            hasMode ? body.mode : current.mode,
+            '',
+            true,
+          )
+          changed = true
+        }
+        if (body?.title !== undefined && body?.title !== null) {
+          // 改标题不影响任何一个版本的内容：两个版本还在，各自还是自己那份。
+          nextTitle = readFavoriteTitle(body, '')
+          changed = true
+        }
+        if (!changed) {
+          throw new HttpError(400, '没说要改哪一版的文案或标题')
+        }
+        const next = items.map((item) =>
+          item.id === id ? { ...item, ...(nextTitle ? { title: nextTitle } : {}), texts } : item,
+        )
         sendJson(res, 200, { items: await writeFavorites(next), limit: MAX_FAVORITES })
         return
       }
@@ -3764,4 +3984,14 @@ export const __test = {
   MAX_FAVORITES,
   MAX_FAVORITE_TITLE,
   MAX_FAVORITE_TEXT,
+  // 常用提示词的两个内容版本：键的顺序、归一、写盘形状、以及导入时的校验。
+  // 断言按这里带出去的同一套函数算，不在脚本里另抄一份规则。
+  FAVORITE_PROVIDER_KEYS,
+  favoriteProviderLabel,
+  favoriteTextVersions,
+  savedFavoriteShape,
+  readFavoriteVersion,
+  readFavoriteTitle,
+  readFavoriteDraft,
+  readImportedFavorite,
 }

@@ -655,8 +655,8 @@ check('返回的条目有标题', savedEntry?.title === TITLE, JSON.stringify(sa
 check('返回的条目有 mode', savedEntry?.mode === 'text2image', JSON.stringify(savedEntry))
 const onDisk = byText(favoriteItems(), PROMPT)
 check(
-  '文件里的条目正好是 id/title/text/mode/createdAt',
-  Boolean(onDisk) && Object.keys(onDisk).sort().join(',') === 'createdAt,id,mode,text,title',
+  '文件里的条目正好是 id/title/texts/text/mode/createdAt',
+  Boolean(onDisk) && Object.keys(onDisk).sort().join(',') === 'createdAt,id,mode,text,texts,title',
   JSON.stringify(onDisk),
 )
 const oldOnDisk = byText(favoriteItems(), '旧的一条')
@@ -713,6 +713,378 @@ response = await call('/favorites', { title: '第十一条', text: '第十一条
 check('存满 10 条后再存被拒绝', response.status === 409, `${response.status} ${response.text}`)
 check('存满时说明先删一条', String(response.json?.error || '').includes('先删掉一条'), response.text)
 check('被拒绝的第十一条没有写进文件', favoritesRaw() === rawWhenFull, 'favorites.json 被改写了')
+
+// ---------------------- 5.2) 一条词条里两个内容版本（H3 一份、Qwen 一份）
+/*
+ * 用户确认的模型：同一个标题下，H3 一份文案、Qwen 一份文案，各自可以有、可以
+ * 没有，各自带自己的 mode；`text`/`mode` 只是给安卓和旧客户端的镜像（取 H3 那版，
+ * 没有 H3 才取 Qwen）。
+ *
+ * 这一节全部走 HTTP：老数据怎么读回来、第二次保存怎么并进同一条、改/删某一版，
+ * 以及被拒绝时一个字都不写。用一份合成的 favorites.json 造出各种老形状，跑完
+ * 再把这一节开始时的那 10 条放回去，后面几节依赖的名单不受影响。
+ */
+const TEN_BEFORE_TEXTS = favoritesRaw()
+const providerBeforeTexts = (await call('/settings')).json?.settings?.imageProvider || 'h3'
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const textsOf = (item) => (item && item.texts) || {}
+
+const MIXED_FILE = {
+  version: 1,
+  items: [
+    // 老词条：只有扁平 text/mode（这个字段是分两套服务之前唯一的存法）
+    { id: 'old-flat', title: '老扁平的', text: '老扁平的这一句', mode: 'image2image', createdAt: 11 },
+    // 新词条：两套都在，各自 mode（同一个标题下一份文生图、一份图生图是允许的）
+    {
+      id: 'two-both',
+      title: '两套都在',
+      texts: { qwen: { text: 'Qwen 那版', mode: 'image2image' }, h3: { text: 'H3 那版', mode: 'text2image' } },
+      createdAt: 12,
+    },
+    // 只有 Qwen 那版：镜像必须跟着它，否则界面上那句是空的
+    {
+      id: 'only-qwen',
+      title: '只有 Qwen',
+      texts: { qwen: { text: '只有 Qwen 的这句', mode: 'image2image' } },
+      createdAt: 13,
+    },
+    // H3 那版是空文案：这一版没有话可发，丢掉
+    {
+      id: 'empty-h3',
+      title: 'H3 是空的',
+      texts: { h3: { text: '   ', mode: 'text2image' }, qwen: { text: 'Qwen 顶上来', mode: 'text2image' } },
+      createdAt: 14,
+    },
+    // 一个可用版本都没有：整条丢掉（和以前丢空 text 是同一条规矩）
+    { id: 'no-version', title: '一个版本都没有', texts: {}, createdAt: 15 },
+    // texts 写坏成字符串：退回老的扁平 text，不能因此让这条消失
+    {
+      id: 'texts-string',
+      title: 'texts 写坏了',
+      texts: 'h3',
+      text: '写坏时退回这一句',
+      mode: 'text2image',
+      createdAt: 16,
+    },
+    // 混进第三个版本键：读磁盘时只认 h3 / qwen，别的键丢掉
+    {
+      id: 'unknown-key',
+      title: '多了未知键',
+      texts: { h3: { text: '认得的' }, 'dall-e': { text: '不认得的' } },
+      createdAt: 17,
+    },
+    // 没有名字的老条目：补名字那一组要用它
+    { id: 'untitled', text: '没有名字的一句', mode: 'text2image', createdAt: 18 },
+  ],
+}
+fs.writeFileSync(FAVORITES, JSON.stringify(MIXED_FILE, null, 2), 'utf8')
+const mixedRaw = favoritesRaw()
+
+response = await call('/favorites')
+const mixed = Array.isArray(response.json?.items) ? response.json.items : []
+const entryOf = (id) => mixed.find((item) => item.id === id) || null
+check(
+  '老数据全部读得出来，只有一个版本都没有的那条被丢掉',
+  mixed.length === MIXED_FILE.items.length - 1 && !entryOf('no-version'),
+  JSON.stringify(mixed.map((item) => item.id)),
+)
+check(
+  '只有扁平 text 的老条目：两套版本都填同一句',
+  sameJson(textsOf(entryOf('old-flat')), {
+    h3: { text: '老扁平的这一句', mode: 'image2image' },
+    qwen: { text: '老扁平的这一句', mode: 'image2image' },
+  }),
+  JSON.stringify(entryOf('old-flat')),
+)
+check(
+  '老扁平的条目镜像还是那一句',
+  entryOf('old-flat')?.text === '老扁平的这一句' && entryOf('old-flat')?.mode === 'image2image',
+  JSON.stringify(entryOf('old-flat')),
+)
+check(
+  '两套版本各自带着自己的 mode',
+  sameJson(textsOf(entryOf('two-both')), {
+    h3: { text: 'H3 那版', mode: 'text2image' },
+    qwen: { text: 'Qwen 那版', mode: 'image2image' },
+  }),
+  JSON.stringify(entryOf('two-both')),
+)
+check(
+  '两套版本的键顺序是 h3 在前（文件里也按这个写）',
+  sameJson(Object.keys(textsOf(entryOf('two-both'))), ['h3', 'qwen']),
+  JSON.stringify(Object.keys(textsOf(entryOf('two-both')))),
+)
+check(
+  '镜像永远取 H3 那版',
+  entryOf('two-both')?.text === 'H3 那版' && entryOf('two-both')?.mode === 'text2image',
+  JSON.stringify(entryOf('two-both')),
+)
+check(
+  '只有 Qwen 版本时 texts 里只有一个键',
+  sameJson(Object.keys(textsOf(entryOf('only-qwen'))), ['qwen']),
+  JSON.stringify(Object.keys(textsOf(entryOf('only-qwen')))),
+)
+check(
+  '只有 Qwen 版本时镜像取 Qwen 那份',
+  entryOf('only-qwen')?.text === '只有 Qwen 的这句' && entryOf('only-qwen')?.mode === 'image2image',
+  JSON.stringify(entryOf('only-qwen')),
+)
+check(
+  '空版本被丢掉，Qwen 那份顶上来',
+  sameJson(Object.keys(textsOf(entryOf('empty-h3'))), ['qwen']) && entryOf('empty-h3')?.text === 'Qwen 顶上来',
+  JSON.stringify(entryOf('empty-h3')),
+)
+check(
+  'texts 写坏成字符串时退回老的扁平 text',
+  entryOf('texts-string')?.text === '写坏时退回这一句' &&
+    sameJson(Object.keys(textsOf(entryOf('texts-string'))), ['h3', 'qwen']),
+  JSON.stringify(entryOf('texts-string')),
+)
+check(
+  '读磁盘时只认 h3 / qwen，多余的版本键丢掉',
+  sameJson(Object.keys(textsOf(entryOf('unknown-key'))), ['h3']),
+  JSON.stringify(Object.keys(textsOf(entryOf('unknown-key')))),
+)
+check(
+  '每条读回来都带 texts / text / mode 三样',
+  mixed.every(
+    (item) =>
+      item.texts && typeof item.texts === 'object' && typeof item.text === 'string' &&
+      (item.mode === 'text2image' || item.mode === 'image2image'),
+  ),
+  JSON.stringify(mixed.map((item) => Object.keys(item))),
+)
+check('读一次不改写文件', favoritesRaw() === mixedRaw, 'favorites.json 被读操作改写了')
+
+// ---- 新增：同标题第二次保存 = 该标题下另一套服务的版本，条目数不变
+// 数的是「读得出来的条目」，不是磁盘上的原始条数：上面那份合成文件里有一条
+// 一个版本都没有的老数据，它本来就不算一条。
+const countBeforeFirst = mixed.length
+response = await call('/favorites', { title: '双版本', text: 'H3 初版', mode: 'text2image', provider: 'h3' })
+check('第一次保存新建一条（不是 merged）', response.status === 200 && !response.json?.merged, `${response.status} ${response.text}`)
+check(
+  '新建的这条只带刚存的那一个版本',
+  sameJson(Object.keys(textsOf(byText(favoriteItems(), 'H3 初版'))), ['h3']),
+  JSON.stringify(byText(favoriteItems(), 'H3 初版')),
+)
+
+response = await call('/favorites', { title: '双版本', text: 'Qwen 初版', mode: 'image2image', provider: 'qwen' })
+const dual = (Array.isArray(response.json?.items) ? response.json.items : []).find((item) => item.title === '双版本') || null
+check('同一个标题再存一次并进同一条（merged）', response.json?.merged === true, response.text)
+check(
+  '条目数只多了一条（上限按标题算，不按版本算）',
+  favoriteItems().length === countBeforeFirst + 1,
+  `${countBeforeFirst} → ${favoriteItems().length}`,
+)
+check(
+  '两个版本各自在自己的键下，各自带 mode',
+  sameJson(textsOf(dual), {
+    h3: { text: 'H3 初版', mode: 'text2image' },
+    qwen: { text: 'Qwen 初版', mode: 'image2image' },
+  }),
+  JSON.stringify(dual),
+)
+check('并进来之后镜像仍是 H3 那版', dual?.text === 'H3 初版' && dual?.mode === 'text2image', JSON.stringify(dual))
+
+response = await call('/favorites', { title: '双版本', text: 'H3 改过', mode: 'text2image', provider: 'h3' })
+const dualAfterOverwrite = favoriteItems().find((item) => item.title === '双版本') || null
+check('同标题同服务再存仍然是 merged', response.json?.merged === true, response.text)
+check('该版本文案被覆盖', dualAfterOverwrite?.texts?.h3?.text === 'H3 改过', JSON.stringify(dualAfterOverwrite))
+check(
+  '另一套服务的文案一个字没动',
+  dualAfterOverwrite?.texts?.qwen?.text === 'Qwen 初版' && dualAfterOverwrite?.texts?.qwen?.mode === 'image2image',
+  JSON.stringify(dualAfterOverwrite),
+)
+check(
+  '两个版本都还在同一个标题下（没有多出一条）',
+  favoriteItems().filter((item) => item.title === '双版本').length === 1,
+  JSON.stringify(favoriteItems().map((item) => item.title)),
+)
+
+// ---- 新增：不写 provider 时跟着当前设置里的服务走
+response = await call('/settings', { imageProvider: 'h3' })
+check('先把出图服务切到 H3', response.json?.settings?.imageProvider === 'h3', response.text)
+response = await call('/favorites', { title: '跟设置走 H3', text: '跟着 H3 的那句', mode: 'text2image' })
+check(
+  '不写 provider 时跟着当前服务（H3）',
+  sameJson(Object.keys(textsOf(byText(favoriteItems(), '跟着 H3 的那句'))), ['h3']),
+  JSON.stringify(byText(favoriteItems(), '跟着 H3 的那句')),
+)
+response = await call('/settings', { imageProvider: 'qwen' })
+check('再把出图服务切到 Qwen', response.json?.settings?.imageProvider === 'qwen', response.text)
+response = await call('/favorites', { title: '跟设置走 Qwen', text: '跟着 Qwen 的那句', mode: 'image2image' })
+check(
+  '切到 Qwen 后不写 provider 就是 Qwen 那版',
+  sameJson(Object.keys(textsOf(byText(favoriteItems(), '跟着 Qwen 的那句'))), ['qwen']),
+  JSON.stringify(byText(favoriteItems(), '跟着 Qwen 的那句')),
+)
+check(
+  '跟着 Qwen 存下的那条镜像是 Qwen 版',
+  byText(favoriteItems(), '跟着 Qwen 的那句')?.mode === 'image2image',
+  JSON.stringify(byText(favoriteItems(), '跟着 Qwen 的那句')),
+)
+
+// ---- 新增：不认识的出图服务拒收，且一个字都不写
+const rawBeforeBadProvider = favoritesRaw()
+response = await call('/favorites', { title: '错的服务', text: '这一句', mode: 'text2image', provider: 'dall-e' })
+check('未知出图服务时 400', response.status === 400, `${response.status} ${response.text}`)
+check(
+  '并说明只能选 H3-Image 或 Qwen-Image-2.1',
+  String(response.json?.error || '').includes('H3-Image') && String(response.json?.error || '').includes('Qwen-Image-2.1'),
+  response.text,
+)
+check('被拒绝的保存没有写盘', favoritesRaw() === rawBeforeBadProvider, 'favorites.json 被改写了')
+
+// ---- 新增：同一套服务下同一句话（不同标题）沿用 duplicate / 补名字
+const countBeforeDupe = favoriteItems().length
+response = await call('/favorites', { title: '另一个名字', text: 'Qwen 初版', mode: 'image2image', provider: 'qwen' })
+check('同一服务下同一句再存返回 duplicate', response.json?.duplicate === true, response.text)
+check('重复时没有新增条目', favoriteItems().length === countBeforeDupe, `${countBeforeDupe} → ${favoriteItems().length}`)
+check(
+  '重复时原来那条的两个版本都没动',
+  sameJson(textsOf(favoriteItems().find((item) => item.title === '双版本')), {
+    h3: { text: 'H3 改过', mode: 'text2image' },
+    qwen: { text: 'Qwen 初版', mode: 'image2image' },
+  }),
+  JSON.stringify(favoriteItems().find((item) => item.title === '双版本')),
+)
+
+response = await call('/favorites', { title: '补个名字', text: '没有名字的一句', mode: 'text2image', provider: 'h3' })
+check('给没有标题的老条目补名字', response.json?.renamed === true, response.text)
+check(
+  '补名字只补名字，两套文案原样不动',
+  sameJson(textsOf(favoriteItems().find((item) => item.text === '没有名字的一句')), {
+    h3: { text: '没有名字的一句', mode: 'text2image' },
+    qwen: { text: '没有名字的一句', mode: 'text2image' },
+  }),
+  JSON.stringify(favoriteItems().find((item) => item.text === '没有名字的一句')),
+)
+check('补名字没有新增条目', favoriteItems().length === countBeforeDupe, `${countBeforeDupe} → ${favoriteItems().length}`)
+
+// ---- 改一条里的某个版本 / 改标题 / 删掉某一版
+const dualId = (favoriteItems().find((item) => item.title === '双版本') || {}).id || ''
+const dualCreatedAt = (favoriteItems().find((item) => item.title === '双版本') || {}).createdAt
+response = await call('/favorites/update', { id: dualId, provider: 'qwen', text: 'Qwen 改过' })
+const afterTextUpdate = favoriteItems().find((item) => item.id === dualId) || null
+check('改某一版的文案成功', response.status === 200, `${response.status} ${response.text}`)
+check('Qwen 那版换了文案', afterTextUpdate?.texts?.qwen?.text === 'Qwen 改过', JSON.stringify(afterTextUpdate))
+check('H3 那版一个字没动', afterTextUpdate?.texts?.h3?.text === 'H3 改过', JSON.stringify(afterTextUpdate))
+check('标题没被顺手改掉', afterTextUpdate?.title === '双版本', JSON.stringify(afterTextUpdate))
+check('保存时间没被刷新', afterTextUpdate?.createdAt === dualCreatedAt, JSON.stringify(afterTextUpdate?.createdAt))
+check(
+  '响应带回 { items, limit }',
+  Array.isArray(response.json?.items) && response.json?.limit === 10,
+  JSON.stringify({ limit: response.json?.limit }),
+)
+check('写盘之后没有留下临时文件', !fs.existsSync(`${FAVORITES}.scratch`), '留下了 favorites.json.scratch')
+
+response = await call('/favorites/update', { id: dualId, provider: 'qwen', mode: 'text2image' })
+const afterModeUpdate = favoriteItems().find((item) => item.id === dualId) || null
+check(
+  '只给 mode 时只改模式，文案不动',
+  afterModeUpdate?.texts?.qwen?.mode === 'text2image' && afterModeUpdate?.texts?.qwen?.text === 'Qwen 改过',
+  JSON.stringify(afterModeUpdate),
+)
+
+// 给只有 H3 版本的那条补上 Qwen 版
+const h3OnlyId = (favoriteItems().find((item) => item.title === '跟设置走 H3') || {}).id || ''
+response = await call('/favorites/update', { id: h3OnlyId, provider: 'qwen', text: '后补的 Qwen 版' })
+const h3OnlyAfter = favoriteItems().find((item) => item.id === h3OnlyId) || null
+check(
+  '给只有 H3 版本的条目补上 Qwen 那版',
+  sameJson(Object.keys(textsOf(h3OnlyAfter)), ['h3', 'qwen']) && h3OnlyAfter?.texts?.qwen?.text === '后补的 Qwen 版',
+  JSON.stringify(h3OnlyAfter),
+)
+check('补上 Qwen 版后镜像仍是 H3 那版', h3OnlyAfter?.text === '跟着 H3 的那句', JSON.stringify(h3OnlyAfter))
+
+// 改标题不影响任何一个版本
+response = await call('/favorites/update', { id: dualId, provider: 'h3', title: '改过的标题' })
+const afterRename = favoriteItems().find((item) => item.id === dualId) || null
+check('改标题成功', afterRename?.title === '改过的标题', JSON.stringify(afterRename))
+check(
+  '改标题时两个版本都还在、内容没变',
+  sameJson(textsOf(afterRename), {
+    h3: { text: 'H3 改过', mode: 'text2image' },
+    qwen: { text: 'Qwen 改过', mode: 'text2image' },
+  }),
+  JSON.stringify(afterRename),
+)
+check(
+  '改标题没有变成两条',
+  favoriteItems().filter((item) => item.id === dualId).length === 1 && favoriteItems().filter((item) => item.title === '改过的标题').length === 1,
+  JSON.stringify(favoriteItems().map((item) => item.title)),
+)
+
+// 删掉某一版
+response = await call('/favorites/update', { id: dualId, provider: 'qwen', remove: true })
+const afterRemoveVersion = favoriteItems().find((item) => item.id === dualId) || null
+check('删掉 Qwen 那版成功', response.status === 200, `${response.status} ${response.text}`)
+check('只剩 H3 那版一个版本', sameJson(Object.keys(textsOf(afterRemoveVersion)), ['h3']), JSON.stringify(afterRemoveVersion))
+check('删掉一个版本后这条词条还在', Boolean(afterRemoveVersion), JSON.stringify(afterRemoveVersion))
+
+// 删到没有版本 → 400，且一个字都不写
+const rawBeforeLastRemove = favoritesRaw()
+response = await call('/favorites/update', { id: dualId, provider: 'h3', remove: true })
+check('删到零个版本时 400', response.status === 400, `${response.status} ${response.text}`)
+check(
+  '并说明至少保留 H3 或 Qwen 其中一个版本',
+  String(response.json?.error || '').includes('至少保留 H3 或 Qwen 其中一个版本'),
+  response.text,
+)
+check('被拒绝的删除没有写盘', favoritesRaw() === rawBeforeLastRemove, 'favorites.json 被改写了')
+check('这一条还在文件里', Boolean(favoriteItems().find((item) => item.id === dualId)), JSON.stringify(favoriteItems().map((item) => item.title)))
+
+// 404 / 400 两种拒绝
+response = await call('/favorites/update', { id: 'p-不存在的', provider: 'h3', text: '一句' })
+check('找不到 id 时 404', response.status === 404, `${response.status} ${response.text}`)
+check('404 是中文提示', /[\u4e00-\u9fa5]/.test(String(response.json?.error || '')), response.text)
+const rawBeforeBadUpdates = favoritesRaw()
+response = await call('/favorites/update', { id: dualId, provider: 'dall-e', text: '一句' })
+check('未知 provider 时 400', response.status === 400, `${response.status} ${response.text}`)
+check(
+  '并说明只能选两套服务',
+  String(response.json?.error || '').includes('H3-Image') && String(response.json?.error || '').includes('Qwen-Image-2.1'),
+  response.text,
+)
+response = await call('/favorites/update', { id: dualId, text: '一句' })
+check('没说改哪一版时 400', response.status === 400, `${response.status} ${response.text}`)
+response = await call('/favorites/update', { id: dualId, provider: 'qwen', remove: true })
+check('删一个本来就没有的版本时 400', response.status === 400, `${response.status} ${response.text}`)
+response = await call('/favorites/update', { id: dualId, provider: 'h3' })
+check('什么都没说时 400', response.status === 400, `${response.status} ${response.text}`)
+check('并提示说清要改什么', String(response.json?.error || '').includes('没说要改哪一版'), response.text)
+response = await call('/favorites/update', { id: dualId, provider: 'h3', text: '   ' })
+check('把某一版改成空文案时 400', response.status === 400, `${response.status} ${response.text}`)
+check('空文案照旧报提示词是空的', String(response.json?.error || '').includes('提示词是空的'), response.text)
+check('这一串被拒的改写一个字都没落盘', favoritesRaw() === rawBeforeBadUpdates, 'favorites.json 被改写了')
+
+// 写盘是原子的：让临时文件那条路径被一个目录占住，写必然失败，旧文件必须一字不变。
+const rawBeforeAtomic = favoritesRaw()
+fs.rmSync(`${FAVORITES}.scratch`, { recursive: true, force: true })
+fs.mkdirSync(`${FAVORITES}.scratch`, { recursive: true })
+response = await call('/favorites/update', { id: dualId, provider: 'h3', text: '写不进去的一句' })
+check('写盘失败时返回 500', response.status === 500, `${response.status} ${response.text}`)
+check('写盘失败时旧文件一个字没变', favoritesRaw() === rawBeforeAtomic, 'favorites.json 被改成了半截')
+fs.rmSync(`${FAVORITES}.scratch`, { recursive: true, force: true })
+check('清掉占位目录后没有留下临时文件', !fs.existsSync(`${FAVORITES}.scratch`), '留下了 favorites.json.scratch')
+
+// 收尾：把这一节开始时的那 10 条放回去，后面的导出/导入接着用。
+fs.writeFileSync(FAVORITES, TEN_BEFORE_TEXTS, 'utf8')
+response = await call('/settings', { imageProvider: providerBeforeTexts })
+check('退出这一节时出图服务回到原样', response.json?.settings?.imageProvider === providerBeforeTexts, response.text)
+check('退出这一节时又回到 10 条常用提示词', favoriteItems().length === 10, String(favoriteItems().length))
+
+// 上限只拦「新建」：10 条满了，同标题再存照样并进那一条，不会变成 11 条。
+response = await call('/favorites', { title: '第5条', text: '满了也能并进这一条', mode: 'text2image', provider: 'h3' })
+check('10 条满了以后同标题再存仍然 merged', response.json?.merged === true, `${response.status} ${response.text}`)
+check('满了并版本也没有变成 11 条', favoriteItems().length === 10, String(favoriteItems().length))
+check(
+  '第 5 条那一版被换掉，仍然只有一条（上限按标题算）',
+  sameJson(textsOf(favoriteItems().find((item) => item.title === '第5条')), {
+    h3: { text: '满了也能并进这一条', mode: 'text2image' },
+  }),
+  JSON.stringify(favoriteItems().find((item) => item.title === '第5条')),
+)
 
 // ====================================== 6) 精修：一张图、一句原话、从头到尾
 
@@ -1541,6 +1913,34 @@ check(
   JSON.stringify(exportFile?.favorites && exportFile.favorites.slice(0, 2)),
 )
 
+/**
+ * 导出/导入里每一条的镜像对不对：`text` / `mode` 必须等于「h3 那版，没有 h3
+ * 才取 qwen 那版」。安卓只认这三个扁平键，镜像错了它读到的那句就是错的。
+ */
+function mirrorOk(item) {
+  const texts = item && typeof item.texts === 'object' && item.texts ? item.texts : {}
+  const keys = ['h3', 'qwen'].filter((id) => texts[id] && typeof texts[id].text === 'string' && texts[id].text)
+  if (keys.length === 0) return false
+  return item.text === texts[keys[0]].text && item.mode === texts[keys[0]].mode
+}
+check(
+  '导出的每条都带 texts（两套文案的容器）',
+  Array.isArray(exportFile?.favorites) &&
+    exportFile.favorites.every((item) => item.texts && typeof item.texts === 'object' && !Array.isArray(item.texts)),
+  JSON.stringify(exportFile?.favorites && exportFile.favorites.slice(0, 2)),
+)
+check(
+  '导出的每条至少有一套文案（h3 或 qwen）',
+  Array.isArray(exportFile?.favorites) &&
+    exportFile.favorites.every((item) => ['h3', 'qwen'].some((id) => item.texts && item.texts[id])),
+  JSON.stringify(exportFile?.favorites && exportFile.favorites.slice(0, 2)),
+)
+check(
+  '导出的镜像 text/mode 跟着 H3 那版（没有 H3 才取 Qwen）',
+  Array.isArray(exportFile?.favorites) && exportFile.favorites.every((item) => mirrorOk(item)),
+  JSON.stringify(exportFile?.favorites && exportFile.favorites.slice(0, 2)),
+)
+
 // 一份从"另一台设备"拿来的文件：地址换掉、常用提示词只剩两条、还带一个
 // 别处的保存目录。source 是 android —— 导入方不该要求它必须是 dsh。
 const IMPORT_SETTINGS = {
@@ -1629,6 +2029,27 @@ check(
   importedItems.every((item) => typeof item.id === 'string' && item.id.length > 0),
   JSON.stringify(importedItems.map((item) => item.id)),
 )
+check(
+  '只有扁平 text 的老文件：导入后两套版本都填同一句',
+  JSON.stringify(importedItems[0]?.texts) ===
+    JSON.stringify({
+      h3: { text: '导入的原话一', mode: 'image2image' },
+      qwen: { text: '导入的原话一', mode: 'image2image' },
+    }),
+  JSON.stringify(importedItems[0]?.texts),
+)
+check(
+  '老文件导入后的镜像跟着 H3 那版',
+  importedItems[0]?.text === '导入的原话一' && importedItems[0]?.mode === 'image2image',
+  JSON.stringify(importedItems[0]),
+)
+check(
+  '导入后磁盘上每条都只有 h3/qwen 两个版本键',
+  importedItems.every((item) =>
+    Object.keys(item.texts || {}).every((key) => key === 'h3' || key === 'qwen'),
+  ),
+  JSON.stringify(importedItems.map((item) => Object.keys(item.texts || {}))),
+)
 
 response = await call('/favorites')
 check(
@@ -1636,11 +2057,53 @@ check(
   response.json?.items?.length === 2 && response.json.items[0].title === '导入的一条',
   response.text,
 )
+check(
+  '读接口回来的条目也带 texts 与镜像',
+  (response.json?.items || []).every((item) => mirrorOk(item)),
+  response.text,
+)
 response = await call('/settings')
 check(
   '读设置拿到的是导入后的地址',
   response.json?.settings?.imageBaseUrl === IMPORT_SETTINGS.imageBaseUrl,
   response.text,
+)
+
+// ---- 新文件带 texts：两套文案各自读回各自的 mode，镜像跟着 H3 那版
+response = await call('/config/import', {
+  ...IMPORT_FILE,
+  favorites: [
+    {
+      title: '两套都在',
+      texts: {
+        h3: { text: 'H3 那版', mode: 'text2image' },
+        qwen: { text: 'Qwen 那版', mode: 'image2image' },
+      },
+    },
+    { title: '只有 Qwen', texts: { qwen: { text: 'Qwen 那份', mode: 'image2image' } } },
+  ],
+})
+check('带 texts 的文件照样导入成功', response.status === 200, `${response.status} ${response.text}`)
+const textsOnDisk = favoriteItemsOnDisk()
+check(
+  '导入时按 texts 读，两套版本各自 mode 都留住',
+  JSON.stringify(textsOnDisk[0]?.texts) ===
+    JSON.stringify({
+      h3: { text: 'H3 那版', mode: 'text2image' },
+      qwen: { text: 'Qwen 那版', mode: 'image2image' },
+    }),
+  JSON.stringify(textsOnDisk[0]?.texts),
+)
+check(
+  '带 texts 的条目镜像跟着 H3 那版',
+  textsOnDisk[0]?.text === 'H3 那版' && textsOnDisk[0]?.mode === 'text2image',
+  JSON.stringify(textsOnDisk[0]),
+)
+check(
+  '只有 Qwen 版本的条目按原样落下，镜像取 Qwen 那份',
+  JSON.stringify(Object.keys(textsOnDisk[1]?.texts || {})) === JSON.stringify(['qwen']) &&
+    textsOnDisk[1]?.text === 'Qwen 那份' && textsOnDisk[1]?.mode === 'image2image',
+  JSON.stringify(textsOnDisk[1]),
 )
 
 // ---- 1.x 导出的旧文件：多三个写提示词的键，仍然能导入，值被忽略
@@ -1689,6 +2152,15 @@ const REFUSED = [
   ['标题超过 40 个字', { ...IMPORT_FILE, favorites: [{ title: '长'.repeat(41), text: '一句' }] }],
   ['原话超过 2000 个字', { ...IMPORT_FILE, favorites: [{ title: '很长', text: '字'.repeat(2001) }] }],
   ['常用提示词不是列表', { ...IMPORT_FILE, favorites: { title: '不是列表' } }],
+  // 一条词条里两个内容版本：只认 h3 / qwen 两个键，空版本和「一个版本都没有」
+  // 都不收 —— 一份文件写错了键名，静默丢掉会让用户少一份文案还以为搬过来了。
+  [
+    'texts 里多了 h3/qwen 之外的版本键',
+    { ...IMPORT_FILE, favorites: [{ title: '多了键', texts: { h3: { text: '一句' }, 'dall-e': { text: '另一句' } } }] },
+  ],
+  ['某套版本是空文案', { ...IMPORT_FILE, favorites: [{ title: '空版本', texts: { h3: { text: '   ' } } }] }],
+  ['texts 不是对象', { ...IMPORT_FILE, favorites: [{ title: 'texts 写坏', texts: ['一句'] }] }],
+  ['texts 里一个版本都没有', { ...IMPORT_FILE, favorites: [{ title: '没有版本', texts: {} }] }],
 ]
 for (const [name, bad] of REFUSED) {
   response = await call('/config/import', bad)
@@ -1711,6 +2183,25 @@ check(
   String(response.json?.error || '').includes('imageSyncBaseUrl'),
   response.text,
 )
+
+// 版本键写错时点名是第几条、并写清只认 h3 / qwen。
+response = await call('/config/import', {
+  ...IMPORT_FILE,
+  favorites: [
+    { title: '好的', text: '一句' },
+    { title: '多了键', texts: { h3: { text: '一句' }, 'dall-e': { text: '另一句' } } },
+  ],
+})
+check('版本键写错时点名是第 2 条常用提示词', String(response.json?.error || '').includes('第 2 条常用提示词'), response.text)
+check(
+  '并写清只认 h3 / qwen（各自对应哪套服务）',
+  String(response.json?.error || '').includes('h3') &&
+    String(response.json?.error || '').includes('qwen') &&
+    String(response.json?.error || '').includes('H3-Image') &&
+    String(response.json?.error || '').includes('Qwen-Image-2.1'),
+  response.text,
+)
+check('被拒的这份文件同样一个字都没写', rawOf(SETTINGS_ON_DISK) === settingsNow && rawOf(FAVORITES) === favoritesNow, '被拒绝的文件改写了磁盘')
 
 // 超过上限按顺序截断，多余的条数写在响应里。
 response = await call('/config/import', {

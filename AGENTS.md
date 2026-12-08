@@ -150,12 +150,12 @@ node tools/check-android-docs.mjs                                               
 
 ```powershell
 cd dsh
-npm run verify        # 语法 + 文档一致性 + 八支回归，1507 项，约 60 秒
+npm run verify        # 语法 + 文档一致性 + 八支回归，1688 项，约 60 秒
 npm run docs:check    # 只查文档与代码是否一致（提交前钩子跑的就是它）
 npm run docs:sync     # 实跑一遍回归，把断言数写回 tools/doc-counts.json
-npm test              # 纯函数（252）
-npm run test:host     # Host 防护（360）
-npm run test:client   # 界面规则（647）
+npm test              # 纯函数（296）
+npm run test:host     # Host 防护（462）
+npm run test:client   # 界面规则（682）
 npm run test:gallery  # 作品画廊（125）
 npm run test:e2e      # 直发 46 + 取消/取回 33 + 通知 18 + 通知 26
 ```
