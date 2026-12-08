@@ -152,6 +152,45 @@ Step '工作台两个场景与主按钮' {
     $ui = Get-Ui
     Require-Texts $ui '工作台' @('写一句话出图', '拿一张图精修', '生成图片')
     Require-Texts $ui '工作台' @('按模板填')
+    # 两套出图服务是 2.3.0 起的固定能力：工作台上要能看见这一行，以及两套服务的名字。
+    Require-Texts $ui '工作台的图像服务' @('图像服务', 'H3-Image', 'Qwen-Image-2.1')
+}
+
+Step '常用提示词按服务过滤（模拟器实测）' {
+    # 三个条目：只有 H3 版、只有 Qwen 版、两版都有。下拉只该列出「当前服务有那一版」的。
+    # 文件是 JSON 数组（FavoriteStore 读的就是数组），写成对象会一条都读不出来。
+    $seed = Join-Path $outPath 'favorites-seed.json'
+    $json = @(
+        '['
+        ' {"title":"H3专用","texts":{"h3":{"text":"H3 那份文案","mode":"text2image"}},"text":"H3 那份文案","mode":"text2image"},'
+        ' {"title":"Qwen专用","texts":{"qwen":{"text":"Qwen 那份文案","mode":"image2image"}},"text":"Qwen 那份文案","mode":"image2image"},'
+        ' {"title":"两版都有","texts":{"h3":{"text":"两版里的 H3","mode":"text2image"},"qwen":{"text":"两版里的 Qwen","mode":"image2image"}},"text":"两版里的 H3","mode":"text2image"}'
+        ']'
+    )
+    [System.IO.File]::WriteAllText($seed, ($json -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    Adb push $seed /data/local/tmp/favorites-seed.json | Out-Null
+    Adb shell run-as dev.haljk.glow cp /data/local/tmp/favorites-seed.json files/favorites.json | Out-Null
+    Adb shell am force-stop dev.haljk.glow | Out-Null
+    Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
+    $deadline = (Get-Date).AddSeconds(60)
+    $ui = $null
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        $ui = Get-Ui
+        if (Find-Node $ui '写一句话出图') { break }
+    }
+    Require-Texts $ui 'H3 下的常用提示词' @('H3专用', '两版都有')
+    if (Find-Node $ui 'Qwen专用') { throw 'H3 下不该出现只有 Qwen 版的条目' }
+    Shot '01b-favorites-h3'
+    Tap-Node (Find-Node $ui 'Qwen-Image-2.1')
+    Start-Sleep -Seconds 2
+    $qwenUi = Get-Ui
+    Require-Texts $qwenUi 'Qwen 下的常用提示词' @('Qwen专用', '两版都有')
+    if (Find-Node $qwenUi 'H3专用') { throw 'Qwen 下不该出现只有 H3 版的条目' }
+    Shot '01c-favorites-qwen'
+    # 后面的导出断言按 H3 做，切回来保持这一跑确定。
+    Tap-Node (Find-Node $qwenUi 'H3-Image')
+    Start-Sleep -Seconds 1
 }
 
 Step '设置页：服务地址与配置导出 / 导入' {
@@ -160,7 +199,22 @@ Step '设置页：服务地址与配置导出 / 导入' {
     Start-Sleep -Seconds 1
     $settings = Get-Ui
     Require-Texts $settings '设置页' @('模型服务', '配置导出 / 导入', '导出配置文件', '从文件导入', '扫码配对')
+    # 2.3.0 新增：出图服务二选一与 Qwen 队列地址都在设置里，且 Qwen 只走队列这件事要写在脸上。
+    Require-Texts $settings '设置页的图像服务' @('图像服务', 'H3-Image', 'Qwen-Image-2.1', 'Qwen 队列地址')
     Shot '02-settings'
+}
+
+Step '切到 Qwen 再切回 H3' {
+    $settings = Get-Ui
+    Tap-Node (Find-Node $settings 'Qwen-Image-2.1')
+    Start-Sleep -Seconds 1
+    $qwen = Get-Ui
+    Require-Texts $qwen '选中 Qwen 之后的设置页' @('一次只出 1 张，只走队列（Qwen 没有直连）。')
+    Shot '02b-qwen'
+    # 导出与后续断言都按 H3 做，切回去，保证这一跑是确定的。
+    $qwen = Get-Ui
+    Tap-Node (Find-Node $qwen 'H3-Image')
+    Start-Sleep -Seconds 1
 }
 
 Step '导出一份配置文件' {
@@ -185,6 +239,11 @@ Step '导出一份配置文件' {
     if ($body -notmatch '"format":\s*"glow-config"') { throw '导出的文件里没有 format' }
     if ($body -notmatch '"source":\s*"android"') { throw '导出的文件里没有 source' }
     if ($body -match '\\/') { throw '导出的文件里 / 仍被转义成 \/，人工核对方便不起来' }
+    # 2.3.0 的两项图像服务设置必须真的写进文件：契约里是 8 项，少一项就等于换机后服务选择丢了。
+    if ($body -notmatch '"imageProvider":\s*"h3"') { throw '导出的文件里没有 imageProvider（或不是 h3）' }
+    if ($body -notmatch '"imageQwenBaseUrl"') { throw '导出的文件里没有 imageQwenBaseUrl' }
+    # 常用提示词一条两版：导出必须带 texts，否则换台设备只剩一半文案。
+    if ($body -notmatch '"texts"') { throw '导出的文件里没有 texts（常用提示词的两套文案没写出来）' }
     Set-Content -Path (Join-Path $outPath 'exported-config.json') -Value $body -Encoding utf8
     Shot '03b-after-export'
     Write-Host "   $latest"
