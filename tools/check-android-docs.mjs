@@ -3,8 +3,9 @@
  *
  * The plugin half grew a `docs:check` because prose drifts quietly: a cap changed in code, a
  * size fixed in a table, and the design note keeps asserting the old number. The same drift
- * happens here — `DESIGN.md` and `AGENTS.md` quote counts, caps and sizes — so this checks the
- * few facts those docs actually promise, and fails loudly when they stop being true.
+ * happens here — `android/DESIGN.md` and the Android section of the root `AGENTS.md` quote
+ * counts, caps and sizes — so this checks the few facts those docs actually promise, and
+ * fails loudly when they stop being true.
  *
  * Since 2.1 the product is two scenarios and 精修 is always 直发, so the checks that used to
  * guard five treatments and a PDF export are gone with them; what replaced them guards the
@@ -26,7 +27,8 @@ const MAIN = path.join(ANDROID, 'app', 'src', 'main', 'kotlin', 'dev', 'haljk', 
 const TEST = path.join(ANDROID, 'app', 'src', 'test', 'kotlin', 'dev', 'haljk', 'glow')
 
 const design = fs.readFileSync(path.join(ANDROID, 'DESIGN.md'), 'utf8')
-const agents = fs.readFileSync(path.join(ANDROID, 'AGENTS.md'), 'utf8')
+// The Android numbers live in the Android section of the one repository guide.
+const agents = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8')
 
 function read(file) {
   return fs.readFileSync(file, 'utf8')
