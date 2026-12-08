@@ -6,9 +6,17 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import dev.haljk.glow.data.GalleryStore
+import dev.haljk.glow.data.ImageProvider
+import dev.haljk.glow.data.ImportedConfig
 import dev.haljk.glow.data.JobRegistry
+import dev.haljk.glow.data.Settings
+import dev.haljk.glow.data.SettingsStore
 import dev.haljk.glow.ui.theme.GlowTheme
+import java.io.File
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -148,9 +156,10 @@ class WorkbenchUiTest {
         compose.onNodeWithText("导出配置文件").assertIsDisplayed()
         compose.onNodeWithText("从文件导入").assertIsDisplayed()
         // The main area asks for one 电脑地址 now; the per-service addresses and the
-        // mode switch live behind 高级, so the assertion has to open it first.
-        compose.onNodeWithText("电脑地址").assertIsDisplayed()
-        compose.onNodeWithText("高级").performClick()
+        // mode switch live behind 高级, so the assertion has to open it first. Both are
+        // scrolled to: the service card above them pushed the page down.
+        compose.onNodeWithText("电脑地址").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("高级").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("队列地址").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("同步").assertExists()
@@ -158,5 +167,188 @@ class WorkbenchUiTest {
         compose.onNodeWithText("提示词服务地址").assertDoesNotExist()
         compose.onNodeWithText("模型名（一般不用改）").assertDoesNotExist()
         compose.onNodeWithText("保存并生效").performScrollTo().assertIsDisplayed()
+    }
+
+    // ------------------------------------------------------- the two services (2.3)
+
+    /**
+     * The switch belongs on the workbench, because it changes what the button will produce.
+     * One label and two capsules on a single line, and the choice is written through — there
+     * is no 保存 on this page, so a switch that only lived in the screen would look like it
+     * worked and then be gone.
+     */
+    @Test
+    fun `the workbench offers the two services and writes the choice down`() {
+        val vm = launch()
+
+        compose.onNodeWithText("图像服务").assertIsDisplayed()
+        compose.onNodeWithText("H3-Image").assertExists()
+        compose.onNodeWithText("Qwen-Image-2.1").assertExists()
+        // One sentence, not a feature list: the difference that shows up at submit time.
+        compose.onNodeWithText("一次最多 2 张，排队或直连都行。").assertExists()
+
+        compose.onNodeWithText("Qwen").performClick()
+        compose.waitForIdle()
+
+        assertEquals("written straight through", ImageProvider.QWEN, vm.settings.provider)
+        compose.onNodeWithText("一次只出 1 张，只走队列（Qwen 没有直连）。").assertExists()
+        assertEquals("one picture per request on Qwen", 1, vm.maxBatchCount())
+    }
+
+    /**
+     * Qwen-Image-2.1 answers `progress.percent: null` on purpose and reports how long the
+     * model has been working. Printing "约 0%" — or "约 null%" — was the interface inventing a
+     * number it never had.
+     */
+    @Test
+    fun `a running job that reports no percentage says how long it has been working`() {
+        val vm = model()
+        JobRegistry.start("t-run", "生成 · 1 张", 1, provider = ImageProvider.QWEN)
+        JobRegistry.submitted("t-run", "job-run")
+        JobRegistry.stage("t-run", JobRegistry.Stage.RUNNING, percent = null, modelSeconds = 105)
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+
+        // The chip in the title bar and the strip under it say the same thing.
+        compose.onNodeWithText("生成中 已用 1 分 45 秒").assertExists()
+        compose.onNodeWithText("正在生成 · 已用 1 分 45 秒").assertExists()
+
+        compose.onNodeWithText("生成中 已用 1 分 45 秒").performClick()
+        compose.waitForIdle()
+
+        // 任务 repeats the same line for the same job.
+        compose.onNodeWithText("正在生成 · 已用 1 分 45 秒").assertExists()
+    }
+
+    @Test
+    fun `a task row says which service it belongs to`() {
+        val vm = model()
+        JobRegistry.start("t-done", "生成 · 1 张", 1, provider = ImageProvider.QWEN)
+        JobRegistry.submitted("t-done", "job-done")
+        JobRegistry.finish("t-done", 1, listOf("20261208-1.png"))
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("任务").performClick()
+        compose.waitForIdle()
+
+        // The service travels with the record, not with today's setting.
+        compose.onNodeWithText("已完成").assertExists()
+        compose.onNodeWithText("Qwen").assertExists()
+    }
+
+    @Test
+    fun `a result card carries its service and the size the service reported`() {
+        val gallery = GalleryStore(File(RuntimeEnvironment.getApplication().filesDir, "gallery"))
+            .also { it.ensureDir() }
+        gallery.save(
+            baseName = "q-1",
+            pngBytes = ByteArray(24),
+            prompt = "海边的日落",
+            note = "日落",
+            seed = 7L,
+            width = 1024,
+            height = 768,
+            seconds = 30.0,
+            revisedPrompt = "",
+            referenceBytes = emptyList(),
+            keepReferenceCopies = false,
+            provider = ImageProvider.QWEN,
+            actualSize = "1024x768",
+        )
+        launch()
+
+        compose.onNodeWithText("全部 ›").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Qwen").assertExists()
+        // The size the service said it produced, not a blank and not 0×0.
+        compose.onNodeWithText("1024×768", substring = true).assertExists()
+    }
+
+    // ------------------------------------------------------------- settings (2.3)
+
+    @Test
+    fun `settings chooses the service and remembers its queue address`() {
+        val vm = launch()
+        compose.onNodeWithContentDescription("设置").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("图像服务").assertExists()
+        compose.onNodeWithText("Qwen 队列地址").assertExists()
+        // The second queue's own default, so a fresh install shows what it will talk to.
+        compose.onNodeWithText("http://127.0.0.1:9745").assertExists()
+
+        compose.onNodeWithText("Qwen").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("保存并生效").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertEquals(ImageProvider.QWEN, vm.settings.provider)
+        assertEquals(Settings.DEFAULT_QWEN_URL, vm.settings.imageQwenBaseUrl)
+    }
+
+    @Test
+    fun `with Qwen selected the queue and direct modes are greyed out`() {
+        SettingsStore(RuntimeEnvironment.getApplication().filesDir)
+            .save(Settings(imageProvider = ImageProvider.QWEN))
+        val vm = launch()
+        compose.onNodeWithContentDescription("设置").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("高级").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        // Not an error and not a refusal: the note says why the two capsules cannot apply.
+        compose.onNodeWithText("Qwen 只走队列：这两个选项对 Qwen 不起作用，出图一律排队；你原来的设置不会被改。")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Greyed means inert: a tap writes nothing and does not become the choice.
+        compose.onNodeWithText("同步").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("保存并生效").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertEquals("the stored mode is left exactly as it was", Settings.MODE_QUEUE, vm.settings.imageApiMode)
+        assertEquals(ImageProvider.QWEN, vm.settings.provider)
+    }
+
+    @Test
+    fun `the export card speaks about eight settings and two versions`() {
+        launch()
+        compose.onNodeWithContentDescription("设置").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText(
+            "导入是整体替换：本机这 8 项出图设置与常用提示词（每条最多两版）会被文件里的顶掉，换完不能撤回。",
+        ).assertExists()
+    }
+
+    /**
+     * The import preview, as lines. The dialog itself needs a picked file, which a JVM test
+     * cannot open, so the list it renders is checked on its own: every fact the user is
+     * asked to accept before the whole configuration is replaced.
+     */
+    @Test
+    fun `the import preview names the service and the second queue`() {
+        val preview = ImportedConfig(
+            settings = Settings(
+                imageProvider = ImageProvider.QWEN,
+                imageQwenBaseUrl = "http://10.0.0.9:9745",
+            ),
+            favorites = emptyList(),
+            truncated = 2,
+            exportedAt = "2026-12-08T12:00:00.000Z",
+            source = "dsh",
+        )
+
+        val lines = configPreviewLines(preview)
+
+        assertTrue(lines.contains("图像服务：Qwen-Image-2.1"))
+        assertTrue(lines.contains("Qwen 队列地址：http://10.0.0.9:9745"))
+        assertTrue("the count is entries, not versions", lines.any { it.startsWith("常用提示词：0 条") })
+        assertTrue("a cut list says so", lines.any { it.contains("其余 2 条超过上限") })
+        assertEquals("one line per fact, and the second queue is one of them", 6, lines.size)
     }
 }

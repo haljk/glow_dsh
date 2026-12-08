@@ -48,6 +48,19 @@ data class JobRequest(
      * as `["subject"]`; the field survives because older records list more than one.
      */
     val refRoles: List<String> = emptyList(),
+    /**
+     * Which service this job belongs to: [ImageProvider.H3] or [ImageProvider.QWEN].
+     *
+     * Empty means "not stated" — a request built by a screen, or a resumed job rebuilt from
+     * a record written before the choice existed. The service then reads it from the record
+     * or from the settings, once, and writes the answer down; nothing polls on a guess.
+     */
+    val provider: String = "",
+    /**
+     * The address this job was submitted to, recorded so that every later poll, cancel and
+     * download asks the same machine — switching services in the settings must not move it.
+     */
+    val endpoint: String = "",
 ) {
     val isEdit: Boolean get() = mode == MODE_EDIT
 
@@ -74,6 +87,8 @@ data class JobRequest(
         put("idempotencyKey", idempotencyKey)
         put("scenario", scenario)
         put("refRoles", JSONArray(refRoles))
+        put("provider", provider)
+        put("endpoint", endpoint)
     }.toString()
 
     companion object {
@@ -99,7 +114,58 @@ data class JobRequest(
                 refRoles = json.optJSONArray("refRoles")?.let { array ->
                     buildList { for (i in 0 until array.length()) add(array.optString(i)) }
                 } ?: emptyList(),
+                provider = json.optString("provider", ""),
+                endpoint = json.optString("endpoint", ""),
             )
         }.getOrNull()
+    }
+}
+
+/**
+ * Which service and which address one generation runs against, decided once.
+ *
+ * A task belongs to the service it was submitted to. Reading today's setting on every poll
+ * is the defect this type exists to prevent: the task id was real, but after the user
+ * switched services it was asked about on the other queue, which had never heard of it —
+ * the job looked lost while the image was still being produced.
+ */
+data class JobTarget(
+    /** [ImageProvider.H3] or [ImageProvider.QWEN]. */
+    val provider: String,
+    /** The queue (or blocking) address this job lives on, without a trailing slash. */
+    val endpoint: String,
+    /** Whether the job is followed through a queue. Qwen is always; H3 follows the mode. */
+    val queued: Boolean,
+)
+
+object JobRouting {
+    /**
+     * Work out a job's service and address from, in order: what the request states, what the
+     * record on disk says, and only then the current settings.
+     *
+     * A resumed job always goes back to the queue: the only thing that hands out a task id is
+     * a queue, so switching the settings to 直连 while a result is still waiting must not
+     * quietly submit the work a second time on the blocking endpoint.
+     */
+    fun resolve(
+        request: JobRequest,
+        settings: Settings,
+        storedProvider: String = "",
+        storedEndpoint: String = "",
+    ): JobTarget {
+        val provider = when {
+            request.provider.isNotBlank() -> ImageProvider.normalise(request.provider)
+            storedProvider.isNotBlank() -> ImageProvider.normalise(storedProvider)
+            else -> settings.provider
+        }
+        val queued = request.resumeRemoteId.isNotEmpty() ||
+            ImageProvider.alwaysQueue(provider) ||
+            settings.isQueueMode
+        val recorded = listOf(request.endpoint, storedEndpoint)
+            .firstOrNull { it.isNotBlank() }
+            ?.let { Settings.normaliseUrl(it) }
+        val endpoint = recorded
+            ?: if (queued) settings.queueEndpoint(provider) else settings.endpointFor(provider)
+        return JobTarget(provider = provider, endpoint = endpoint, queued = queued)
     }
 }

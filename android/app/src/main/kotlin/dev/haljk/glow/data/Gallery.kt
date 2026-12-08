@@ -73,6 +73,22 @@ data class GalleryItem(
      * only ever reads the first entry; the rest is kept so old results can still be read.
      */
     val refRoles: List<String> = emptyList(),
+    /**
+     * Which service produced this picture; see [ImageProvider].
+     *
+     * Travels with the result, not with the settings: 按这张重做 must go back to the service
+     * that made it. Results stored before the choice existed read as H3, which is what they
+     * were made with.
+     */
+    val provider: String = ImageProvider.H3,
+    /**
+     * The size the service says it actually produced, `WxH`, or empty when it did not say.
+     *
+     * Kept apart from [displaySize], which is measured from the PNG: the two agree on a normal
+     * day, and when they do not, the user deserves to see the real number rather than the one
+     * we asked for.
+     */
+    val actualSize: String = "",
 ) {
     val file: File? = null
 
@@ -114,6 +130,8 @@ class GalleryStore(private val directory: File) {
         isEditResult: Boolean = referenceBytes.isNotEmpty(),
         scenario: String = ResultScenario.TEXT,
         refRoles: List<String> = emptyList(),
+        provider: String = ImageProvider.H3,
+        actualSize: String = "",
     ): GalleryItem {
         directory.mkdirs()
         // Two results finishing in the same second used to pick the same name, and the later
@@ -148,6 +166,8 @@ class GalleryStore(private val directory: File) {
             queueJobId = queueJobId,
             scenario = scenario,
             refRoles = refRoles,
+            provider = ImageProvider.normalise(provider),
+            actualSize = actualSize,
         )
         writeSidecar(item)
         return item
@@ -183,6 +203,8 @@ class GalleryStore(private val directory: File) {
         put("scenario", item.scenario)
         put("refRoles", JSONArray(item.refRoles))
             put("queueJobId", item.queueJobId)
+            put("provider", item.provider)
+            put("actualSize", item.actualSize)
         }
         File(directory, sidecarName(item.name)).writeText(json.toString(2))
     }
@@ -278,6 +300,10 @@ class GalleryStore(private val directory: File) {
             } ?: emptyList(),
             revisedPrompt = json?.optString("revisedPrompt", "") ?: "",
             queueJobId = json?.optString("queueJobId", "") ?: "",
+            // Results stored before the second service existed were all H3-Image's: reading
+            // them that way is what they are, not a substitute for a missing answer.
+            provider = ImageProvider.normalise(json?.optString("provider", "")),
+            actualSize = json?.optString("actualSize", "") ?: "",
         )
     }
 

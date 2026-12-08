@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import dev.haljk.glow.core.Density
 import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.GalleryItem
+import dev.haljk.glow.data.ImageProvider
 import dev.haljk.glow.data.JobRegistry
 import dev.haljk.glow.ui.theme.glow
 import kotlinx.coroutines.delay
@@ -262,6 +263,59 @@ fun PrimaryAction(
 }
 
 
+/**
+ * The two services, said the way the screen says them.
+ *
+ * A task and a result belong to the service that made them, not to the one this phone is set
+ * to today, so every row and every card carries the tag of its own service. A record with no
+ * service reads as H3 — that is what it was made with, not a substitute for a missing answer.
+ */
+fun providerShortLabel(provider: String?): String =
+    if (ImageProvider.normalise(provider) == ImageProvider.QWEN) "Qwen" else "H3"
+
+/** The same two, in full, where there is room for the product name. */
+fun providerLongLabel(provider: String?): String =
+    if (ImageProvider.normalise(provider) == ImageProvider.QWEN) "Qwen-Image-2.1" else "H3-Image"
+
+/**
+ * The size to show for a result: what the service said it produced, else what the file measures.
+ *
+ * `actualSize` is the service's own answer and the PNG header is a measurement of the bytes we
+ * saved, so the first one wins when both exist. Neither is invented: with nothing to show the
+ * line is dropped instead of being drawn as "0×0".
+ */
+fun shownSize(actualSize: String, width: Int, height: Int): String {
+    val said = actualSize.trim()
+    if (said.isNotEmpty()) return said.replace('x', '×').replace('X', '×')
+    return if (width > 0 && height > 0) "${width}×${height}" else ""
+}
+
+/**
+ * Which service a task or a result belongs to, as one short tag.
+ *
+ * Two surfaces use it — a picture (dark scrim) and a task row (the page's own surface) — and
+ * both have to read the same word, or "which one made this" turns into a guessing game.
+ */
+@Composable
+fun ProviderTag(
+    provider: String?,
+    modifier: Modifier = Modifier,
+    onDark: Boolean = false,
+) {
+    val container = if (onDark) MaterialTheme.glow.scrim.copy(alpha = 0.62f) else MaterialTheme.colorScheme.surfaceVariant
+    val content = if (onDark) MaterialTheme.glow.onScrim else MaterialTheme.colorScheme.onSurfaceVariant
+    Text(
+        providerShortLabel(provider),
+        style = MaterialTheme.typography.labelMedium,
+        color = content,
+        maxLines = 1,
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(container)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    )
+}
+
 @Composable
 fun GalleryTile(
     item: GalleryItem,
@@ -331,6 +385,14 @@ fun GalleryTile(
                 }
             }
             }
+            // Which service made it, on the picture itself: a result outlives the setting
+            // that produced it, and two services draw differently, so the tag has to travel
+            // with the card rather than be inferred from today's setting.
+            ProviderTag(
+                provider = item.provider,
+                onDark = true,
+                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+            )
             if (onCompare != null) {
                 // The comparison lives one level deep (open the photo, then pick 并排);
                 // without this chip a result that does have an original is indistinguishable
@@ -359,8 +421,11 @@ fun GalleryTile(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        // The size the service said it made, then the one the file measures. It used to be
+        // absent from the card entirely, and an empty string must not become "0×0".
+        val size = shownSize(item.actualSize, item.width, item.height)
         Text(
-            relativeTime(item.createdAt),
+            listOf(relativeTime(item.createdAt), size).filter { it.isNotEmpty() }.joinToString(" · "),
             style = MaterialTheme.typography.labelMedium,
             // 75% ink measured 3.44:1 on the page; a 14sp line needs 4.5:1.
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -388,31 +453,50 @@ fun ChoiceChip(
     selected: Boolean,
     modifier: Modifier = Modifier,
     secondLine: String? = null,
+    /**
+     * False greys the chip out and makes it inert.
+     *
+     * Used for a choice that does not apply to the service in force — 排队/直连 while Qwen is
+     * selected, which only has a queue. It is not an error and nothing is written: the note
+     * beside it says why, and the stored setting is left exactly as the user had it.
+     */
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     // Splitting the label on a space inside this component was wrong: it also cut
     // "1 张" into "1" / "张" and collapsed the target to 27dp wide. The extra line
     // is now opt-in per call site, and there is a floor on the width either way.
     val shape = RoundedCornerShape(10.dp)
+    val content = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        selected -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Box(
         modifier = modifier
             .widthIn(min = 52.dp)
             .heightIn(min = 44.dp)
             .clip(shape)
             .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant,
+                when {
+                    !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    selected -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                },
             )
             // Selected and unselected were 1.08:1 apart, so the state rode on hue
             // alone. A 1dp outline gives it a shape, and the outline role sits at
             // 3:1 so the chip boundary is visible on the sheet too.
             .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.outline,
+                width = if (selected && enabled) 1.5.dp else 1.dp,
+                color = when {
+                    !enabled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                    selected -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.outline
+                },
                 shape = shape,
             )
-            .clickable { onClick() }
+            .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -423,7 +507,8 @@ fun ChoiceChip(
                 Icon(
                     Icons.Filled.Check,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tint = if (enabled) MaterialTheme.colorScheme.onPrimaryContainer
+                    else content,
                     modifier = Modifier.size(13.dp),
                 )
             }
@@ -431,8 +516,7 @@ fun ChoiceChip(
                 label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = content,
                 maxLines = 1,
                 textAlign = TextAlign.Center,
             )
@@ -440,8 +524,7 @@ fun ChoiceChip(
                 Text(
                     secondLine,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    color = if (enabled) content.copy(alpha = 0.8f) else content,
                     maxLines = 1,
                     textAlign = TextAlign.Center,
                 )
@@ -451,6 +534,57 @@ fun ChoiceChip(
 }
 
 /**
+ * The two services as every screen names them: h3 first, the same order the config file and
+ * the saved-prompt file use, so the chip order never disagrees with the file order.
+ */
+internal data class ProviderEntry(val id: String, val short: String, val full: String)
+
+internal val PROVIDERS = listOf(
+    ProviderEntry(ImageProvider.H3, "H3", "H3-Image"),
+    ProviderEntry(ImageProvider.QWEN, "Qwen", "Qwen-Image-2.1"),
+)
+
+/**
+ * Choose which service draws the next picture: two capsules, one of them on.
+ *
+ * The workbench and the settings screen offer the same choice, and they offer it with the
+ * same widget — the workbench writes it through immediately, the settings screen keeps it in
+ * its draft until 保存 — so the two can never drift into different words for the same thing.
+ */
+@Composable
+fun ProviderChips(
+    provider: String,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val current = ImageProvider.normalise(provider)
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PROVIDERS.forEach { entry ->
+            ChoiceChip(
+                label = entry.short,
+                secondLine = entry.full,
+                selected = current == entry.id,
+                modifier = Modifier.weight(1f),
+                onClick = { onPick(entry.id) },
+            )
+        }
+    }
+}
+
+/**
+ * The one sentence that matters at submit time, per service.
+ *
+ * Not a feature list: how many pictures one request may ask for, and whether there is a
+ * second way to send it. Those are the two things a user discovers the hard way otherwise.
+ */
+fun providerCapability(provider: String?): String =
+    if (ImageProvider.normalise(provider) == ImageProvider.QWEN) {
+        "一次只出 1 张，只走队列（Qwen 没有直连）。"
+    } else {
+        "一次最多 2 张，排队或直连都行。"
+    }
+
+/**
  * The saved prompts, as a grid you can read at a glance.
  *
  * Deleting moved into 管理: a ✕ sitting a few dp from the chip you meant to tap was a mis-tap
@@ -458,20 +592,38 @@ fun ChoiceChip(
  * sentence into the box. With at most ten entries a wrapping grid shows them all at once,
  * which a horizontal strip cannot: the tenth name is exactly the one you cannot see.
  *
+ * Only the versions [provider] can send are listed. An entry is one name with up to two
+ * wordings — one per service — and the other service's wording was written for a different
+ * model; putting it into the box would send a prompt the selected service never saw. When no
+ * entry has this service's version, the panel says so instead of showing an empty gap.
+ *
  * Collapsed it shows the first [visibleWhenCollapsed] plus a 「还有 N 条」 chip; expanded shows
  * all of them plus 「收起」. Names only, because five strips of prose cannot be told apart.
  */
 @Composable
 fun FavoritesRow(
     favorites: List<Favorite>,
+    provider: String,
     onUse: (Favorite) -> Unit,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     visibleWhenCollapsed: Int = 6,
 ) {
     if (favorites.isEmpty()) return
-    val shown = if (expanded) favorites else favorites.take(visibleWhenCollapsed)
-    val hidden = favorites.size - shown.size
+    val usable = favorites.filter { it.version(provider) != null }
+    if (usable.isEmpty()) {
+        // Not an error: the list is fine, it just has nothing this service can send. Name the
+        // two ways out, because an empty row with no explanation reads as a broken feature.
+        Text(
+            "这些条目还没有 ${providerLongLabel(provider)} 版：切到另一个服务用，或在管理里补一份。",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        )
+        return
+    }
+    val shown = if (expanded) usable else usable.take(visibleWhenCollapsed)
+    val hidden = usable.size - shown.size
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -4,6 +4,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -21,17 +22,26 @@ class QueueClientTest {
 
     private lateinit var server: MockWebServer
     private lateinit var client: ModelClient
+    private lateinit var base: String
 
     @Before
     fun setUp() {
         server = MockWebServer()
         server.start()
-        val base = server.url("/").toString().trimEnd('/')
+        base = server.url("/").toString().trimEnd('/')
         client = ModelClient(
             Settings(imageApiMode = Settings.MODE_QUEUE, imageBaseUrl = base),
             busyRetryDelayMs = 0,
         )
     }
+
+    /** The second service, with both addresses pointing at the fake server. */
+    private fun qwenSettings() = Settings(
+        imageApiMode = Settings.MODE_QUEUE,
+        imageProvider = ImageProvider.QWEN,
+        imageBaseUrl = base,
+        imageQwenBaseUrl = base,
+    )
 
     @After
     fun tearDown() {
@@ -124,6 +134,35 @@ class QueueClientTest {
         assertEquals(120, state.etaSeconds)
         assertTrue(!state.isTerminal)
         assertEquals("/v1/images/jobs/j1", server.takeRequest().path)
+    }
+
+    @Test
+    fun `a service that sends no percentage keeps it as no percentage`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                // Exactly what Qwen-Image-2.1 answers while it works: no percent, but how long
+                // the model has been running and where the task stands in this queue.
+                """{"id":"j1","status":"running","progress":{"percent":null,"elapsed_seconds":105,"queue_position":1}}""",
+            ),
+        )
+
+        val state = client.jobState("j1")
+
+        assertNull("null is the service's answer; writing 0 would invent one", state.percent)
+        assertEquals(105, state.elapsedSeconds)
+        assertEquals(QueueState.STATUS_RUNNING, state.status)
+    }
+
+    @Test
+    fun `a queued task on the second service is asked on that service's queue`() {
+        // The two queues are separate deployments: the second service's base URL is the one it
+        // must be asked on, whatever the first service's address says.
+        val qwen = ModelClient(qwenSettings(), busyRetryDelayMs = 0)
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"id":"j-qwen","status":"queued"}"""))
+
+        qwen.submitTextToImage("一只橘猫坐在窗台上", "1024x1024", 1, 5L, "glow-5-1")
+
+        assertEquals("/v1/images/jobs", server.takeRequest().path)
     }
 
     @Test

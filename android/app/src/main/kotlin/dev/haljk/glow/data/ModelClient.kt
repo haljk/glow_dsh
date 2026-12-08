@@ -39,8 +39,22 @@ class QueueRejected(message: String) : Exception(message)
 data class QueueState(
     val id: String,
     val status: String,
-    val percent: Int,
+    /**
+     * 0–100, or null when this service reports no percentage.
+     *
+     * Qwen-Image-2.1 answers `progress.percent: null` on purpose and reports how long it has
+     * been working instead. Reading that as 0 would make the app claim the task had not
+     * started, so "no percentage" is kept as its own answer all the way up.
+     */
+    val percent: Int?,
     val etaSeconds: Int,
+    /**
+     * How long the service says the model has been running, in seconds.
+     *
+     * The only honest progress figure from a service that reports no percentage; 0 while it
+     * has said nothing yet.
+     */
+    val elapsedSeconds: Int,
     /** 1 means "next"; only meaningful while `status == queued`. */
     val queuePosition: Int,
     val error: String,
@@ -82,7 +96,26 @@ class ModelClient(
     private val settings: Settings,
     /** Back-off between 409 retries on the blocking endpoint; tests pass 0. */
     private val busyRetryDelayMs: Long = BUSY_RETRY_DELAY_MS,
+    /**
+     * The service this client talks to; defaults to the one the settings select.
+     *
+     * A job passes the service recorded on itself, so its polls go to the queue that actually
+     * issued its task id even when the settings have been switched since.
+     */
+    provider: String = settings.imageProvider,
+    /** The address recorded on the job; empty means "ask the settings for [provider]'s address". */
+    endpoint: String = "",
 ) {
+
+    /** Normalised once: every request in this client belongs to the same service. */
+    private val service: String = ImageProvider.normalise(provider)
+
+    /** Fixed for the lifetime of this client, so a settings change can never split a job's traffic. */
+    private val endpoint: String = endpoint.trim().trimEnd('/')
+        .ifEmpty { settings.endpointFor(service) }
+
+    /** Qwen only has a queue; H3 follows the mode the settings are in. */
+    private val usesQueue: Boolean get() = ImageProvider.alwaysQueue(service) || settings.isQueueMode
 
     private val imageClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -113,13 +146,13 @@ class ModelClient(
      * model is warm".
      */
     fun probeImage(): ProbeResult = try {
-        if (settings.isQueueMode) probeQueue() else probeSync()
+        if (usesQueue) probeQueue() else probeSync()
     } catch (error: IOException) {
-        ProbeResult(false, "连不上 ${settings.imageEndpoint}")
+        ProbeResult(false, "连不上 $endpoint")
     }
 
     private fun probeSync(): ProbeResult {
-        val request = Request.Builder().url("${settings.imageEndpoint}/health").get().build()
+        val request = Request.Builder().url("$endpoint/health").get().build()
         imageClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return ProbeResult(false, "没连上（代码 ${response.code}）")
             val body = response.body?.string().orEmpty()
@@ -129,7 +162,7 @@ class ModelClient(
     }
 
     private fun probeQueue(): ProbeResult {
-        val request = Request.Builder().url("${settings.imageEndpoint}/health").get().build()
+        val request = Request.Builder().url("$endpoint/health").get().build()
         queueClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return ProbeResult(false, "没连上（代码 ${response.code}）")
             val root = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
@@ -168,11 +201,13 @@ class ModelClient(
         val payload = JSONObject().apply {
             put("prompt", prompt)
             put("size", size)
-            put("n", count.coerceIn(1, 2))
+            // How many pictures one request may ask for is the service's own rule: H3-Image
+            // does up to two, Qwen-Image-2.1 refuses anything but one.
+            put("n", ImageProvider.clampCount(service, count))
             put("seed", seed)
         }
         val request = Request.Builder()
-            .url("${settings.imageEndpoint}/v1/images/jobs")
+            .url("$endpoint/v1/images/jobs")
             .header("Idempotency-Key", idempotencyKey)
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
@@ -191,7 +226,9 @@ class ModelClient(
         builder.addFormDataPart("prompt", prompt)
         builder.addFormDataPart("size", size)
         builder.addFormDataPart("seed", seed.toString())
-        references.forEachIndexed { index, ref ->
+        // Qwen-Image-2.1 takes exactly one reference photo: anything past the first is
+        // dropped rather than refused, so a future caller sending two still gets a job.
+        references.take(ImageProvider.maxReferences(service)).forEachIndexed { index, ref ->
             builder.addFormDataPart(
                 "image",
                 ref.fileName.ifEmpty { "ref-${index + 1}.png" },
@@ -199,7 +236,7 @@ class ModelClient(
             )
         }
         val request = Request.Builder()
-            .url("${settings.imageEndpoint}/v1/images/jobs/edits")
+            .url("$endpoint/v1/images/jobs/edits")
             .header("Idempotency-Key", idempotencyKey)
             .post(builder.build())
             .build()
@@ -210,7 +247,7 @@ class ModelClient(
 
     fun jobState(remoteId: String): QueueState {
         val request = Request.Builder()
-            .url("${settings.imageEndpoint}/v1/images/jobs/$remoteId")
+            .url("$endpoint/v1/images/jobs/$remoteId")
             .get()
             .build()
         val response = callQueue(request)
@@ -246,7 +283,7 @@ class ModelClient(
      */
     fun cancelJob(remoteId: String): Boolean {
         val request = Request.Builder()
-            .url("${settings.imageEndpoint}/v1/images/jobs/$remoteId/cancel")
+            .url("$endpoint/v1/images/jobs/$remoteId/cancel")
             .post(EMPTY_BODY)
             .build()
         val response = callQueue(request)
@@ -276,7 +313,7 @@ class ModelClient(
             Reply(response.code, text, null)
         }
     } catch (error: IOException) {
-        throw QueueRetriable("连不上出图服务 ${settings.imageEndpoint}：${error.message}", error)
+        throw QueueRetriable("连不上出图服务 $endpoint：${error.message}", error)
     }
 
     private fun parseSubmitted(reply: Reply): QueueState {
@@ -318,12 +355,26 @@ class ModelClient(
         return QueueState(
             id = root.optString("id", ""),
             status = status,
-            percent = (progress?.optInt("percent", 0) ?: 0).coerceIn(0, 100),
+            percent = percentOf(progress),
             etaSeconds = (progress?.optInt("eta_seconds", 0) ?: 0).coerceAtLeast(0),
+            elapsedSeconds = (progress?.optInt("elapsed_seconds", 0) ?: 0).coerceAtLeast(0),
             queuePosition = if (status == QueueState.STATUS_QUEUED && ahead > 0) ahead else 0,
             error = root.optString("error", ""),
             data = items,
         )
+    }
+
+    /**
+     * The percentage a status read really carries.
+     *
+     * `null` is an answer, not a zero: Qwen-Image-2.1 does not report a percentage at all, and
+     * writing 0 there makes the app claim the work has not begun. A value that is missing, a
+     * JSON null, or a non-number all mean "no percentage" too.
+     */
+    private fun percentOf(progress: JSONObject?): Int? {
+        if (progress == null) return null
+        val value = progress.optNullableInt("percent") ?: return null
+        return value.coerceIn(0, 100)
     }
 
     /** Honour the delay the service asks for instead of one we invented. */
@@ -348,12 +399,12 @@ class ModelClient(
         val payload = JSONObject().apply {
             put("prompt", prompt)
             put("size", size)
-            put("n", count.coerceIn(1, 2))
+            put("n", ImageProvider.clampCount(service, count))
             put("seed", seed)
             put("response_format", "b64_json")
         }
         val request = Request.Builder()
-            .url("${settings.imageEndpoint}/v1/images/generations")
+            .url("$endpoint/v1/images/generations")
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
         return callImage(request)
@@ -370,7 +421,7 @@ class ModelClient(
         builder.addFormDataPart("size", size)
         builder.addFormDataPart("seed", seed.toString())
         builder.addFormDataPart("response_format", "b64_json")
-        references.forEachIndexed { index, ref ->
+        references.take(ImageProvider.maxReferences(service)).forEachIndexed { index, ref ->
             builder.addFormDataPart(
                 "image",
                 ref.fileName.ifEmpty { "ref-${index + 1}.png" },
@@ -378,7 +429,7 @@ class ModelClient(
             )
         }
         val request = Request.Builder()
-            .url("${settings.imageEndpoint}/v1/images/edits")
+            .url("$endpoint/v1/images/edits")
             .post(builder.build())
             .build()
         return callImage(request)
@@ -407,7 +458,7 @@ class ModelClient(
                 }
             } catch (error: IOException) {
                 throw ModelException(
-                    "连不上图像服务 ${settings.imageEndpoint}，请检查地址与网络（${error.message ?: "未知原因"}）",
+                    "连不上图像服务 $endpoint，请检查地址与网络（${error.message ?: "未知原因"}）",
                     error,
                 )
             }

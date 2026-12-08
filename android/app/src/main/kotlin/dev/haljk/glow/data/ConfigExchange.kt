@@ -32,9 +32,12 @@ data class ImportedConfig(
  * a field the file omits goes back to its default, and no `favorites` key means none. The one
  * exception is `outputDir`, which belongs to the machine that exported it and is ignored here.
  *
- * Six settings since 2.1: the three writing-assistant keys (`llmBaseUrl`, `llmModel`,
- * `llmTimeoutMs`) were dropped together with the assistant. A file written by an older build
- * still imports — those keys are ignored, not validated, because `version` stayed at 1.
+ * Eight settings since 2.2: `imageProvider` (which of the two services) and `imageQwenBaseUrl`
+ * (the second service's queue) joined the six. A file written before them still imports —
+ * those keys are simply absent, and absence means H3-Image, the only service that existed
+ * then. The three writing-assistant keys (`llmBaseUrl`, `llmModel`, `llmTimeoutMs`) were
+ * dropped together with the assistant and are ignored, not validated, because `version`
+ * stayed at 1.
  */
 object ConfigExchange {
     const val FORMAT = "glow-config"
@@ -65,7 +68,12 @@ object ConfigExchange {
             "settings",
             JSONObject().apply {
                 put("imageApiMode", settings.imageApiMode)
+                // Which of the two services, and the second one's queue. Both travel: a file
+                // that named the service but not its address, or the other way round, would be
+                // half a configuration and the other end would silently fall back to H3.
+                put("imageProvider", settings.imageProvider)
                 put("imageBaseUrl", settings.imageBaseUrl)
+                put("imageQwenBaseUrl", settings.imageQwenBaseUrl)
                 put("imageSyncBaseUrl", settings.imageSyncBaseUrl)
 
                 // Written for a human reading the file; a device that imports it keeps its own.
@@ -79,25 +87,47 @@ object ConfigExchange {
             "favorites",
             JSONArray().apply {
                 favorites.take(FavoriteStore.MAX)
-                    .map { favorite ->
-                        val text = favorite.text.trim()
-                        // The file's rule is "every prompt has a name". An entry saved
-                        // before names existed still has to travel, so its own first words
-                        // become the name — the wording itself is not touched.
-                        val title = favorite.title.trim().ifEmpty { prefix(text, FavoriteStore.MAX_TITLE) }
-                        Favorite(title, text, favorite.mode)
-                    }
-                    .filter { it.text.isNotEmpty() }
+                    .mapNotNull { exportFavorite(it) }
                     .forEach { favorite ->
                         put(
                             JSONObject()
                                 .put("title", favorite.title)
+                                // The real content: one entry per service, each with its own
+                                // wording and its own mode.
+                                .put(
+                                    "texts",
+                                    JSONObject().apply {
+                                        for (provider in Favorite.PROVIDERS) {
+                                            val version = favorite.texts[provider] ?: continue
+                                            put(
+                                                provider,
+                                                JSONObject().put("text", version.text).put("mode", version.mode),
+                                            )
+                                        }
+                                    },
+                                )
+                                // Mirrors for readers that only know the flat fields: the h3
+                                // version when there is one, otherwise the qwen version.
                                 .put("text", favorite.text)
                                 .put("mode", favorite.mode),
                         )
                     }
             },
         )
+    }
+
+    /**
+     * One saved prompt as the file keeps it.
+     *
+     * Only usable versions are written and the mirrors are recomputed from them, so a file
+     * this end exports can never disagree with itself. An entry saved before names existed
+     * still has to travel: the file's rule is "every prompt has a name", so its own first
+     * words become the name — the wording itself is not touched.
+     */
+    private fun exportFavorite(favorite: Favorite): Favorite? {
+        val shaped = Favorite.shaped(favorite.title, favorite.texts) ?: return null
+        val title = shaped.title.ifEmpty { prefix(shaped.text, FavoriteStore.MAX_TITLE) }
+        return Favorite(title, shaped.texts)
     }
 
     /** First [limit] characters, counted the way the file counts them (one emoji is one). */
@@ -140,7 +170,16 @@ object ConfigExchange {
 
         val settings = Settings(
             imageApiMode = readMode(settingsNode),
+            imageProvider = readProvider(settingsNode),
             imageBaseUrl = readUrl(settingsNode, "imageBaseUrl", Settings.DEFAULT_IMAGE_URL),
+            // The label is the one the user sees in the settings screen, so a rejected file can
+            // be fixed without knowing the key's name.
+            imageQwenBaseUrl = readUrl(
+                settingsNode,
+                "imageQwenBaseUrl",
+                Settings.DEFAULT_QWEN_URL,
+                label = "Qwen-Image-2.1 队列地址",
+            ),
             imageSyncBaseUrl = readUrl(settingsNode, "imageSyncBaseUrl", Settings.DEFAULT_SYNC_URL),
 
             imageTimeoutSeconds = readMillis(settingsNode, "imageTimeoutMs", IMAGE_MS_MIN, IMAGE_MS_MAX, 1_800_000) / 1000,
@@ -165,25 +204,17 @@ object ConfigExchange {
         for (index in 0 until kept) {
             val entry = favoritesNode.optJSONObject(index)
                 ?: throw ConfigRejected("第 ${index + 1} 条常用提示词应为对象（收到 ${describe(favoritesNode.opt(index))}）")
-            val text = entry.optString("text", "").trim()
-            if (text.isEmpty()) throw ConfigRejected("第 ${index + 1} 条常用提示词是空的（text）")
-            if (FavoriteStore.countChars(text) > MAX_TEXT) {
-                throw ConfigRejected("第 ${index + 1} 条常用提示词的 text 最多 $MAX_TEXT 个字（收到 ${FavoriteStore.countChars(text)} 个字）")
-            }
+            val where = "第 ${index + 1} 条常用提示词"
             val title = entry.optString("title", "").trim()
-            if (title.isEmpty()) throw ConfigRejected("第 ${index + 1} 条常用提示词没有名字（title）")
+            if (title.isEmpty()) throw ConfigRejected("$where 没有名字（title）")
             if (FavoriteStore.countChars(title) > FavoriteStore.MAX_TITLE) {
-                throw ConfigRejected("第 ${index + 1} 条常用提示词的名字最多 ${FavoriteStore.MAX_TITLE} 个字")
+                throw ConfigRejected("$where 的名字最多 ${FavoriteStore.MAX_TITLE} 个字")
             }
-            val mode = entry.optString("mode", Favorite.MODE_TEXT).trim().ifEmpty { Favorite.MODE_TEXT }
-            if (mode != Favorite.MODE_TEXT && mode != Favorite.MODE_EDIT) {
-                throw ConfigRejected(
-                    "第 ${index + 1} 条常用提示词的 mode 只能是 ${Favorite.MODE_TEXT} 或 ${Favorite.MODE_EDIT}（收到 \"$mode\"）",
-                )
-            }
+            val favorite = Favorite(title, readVersions(entry, where))
             // The same words arriving twice are the same favourite; the first one wins.
-            if (items.any { it.text == text }) continue
-            items.add(Favorite(title = title, text = text, mode = mode))
+            // The words compared are the mirror — the sentence the user actually sees.
+            if (items.any { it.text == favorite.text }) continue
+            items.add(favorite)
         }
 
         return ImportedConfig(
@@ -193,6 +224,67 @@ object ConfigExchange {
             exportedAt = readString(root, "exportedAt"),
             source = readString(root, "source"),
         )
+    }
+
+    /**
+     * One entry's wording: one version per service.
+     *
+     * `texts` is the real content since 2.3. Its keys are checked by name — an unknown key
+     * is refused rather than dropped, or the user would be missing a version they believed
+     * had travelled — and every version goes through the same rules as the old flat fields.
+     * A file with no `texts` predates the second service: its one sentence becomes both
+     * versions, exactly as written.
+     */
+    private fun readVersions(entry: JSONObject, where: String): Map<String, FavoriteText> {
+        val rawTexts = entry.opt("texts")
+        if (rawTexts == null || rawTexts == JSONObject.NULL) {
+            val version = readVersion(entry.optString("text", ""), entry.optString("mode", ""), where, "")
+            return Favorite.PROVIDERS.associateWith { version }
+        }
+        if (rawTexts !is JSONObject) {
+            throw ConfigRejected("$where 的 texts 应为对象，里面放 h3 / qwen 两套文案（收到 ${describe(rawTexts)}）")
+        }
+        val keys = rawTexts.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key != ImageProvider.H3 && key != ImageProvider.QWEN) {
+                throw ConfigRejected(
+                    "$where 的 texts 里只认 h3 和 qwen 两个版本（收到 \"$key\"）：h3 是 H3-Image、qwen 是 Qwen-Image-2.1",
+                )
+            }
+        }
+        val versions = LinkedHashMap<String, FavoriteText>()
+        for (provider in Favorite.PROVIDERS) {
+            if (!rawTexts.has(provider)) continue
+            val node = rawTexts.opt(provider) as? JSONObject
+            val text = node?.optString("text", "") ?: ""
+            val mode = node?.optString("mode", "") ?: ""
+            versions[provider] = readVersion(text, mode, where, versionLabel(provider))
+        }
+        if (versions.isEmpty()) {
+            throw ConfigRejected("$where 的 texts 里至少要有一套文案（h3 或 qwen）")
+        }
+        return versions
+    }
+
+    /** `h3` / `qwen` said in words, so a rejected file names the version a person can find. */
+    private fun versionLabel(provider: String): String =
+        if (provider == ImageProvider.QWEN) "Qwen-Image-2.1" else "H3-Image"
+
+    /** One version's wording, checked. [label] names the service, empty for a pre-2.3 flat entry. */
+    private fun readVersion(text: String, mode: String, where: String, label: String): FavoriteText {
+        val body = text.trim()
+        val who = if (label.isEmpty()) where else "${where}的 $label 文案"
+        if (body.isEmpty()) throw ConfigRejected("${who}是空的")
+        if (FavoriteStore.countChars(body) > MAX_TEXT) {
+            throw ConfigRejected("${who}最多 $MAX_TEXT 个字（收到 ${FavoriteStore.countChars(body)} 个字）")
+        }
+        val chosen = mode.trim()
+        if (chosen.isNotEmpty() && chosen != Favorite.MODE_TEXT && chosen != Favorite.MODE_EDIT) {
+            val what = if (label.isEmpty()) "$where 的 mode" else "$where 的 $label 文案的 mode"
+            throw ConfigRejected("$what 只能是 ${Favorite.MODE_TEXT} 或 ${Favorite.MODE_EDIT}（收到 \"$chosen\"）")
+        }
+        return FavoriteText(body, if (chosen.isEmpty()) Favorite.MODE_TEXT else chosen)
     }
 
     private fun readMode(node: JSONObject): String {
@@ -206,20 +298,39 @@ object ConfigExchange {
         return value
     }
 
-    private fun readUrl(node: JSONObject, key: String, fallback: String): String {
+    /**
+     * Which service the file asks for.
+     *
+     * An unknown value is refused rather than read as H3: quietly substituting the other
+     * service would replace the user's choice with ours, and they would find out by looking at
+     * pictures made by a different model. A missing key is different — that file predates the
+     * choice, and H3-Image was the only service it could have meant.
+     */
+    private fun readProvider(node: JSONObject): String {
+        val raw = node.opt("imageProvider")
+        if (raw == null || raw == JSONObject.NULL) return ImageProvider.H3
+        val value = raw as? String
+            ?: throw ConfigRejected("出图服务只能选 H3-Image 或 Qwen-Image-2.1（收到 ${describe(raw)}）")
+        if (value != ImageProvider.H3 && value != ImageProvider.QWEN) {
+            throw ConfigRejected("出图服务只能选 H3-Image 或 Qwen-Image-2.1（收到 \"$value\"）")
+        }
+        return value
+    }
+
+    private fun readUrl(node: JSONObject, key: String, fallback: String, label: String = key): String {
         val raw = node.opt(key)
         if (raw == null || raw == JSONObject.NULL) return fallback
         val value = (raw as? String)?.trim().orEmpty()
         if (value.isEmpty()) return fallback
         // Two different complaints: not an address at all, versus an address this end will
         // not talk to. Collapsing them would leave the user guessing which one it was.
-        if (!value.contains("://")) throw ConfigRejected("$key 服务地址不合法（收到 \"$value\"）")
+        if (!value.contains("://")) throw ConfigRejected("$label 服务地址不合法（收到 \"$value\"）")
         val scheme = value.substringBefore("://").lowercase(Locale.US)
         if (scheme != "http" && scheme != "https") {
-            throw ConfigRejected("$key 服务地址必须是 http 或 https（收到 \"$value\"）")
+            throw ConfigRejected("$label 服务地址必须是 http 或 https（收到 \"$value\"）")
         }
         val host = value.substringAfter("://").substringBefore("/").substringBefore("?")
-        if (host.isBlank()) throw ConfigRejected("$key 服务地址不合法（收到 \"$value\"）")
+        if (host.isBlank()) throw ConfigRejected("$label 服务地址不合法（收到 \"$value\"）")
         return value.trimEnd('/')
     }
 

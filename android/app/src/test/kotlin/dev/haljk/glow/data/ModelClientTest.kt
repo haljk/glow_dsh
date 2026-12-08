@@ -4,6 +4,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -36,6 +37,13 @@ class ModelClientTest {
     }
 
     private fun client() = ModelClient(settings, busyRetryDelayMs = 0)
+
+    /** The same client, but aimed at the second service — which lives at the fake queue here. */
+    private fun qwenClient() = ModelClient(
+        settings.copy(imageProvider = ImageProvider.QWEN, imageQwenBaseUrl = settings.imageBaseUrl),
+        busyRetryDelayMs = 0,
+    )
+
     /** The probe answers differently per mode, so tests say which one they mean. */
     private fun client(mode: String) =
         ModelClient(
@@ -95,6 +103,20 @@ class ModelClientTest {
         client().generate("x", "512x512", count = 9, seed = 1L)
         val body = server.takeRequest().body.readUtf8()
         assertTrue(body, body.contains("\"n\":2"))
+    }
+
+    @Test
+    fun `a batch of two is cut to one on the service that only makes one`() {
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"id":"job-qwen","status":"queued"}"""))
+
+        // Qwen-Image-2.1 refuses anything but one picture, so asking for two would be a
+        // rejected request rather than a smaller batch.
+        qwenClient().submitTextToImage("一只橘猫坐在窗台上", "1024x1024", count = 2, seed = 3L, idempotencyKey = "k")
+
+        val request = server.takeRequest()
+        assertEquals("and it went to the second service's queue", "/v1/images/jobs", request.path)
+        val body = request.body.readUtf8()
+        assertTrue(body, body.contains("\"n\":1"))
     }
 
     // ------------------------------------------------------------------ edit
@@ -209,10 +231,86 @@ class ModelClientTest {
     }
 
     @Test
+    fun `the service with no direct road is probed as a queue even in sync mode`() {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"status":"ok","upstream":{"ok":false},"queue":{"queued":2,"running":1}}""",
+            ),
+        )
+
+        // Only the queue probe reads `queue`/`upstream`; the blocking probe reads `model`.
+        // Seeing the queue's own words here proves Qwen was not probed as a direct service,
+        // which would report the wrong machine as connected.
+        val result = qwenClient().probeImage()
+
+        assertTrue(result.ok)
+        assertTrue(result.detail, result.detail.contains("出图的机器没响应"))
+        assertTrue(result.detail, result.detail.contains("排队 2"))
+    }
+
+    @Test
     fun `probe fails quietly when nothing is listening`() {
         server.shutdown()
         val result = client().probeImage()
         assertTrue(!result.ok)
         assertTrue(result.detail, result.detail.contains("连不上"))
+    }
+
+    // ------------------------------------------------- progress without a percentage
+
+    @Test
+    fun `a service that reports no percentage is not read as zero`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"j1","status":"running","progress":{"percent":null,"elapsed_seconds":105}}""",
+            ),
+        )
+
+        val state = client().jobState("j1")
+
+        // Qwen-Image-2.1 sends `null` on purpose. Turning it into 0 makes the app claim the
+        // work has not started, so null is kept and the elapsed seconds carry the news.
+        assertNull("no percentage is an answer, not 0 %", state.percent)
+        assertEquals(105, state.elapsedSeconds)
+        assertEquals(QueueState.STATUS_RUNNING, state.status)
+    }
+
+    @Test
+    fun `a percentage that is reported still arrives as a number`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"id":"j1","status":"running","progress":{"percent":37,"elapsed_seconds":12}}"""),
+        )
+
+        val state = client().jobState("j1")
+
+        assertEquals(37, state.percent)
+        assertEquals(12, state.elapsedSeconds)
+    }
+
+    @Test
+    fun `every call about a task goes to the address recorded on it`() {
+        // The settings have since been switched to another service (here: a dead port). The
+        // job carries the queue it was submitted to, and that is where status, cancel and the
+        // download must go — otherwise a task id is asked of a queue that never issued it.
+        val switched = settings.copy(
+            imageProvider = ImageProvider.QWEN,
+            imageBaseUrl = "http://127.0.0.1:9",
+            imageQwenBaseUrl = "http://127.0.0.1:9",
+        )
+        val pinned = ModelClient(
+            switched,
+            busyRetryDelayMs = 0,
+            provider = ImageProvider.H3,
+            endpoint = settings.imageBaseUrl,
+        )
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"j1","status":"queued"}"""))
+        pinned.jobState("j1")
+        assertEquals("/v1/images/jobs/j1", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"canceled"}"""))
+        assertTrue(pinned.cancelJob("j1"))
+        assertEquals("/v1/images/jobs/j1/cancel", server.takeRequest().path)
     }
 }

@@ -204,17 +204,29 @@ fun ViewerScreen(
                 )
             }
             Column(Modifier.weight(1f).padding(start = 4.dp, end = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // The same tag the card carried: a result outlives the setting that made
+                    // it, and the two services draw differently.
+                    ProviderTag(item.provider, onDark = true)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        // Falling back to the pixel size put the same string on both
+                        // lines; when the user typed nothing, the date is more useful.
+                        item.note.ifBlank { relativeTime(item.createdAt) },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = onChrome,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Text(
-                    // Falling back to the pixel size put the same string on both
-                    // lines; when the user typed nothing, the date is more useful.
-                    item.note.ifBlank { relativeTime(item.createdAt) },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = onChrome,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    "${item.displaySize} · ${item.elapsedLabel()}",
+                    // What the service said it produced first, then the measurement; a
+                    // missing piece is dropped instead of leaving a dangling separator.
+                    listOf(
+                        shownSize(item.actualSize, item.width, item.height),
+                        item.elapsedLabel(),
+                    ).filter { it.isNotEmpty() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium,
                     color = onChrome.copy(alpha = 0.7f),
                     maxLines = 1,

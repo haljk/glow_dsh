@@ -413,6 +413,39 @@ private fun WorkbenchScreen(
                     }
                 }
 
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    // Which service draws the next picture. One label and two capsules on a
+                    // single line — a switch belongs within reach, not behind a page — and the
+                    // one sentence under it is the whole difference that shows up at submit
+                    // time. Picking writes straight through: there is no 保存 on this page.
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "图像服务",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.width(64.dp),
+                            )
+                            ProviderChips(
+                                provider = vm.settings.provider,
+                                onPick = { vm.chooseProvider(it) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Text(
+                            providerCapability(vm.settings.provider),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+
 
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     GlowCard {
@@ -492,6 +525,9 @@ private fun WorkbenchScreen(
                             Spacer(Modifier.height(8.dp))
                             FavoritesRow(
                                 favorites = vm.favorites,
+                                // Only the versions this service can send are listed; the panel
+                                // filters by the same service the submit button will use.
+                                provider = vm.settings.provider,
                                 onUse = { vm.useFavorite(it) },
                                 expanded = favoritesOpen,
                                 onToggleExpanded = { favoritesOpen = !favoritesOpen },
@@ -663,6 +699,7 @@ private fun WorkbenchScreen(
 
     if (showFavoriteName) {
         FavoriteNameDialog(
+            provider = vm.settings.provider,
             onDismiss = { showFavoriteName = false },
             onConfirm = { name ->
                 vm.saveFavorite(name)
@@ -690,7 +727,9 @@ private fun WorkbenchScreen(
             title = { Text("删除这个常用？") },
             text = {
                 Text(
-                    "「${doomed.displayTitle}」会被删掉，不能恢复。",
+                    // Two versions go with the entry: deleting by half is refused inside the
+                    // manager, so this is the one place both wordings can disappear.
+                    "「${doomed.displayTitle}」会被删掉，两个服务的那几版一起，不能恢复。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -804,6 +843,11 @@ private fun WorkbenchScreen(
  * they stack — the same narrow-screen layout it falls back to. The order **is** the file
  * order: moving a row rewrites the list the chips read, so there is no second ordering that
  * could drift away from what is stored.
+ *
+ * Since 2.3 an entry is one name with up to two versions, one per service, each with its own
+ * wording and its own mode. The list is **not** filtered here — this is where a missing
+ * version gets written — so every row carries two badges saying which versions exist, and
+ * the editor below edits one version at a time without touching the other.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -812,145 +856,304 @@ private fun FavoritesManagerSheet(
     onDismiss: () -> Unit,
     onDelete: (Favorite) -> Unit,
 ) {
-    val items = vm.favorites
-    var selected by remember { mutableIntStateOf(0) }
-    if (items.isNotEmpty() && selected > items.lastIndex) selected = items.lastIndex
-    val current = items.getOrNull(selected)
-    var name by remember(current?.text) { mutableStateOf(current?.title.orEmpty()) }
-    var body by remember(current?.text) { mutableStateOf(current?.text.orEmpty()) }
-    var dragY by remember { mutableFloatStateOf(0f) }
-    val rowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp),
-        ) {
+        FavoritesManagerContent(vm = vm, onDelete = onDelete)
+    }
+}
+
+/**
+ * The manager's list and editors, without the sheet around them.
+ *
+ * Split out so the panel can be composed on its own: the sheet is a dialog window, and a
+ * dialog is one more thing between the test and the layout that this screen's rules are
+ * about (which version each row has, what the editor offers).
+ */
+@Composable
+internal fun FavoritesManagerContent(
+    vm: GlowViewModel,
+    onDelete: (Favorite) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val items = vm.favorites
+    var selected by remember { mutableIntStateOf(0) }
+    if (items.isNotEmpty() && selected > items.lastIndex) selected = items.lastIndex
+    val current = items.getOrNull(selected)
+    // Keyed on the stored content, so saving a version or renaming re-reads the fields from
+    // the file instead of leaving a stale draft on screen.
+    var name by remember(current?.title, current?.texts) { mutableStateOf(current?.title.orEmpty()) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val rowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            // Two version editors under a ten-row list are taller than any phone: without
+            // this the lower one could not be reached at all.
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "常用提示词",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${items.size}/${FavoriteStore.MAX}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            "长按左边的 ⠿ 拖动排序，或选中一条后用下面的上移 / 下移。每条可以有两个版本，两个服务各用各的那一份。",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        Column(Modifier.fillMaxWidth()) {
+            items.forEachIndexed { index, favorite ->
+                val isSelected = index == selected
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        )
+                        .pointerInput(index) {
+                            // Long-press then drag: a plain drag on the row would fight the
+                            // sheet's own scrolling.
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { dragY = 0f },
+                                onDrag = { _, amount ->
+                                    dragY += amount.y
+                                    if (dragY > rowHeightPx && index < items.lastIndex) {
+                                        vm.moveFavorite(index, index + 1)
+                                        selected = index + 1
+                                        dragY = 0f
+                                    } else if (dragY < -rowHeightPx && index > 0) {
+                                        vm.moveFavorite(index, index - 1)
+                                        selected = index - 1
+                                        dragY = 0f
+                                    }
+                                },
+                                onDragEnd = { dragY = 0f },
+                                onDragCancel = { dragY = 0f },
+                            )
+                        }
+                        .clickable { selected = index },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "⠿",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                    Text(
+                        favorite.displayTitle,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    // Which versions this entry has. An entry saved on one service only is
+                    // not broken — it just has nothing to send to the other one.
+                    Favorite.PROVIDERS.forEach { provider ->
+                        VersionBadge(
+                            provider = provider,
+                            has = favorite.version(provider) != null,
+                            highlighted = isSelected,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+        if (current != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "常用提示词",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "${items.size}/${FavoriteStore.MAX}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                TextButton(
+                    onClick = { if (selected > 0) { vm.moveFavorite(selected, selected - 1); selected -= 1 } },
+                    enabled = selected > 0,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) { Text("上移") }
+                TextButton(
+                    onClick = {
+                        if (selected < items.lastIndex) {
+                            vm.moveFavorite(selected, selected + 1)
+                            selected += 1
+                        }
+                    },
+                    enabled = selected < items.lastIndex,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) { Text("下移") }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = { onDelete(current) },
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) { Text("删除整条", color = MaterialTheme.colorScheme.error) }
+            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                label = { Text("名字") },
+                isError = FavoriteStore.countChars(name.trim()) > FavoriteStore.MAX_TITLE,
+                supportingText = {
+                    Text("${FavoriteStore.countChars(name.trim())}/${FavoriteStore.MAX_TITLE}")
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = { vm.renameFavorite(current.title, name) },
+                enabled = name.trim().isNotEmpty() && name.trim() != current.title,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("保存名字") }
+            // One editor per service, in the same order the file keeps them.
+            Favorite.PROVIDERS.forEach { provider ->
+                FavoriteVersionEditor(
+                    favorite = current,
+                    provider = provider,
+                    onSave = { text, mode -> vm.saveFavoriteVersion(current.title, provider, text, mode) },
+                    onRemove = { vm.removeFavoriteVersion(current.title, provider) },
                 )
             }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * One version's badge: [provider] in short, and whether that version exists.
+ *
+ * "未设" is the important state — it is what tells someone which service the panel is hiding
+ * the entry from, and where a missing wording has to be written.
+ */
+@Composable
+private fun VersionBadge(provider: String, has: Boolean, highlighted: Boolean) {
+    val container = when {
+        has && highlighted -> MaterialTheme.colorScheme.primary
+        has -> MaterialTheme.colorScheme.primaryContainer
+        highlighted -> MaterialTheme.colorScheme.surface
+        else -> MaterialTheme.colorScheme.surface
+    }
+    val content = when {
+        has && highlighted -> MaterialTheme.colorScheme.onPrimary
+        has -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+    }
+    Text(
+        if (has) "${providerShortLabel(provider)} ✓" else "${providerShortLabel(provider)} 未设",
+        style = MaterialTheme.typography.labelSmall,
+        color = content,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(container)
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+    )
+}
+
+/**
+ * The wording and the mode of one service's version.
+ *
+ * Editing here touches exactly one version: rewriting the H3 sentence must not silently
+ * change what Qwen sends. The last version cannot be removed by half — an entry with no
+ * wording is not an entry — so the button is greyed out and says to delete the whole row
+ * instead.
+ */
+@Composable
+private fun FavoriteVersionEditor(
+    favorite: Favorite,
+    provider: String,
+    onSave: (String, String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val version = favorite.version(provider)
+    val versions = Favorite.normalisedVersions(favorite.texts).size
+    var body by remember(favorite.title, provider, version?.text) {
+        mutableStateOf(version?.text.orEmpty())
+    }
+    var mode by remember(favorite.title, provider, version?.text) {
+        mutableStateOf(version?.mode ?: Favorite.MODE_TEXT)
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+        Text("${providerLongLabel(provider)} 版", style = MaterialTheme.typography.titleSmall)
+        if (version == null) {
             Text(
-                "长按左边的 ⠿ 拖动排序，或选中一条后用下面的上移 / 下移。",
+                "这一版还没写。存一份进来，另一版不受影响。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceChip(
+                label = "文生图",
+                selected = mode == Favorite.MODE_TEXT,
+                modifier = Modifier.weight(1f),
+                onClick = { mode = Favorite.MODE_TEXT },
+            )
+            ChoiceChip(
+                label = "精修",
+                selected = mode == Favorite.MODE_EDIT,
+                modifier = Modifier.weight(1f),
+                onClick = { mode = Favorite.MODE_EDIT },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = body,
+            onValueChange = { body = it },
+            label = { Text("这一版的原话") },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp),
+            textStyle = MaterialTheme.typography.bodyMedium,
+            isError = FavoriteStore.countChars(body.trim()) > FavoriteStore.MAX_TEXT,
+            supportingText = {
+                Text("${FavoriteStore.countChars(body.trim())}/${FavoriteStore.MAX_TEXT}")
+            },
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = { onSave(body, mode) },
+                enabled = body.trim().isNotEmpty(),
+                modifier = Modifier.heightIn(min = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+            ) { Text(if (version == null) "补一份" else "保存这一版") }
+            Spacer(Modifier.weight(1f))
+            if (version != null) {
+                TextButton(
+                    onClick = onRemove,
+                    enabled = versions > 1,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text(
+                        "删这一版",
+                        color = if (versions > 1) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    )
+                }
+            }
+        }
+        if (version != null && versions <= 1) {
+            Text(
+                "只剩这一版了：要删就删整条。",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(8.dp))
-            Column(Modifier.fillMaxWidth()) {
-                items.forEachIndexed { index, favorite ->
-                    val isSelected = index == selected
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                            )
-                            .pointerInput(index) {
-                                // Long-press then drag: a plain drag on the row would fight the
-                                // sheet's own scrolling.
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = { dragY = 0f },
-                                    onDrag = { _, amount ->
-                                        dragY += amount.y
-                                        if (dragY > rowHeightPx && index < items.lastIndex) {
-                                            vm.moveFavorite(index, index + 1)
-                                            selected = index + 1
-                                            dragY = 0f
-                                        } else if (dragY < -rowHeightPx && index > 0) {
-                                            vm.moveFavorite(index, index - 1)
-                                            selected = index - 1
-                                            dragY = 0f
-                                        }
-                                    },
-                                    onDragEnd = { dragY = 0f },
-                                    onDragCancel = { dragY = 0f },
-                                )
-                            }
-                            .clickable { selected = index },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "⠿",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                        )
-                        Text(
-                            favorite.displayTitle,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(end = 10.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                }
-            }
-            if (current != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = { if (selected > 0) { vm.moveFavorite(selected, selected - 1); selected -= 1 } },
-                        enabled = selected > 0,
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) { Text("上移") }
-                    TextButton(
-                        onClick = {
-                            if (selected < items.lastIndex) {
-                                vm.moveFavorite(selected, selected + 1)
-                                selected += 1
-                            }
-                        },
-                        enabled = selected < items.lastIndex,
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) { Text("下移") }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(
-                        onClick = { onDelete(current) },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                }
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text("名字") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = body,
-                    onValueChange = { body = it },
-                    label = { Text("原话") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { vm.updateFavorite(selected, name, body)?.let(vm::post) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("保存这一条") }
-            }
-            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -1050,14 +1253,25 @@ private fun OutputSheet(vm: GlowViewModel, onDismiss: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             Text("张数", style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.height(6.dp))
+            // The service decides how many one request may ask for; offering 2 张 on Qwen
+            // would be a button the service refuses and a summary that lies about the job.
+            val most = vm.maxBatchCount()
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(1, 2).forEach { value ->
+                (1..most).forEach { value ->
                     ChoiceChip(
                         label = "$value 张",
-                        selected = vm.batchCount == value,
+                        selected = vm.batchCount.coerceIn(1, most) == value,
                         onClick = { vm.batchCount = value },
                     )
                 }
+            }
+            if (most == 1) {
+                Text(
+                    "${providerLongLabel(vm.settings.provider)} 一次只出 1 张。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
         }
         Spacer(Modifier.height(18.dp))
@@ -1462,9 +1676,17 @@ fun defaultDensity(): Density = Density.NORMAL
 /** Compact "still running" chip in the app bar; tapping it opens the 任务 screen. */
 @Composable
 private fun JobChip(snapshot: JobRegistry.Snapshot, onClick: () -> Unit) {
+    // One line in the title bar, so it gets the short form: the queue position is 任务's
+    // business, and the seconds stand in only when the service reports no percentage.
+    val detail = progressDetail(
+        percent = snapshot.percent,
+        modelSeconds = snapshot.modelSeconds,
+        elapsedSeconds = elapsedSecondsOf(snapshot),
+    )
     val label = when {
-        snapshot.stage == JobRegistry.Stage.QUEUED && snapshot.queuePosition > 0 -> "排队 ${snapshot.queuePosition}"
-        snapshot.percent > 0 -> "生成中 ${snapshot.percent}%"
+        snapshot.stage == JobRegistry.Stage.QUEUED ->
+            if (snapshot.queuePosition > 0) "排队 ${snapshot.queuePosition}" else "排队中"
+        detail.isNotEmpty() -> "生成中 $detail"
         else -> "排队中"
     }
     Row(
@@ -1543,16 +1765,16 @@ private fun JobQueueScreen(
             }
             live.forEach { active ->
                 GlowCard {
-                    Text(
-                        when (active.stage) {
-                            JobRegistry.Stage.QUEUED ->
-                                if (active.queuePosition > 0) "排队中 · 第 ${active.queuePosition} 位" else "排队中"
-                            JobRegistry.Stage.RUNNING ->
-                                if (active.percent > 0) "正在生成 · ${active.percent}%" else "正在生成"
-                            else -> "正在处理"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            runningTitle(active, elapsedSecondsOf(active)),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // Which queue it is on: the two services are separate deployments, and
+                        // "which one is this" is the first question when two are running.
+                        ProviderTag(active.provider)
+                    }
                     Text(
                         active.summary,
                         style = MaterialTheme.typography.labelMedium,
@@ -1607,20 +1829,26 @@ private fun JobQueueScreen(
                     GlowCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    when {
-                                        done -> "已完成"
-                                        unretrieved -> "结果待取回"
-                                        failed -> "没成功"
-                                        else -> "进行中"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = when {
-                                        failed -> MaterialTheme.colorScheme.error
-                                        unretrieved -> MaterialTheme.colorScheme.primary
-                                        else -> MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        when {
+                                            done -> "已完成"
+                                            unretrieved -> "结果待取回"
+                                            failed -> "没成功"
+                                            else -> "进行中"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = when {
+                                            failed -> MaterialTheme.colorScheme.error
+                                            unretrieved -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    // The service travels with the record, not with the setting:
+                                    // a Qwen task stays Qwen after the phone is switched to H3.
+                                    ProviderTag(record.provider)
+                                }
                                 Text(
                                     record.summary.ifBlank { record.note.ifBlank { "—" } },
                                     style = MaterialTheme.typography.labelMedium,
@@ -1819,16 +2047,8 @@ private fun RunningStrip(
     onBackground: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val elapsed = ((now - job.startedAt) / 1000).coerceAtLeast(0).toInt()
-    val title = when (job.stage) {
-        JobRegistry.Stage.QUEUED ->
-            if (job.queuePosition > 0) "排队中 · 第 ${job.queuePosition} 位" else "排队中"
-
-        JobRegistry.Stage.RUNNING ->
-            if (job.percent > 0) "正在生成 · ${job.percent}%" else "正在生成"
-
-        else -> "正在处理"
-    }
+    val elapsed = elapsedSecondsOf(job, now)
+    val title = runningTitle(job, elapsed)
     val timing = if (job.etaSeconds > 0) {
         "约剩 ${mmss(job.etaSeconds)} · 已用 ${mmss(elapsed)}"
     } else {
@@ -1853,15 +2073,65 @@ private fun RunningStrip(
             }
         }
         Spacer(Modifier.height(4.dp))
-        if (job.percent > 0) {
+        // A bar with a number behind it when the service reports one; an indeterminate bar
+        // otherwise. Drawing it at 0 % was the app inventing a progress figure it never had.
+        val percent = job.percent
+        if (percent != null && percent > 0) {
             LinearProgressIndicator(
-                progress = { job.percent / 100f },
+                progress = { percent / 100f },
                 modifier = Modifier.fillMaxWidth().height(2.dp),
             )
         } else {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
         }
     }
+}
+
+/**
+ * What to add after "正在生成", given what the service actually reported.
+ *
+ * H3-Image fills `progress.percent` with 0–100. Qwen-Image-2.1 answers `null` on purpose and
+ * reports how long the model has been working instead, so there is no percentage to print —
+ * "约 0%" would be the interface inventing a number and "约 null%" would be worse. The honest
+ * substitute is the two facts that do exist: the seconds, and the job's place in its own queue.
+ *
+ * Empty string means "nothing to add", which is the case for a reported 0 %: the stage word
+ * alone is the truth there.
+ */
+internal fun progressDetail(
+    percent: Int?,
+    modelSeconds: Int = 0,
+    elapsedSeconds: Int = 0,
+    queuePosition: Int = 0,
+): String {
+    if (percent != null) return if (percent > 0) "$percent%" else ""
+    // The service's own clock is the one worth showing; ours is the stand-in when it says
+    // nothing at all, and it starts before the submit, so it can only read longer.
+    val seconds = (if (modelSeconds > 0) modelSeconds else elapsedSeconds).coerceAtLeast(0)
+    val used = "已用 ${elapsedLabel(seconds.toLong())}"
+    return if (queuePosition > 0) "$used · 本队列第 $queuePosition 位" else used
+}
+
+/** How long this job has been followed, in whole seconds. */
+internal fun elapsedSecondsOf(job: JobRegistry.Snapshot, now: Long = System.currentTimeMillis()): Int =
+    ((now - job.startedAt) / 1000).toInt().coerceAtLeast(0)
+
+/** The one line a running job gets, in 任务 and in the status strip. */
+internal fun runningTitle(job: JobRegistry.Snapshot, elapsedSeconds: Int): String = when (job.stage) {
+    JobRegistry.Stage.QUEUED ->
+        if (job.queuePosition > 0) "排队中 · 第 ${job.queuePosition} 位" else "排队中"
+
+    JobRegistry.Stage.RUNNING -> {
+        val detail = progressDetail(
+            percent = job.percent,
+            modelSeconds = job.modelSeconds,
+            elapsedSeconds = elapsedSeconds,
+            queuePosition = job.queuePosition,
+        )
+        if (detail.isEmpty()) "正在生成" else "正在生成 · $detail"
+    }
+
+    else -> "正在处理"
 }
 
 private fun mmss(seconds: Int): String {
@@ -1875,9 +2145,14 @@ private fun mmss(seconds: Int): String {
  * The list shows names only, so an unnamed entry would be an unusable blank chip — 保存
  * stays disabled until there is a name that fits. The same dialog gives an old unnamed
  * entry its name: same text, same entry, nothing renumbered.
+ *
+ * [provider] is the service this save is for: one name can hold one version per service, and
+ * saying which one is being written is what stops "存为常用" from looking like it replaced
+ * the other service's wording.
  */
 @Composable
 private fun FavoriteNameDialog(
+    provider: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -1892,6 +2167,12 @@ private fun FavoriteNameDialog(
                 Text(
                     "常用提示词只显示名字，内容不再铺在列表里。最多 ${FavoriteStore.MAX_TITLE} 字。",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "这次存的是 ${providerLongLabel(provider)} 那一版；同名的条目如果已经有另一版，会一起留下来。",
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))

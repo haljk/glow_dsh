@@ -104,6 +104,35 @@ class RecoveryTest {
     }
 
     @Test
+    fun `one service's history does not push the other service's task out of the list`() {
+        JobRegistry.attach(TaskStore(temp.newFolder("per-service")))
+
+        // A task waiting to be picked back up on the second queue, and it is the oldest entry
+        // in the list — which is exactly the one a shared cap drops first.
+        JobRegistry.start("qwen-1", "生成 · 一只橘猫…", 1, provider = ImageProvider.QWEN)
+        JobRegistry.submitted("qwen-1", "job-qwen")
+        JobRegistry.unretrieved("qwen-1", "现在连不上服务，任务还在服务端")
+
+        // Two queues' worth of finished H3 jobs on top of it.
+        repeat(16) { index ->
+            JobRegistry.start("h3-$index", "生成 · H3 第 $index 个…", 1, provider = ImageProvider.H3)
+            JobRegistry.finish("h3-$index", 1)
+        }
+
+        assertTrue(
+            "losing this row loses the only way back to a result the server still holds",
+            JobRegistry.jobs.value.any { it.id == "qwen-1" },
+        )
+        // One still running on H3, so the counting can be checked as well.
+        JobRegistry.start("h3-live", "生成 · H3 正在跑…", 1, provider = ImageProvider.H3)
+        // The in-memory history is capped per service: H3 fills its own quota and nothing more.
+        assertEquals(12, JobRegistry.jobsFor(ImageProvider.H3).size)
+        assertEquals(1, JobRegistry.activeCountFor(ImageProvider.H3))
+        assertEquals("a job on the other queue must not be counted here", 0, JobRegistry.activeCountFor(ImageProvider.QWEN))
+        assertEquals(1, JobRegistry.activeCount)
+    }
+
+    @Test
     fun `find by remote id returns the newest record and nothing for an empty id`() {
         val store = TaskStore(temp.newFolder("tasks"))
         store.upsert(TaskRecord(id = "old", remoteId = "job-1", createdAt = 100L, updatedAt = 100L, status = TaskRecord.STATUS_RUNNING))

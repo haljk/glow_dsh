@@ -64,6 +64,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.haljk.glow.data.ModelClient
 import dev.haljk.glow.core.PairingConfig
+import dev.haljk.glow.data.ImageProvider
 import dev.haljk.glow.data.Settings
 import dev.haljk.glow.ui.theme.ContentMaxWidth
 import dev.haljk.glow.ui.theme.glow
@@ -103,7 +104,9 @@ private fun shareConfigFile(vm: GlowViewModel, context: android.content.Context)
 fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
     val current = vm.settings
     var mode by remember(current) { mutableStateOf(current.imageApiMode) }
+    var provider by remember(current) { mutableStateOf(current.imageProvider) }
     var imageUrl by remember(current) { mutableStateOf(current.imageBaseUrl) }
+    var qwenUrl by remember(current) { mutableStateOf(current.imageQwenBaseUrl) }
     var syncUrl by remember(current) { mutableStateOf(current.imageSyncBaseUrl) }
     var imageTimeout by remember(current) { mutableStateOf(current.imageTimeoutSeconds.toString()) }
     var keepRefs by remember(current) { mutableStateOf(current.keepReferenceCopies) }
@@ -171,17 +174,19 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text("出图方式：${preview.settings.imageApiMode}", style = MaterialTheme.typography.bodyMedium)
-                        Text("队列地址：${preview.settings.imageBaseUrl}", style = MaterialTheme.typography.bodyMedium)
-                        Text("直连地址：${preview.settings.imageSyncBaseUrl}", style = MaterialTheme.typography.bodyMedium)
+                        configPreviewLines(preview).forEach { line ->
+                            Text(line, style = MaterialTheme.typography.bodyMedium)
+                        }
                         Text(
-                            "常用提示词：${preview.favorites.size} 条" +
-                                if (preview.truncated > 0) "（其余 ${preview.truncated} 条超过上限，不会进来）" else "",
-                            style = MaterialTheme.typography.bodyMedium,
+                            // One entry, up to two versions: the H3 wording and the Qwen one.
+                            "每条常用提示词最多带两版文案（H3-Image 与 Qwen-Image-2.1 各一版），" +
+                                "出图方式随各自那一版走。",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "导入是整体替换，会覆盖本机这 5 项出图设置与全部常用提示词。",
+                            "导入是整体替换，会覆盖本机这 8 项出图设置与全部常用提示词。",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -216,7 +221,9 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
 
     fun draft() = Settings(
         imageApiMode = mode,
+        imageProvider = provider,
         imageBaseUrl = imageUrl,
+        imageQwenBaseUrl = qwenUrl,
         imageSyncBaseUrl = syncUrl,
         imageTimeoutSeconds = imageTimeout.toIntOrNull() ?: current.imageTimeoutSeconds,
         keepReferenceCopies = keepRefs,
@@ -260,6 +267,36 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                 )
 
                 GroupTitle("连接")
+        // Which of the two services this phone asks for a picture. The workbench offers the
+        // same switch; here it lives next to the two queues it chooses between.
+        GlowCard {
+            SectionHeader(
+                title = "图像服务",
+                hint = "选哪个服务出图；已经提交的任务仍留在它自己的那个队列上",
+            )
+            ProviderChips(provider = provider, onPick = { provider = it })
+            Text(
+                providerCapability(provider),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+            // The second service's own queue, on its own port. Same treatment as the H3
+            // address: one field, http(s) only, normalised when saved.
+            Field(
+                "Qwen 队列地址",
+                qwenUrl,
+                { qwenUrl = it },
+                Settings.DEFAULT_QWEN_URL,
+            )
+            Text(
+                "只在选中 Qwen 时用到。它和 H3 一样必须是 http 或 https 地址。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
         // A file both ends read: a phone and the desktop hand a whole configuration to
         // each other without retyping four addresses and a model name.
         GlowCard {
@@ -289,7 +326,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "导入是整体替换：本机这 5 项出图设置与常用提示词会被文件里的顶掉，换完不能撤回。",
+                "导入是整体替换：本机这 8 项出图设置与常用提示词（每条最多两版）会被文件里的顶掉，换完不能撤回。",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -328,7 +365,10 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                         host,
                         { value ->
                             host = value
+                            // Both queues live on that one machine, so typing the address once
+                            // fills both. The rollback address keeps whatever it had.
                             imageUrl = replaceHost(imageUrl, value)
+                            qwenUrl = replaceHost(qwenUrl, value)
                         },
                         hostFrom(Settings.DEFAULT_IMAGE_URL),
                     )
@@ -353,7 +393,7 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                         )
                         if (!advancedOpen) {
                             Text(
-                                "队列/同步模式、两个端口与回退地址",
+                                "队列/同步模式、三个端口与回退地址",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(bottom = 10.dp),
@@ -373,11 +413,16 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                             modifier = Modifier.padding(top = 2.dp),
                         )
                         Spacer(Modifier.height(8.dp))
+                        // Qwen has no blocking endpoint at all, so this choice cannot apply to
+                        // it. The chips are greyed rather than removed — the setting is still
+                        // whatever the user picked for H3 — and nothing is written or refused.
+                        val qwenSelected = ImageProvider.normalise(provider) == ImageProvider.QWEN
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ChoiceChip(
                                 label = "队列",
                                 secondLine = "推荐",
                                 selected = mode == Settings.MODE_QUEUE,
+                                enabled = !qwenSelected,
                                 modifier = Modifier.weight(1f),
                                 onClick = { mode = Settings.MODE_QUEUE },
                             )
@@ -385,8 +430,17 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                                 label = "同步",
                                 secondLine = "旧接口",
                                 selected = mode == Settings.MODE_SYNC,
+                                enabled = !qwenSelected,
                                 modifier = Modifier.weight(1f),
                                 onClick = { mode = Settings.MODE_SYNC },
+                            )
+                        }
+                        if (qwenSelected) {
+                            Text(
+                                "Qwen 只走队列：这两个选项对 Qwen 不起作用，出图一律排队；你原来的设置不会被改。",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
                             )
                         }
                         Spacer(Modifier.height(10.dp))
@@ -479,13 +533,20 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
                 // Order follows the reading: what happened (feedback), where it happened
                 // (the status row with its endpoint), then the manual action. Stacking
                 // the button between them switched alignment twice in 59px.
-                ProbeRow("出图服务", vm.imageProbe, vm.settings.imageEndpoint, vm.probing)
+                ProbeRow(
+                    "出图服务 · ${providerLongLabel(vm.settings.provider)}",
+                    vm.imageProbe,
+                    vm.settings.imageEndpoint,
+                    vm.probing,
+                )
 
                 // Greyed out, label unchanged: during a probe the progress belongs to the
                 // feedback line and the two status rows, not to a second purple "testing"
                 // that reads like another action.
+                // Probes the draft, not the saved file: the button says 测试连接, so it has to
+                // test the service the chips above are pointing at.
                 TextButton(
-                    onClick = { vm.probeServices() },
+                    onClick = { vm.probeServices(draft()) },
                     enabled = !vm.probing,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(top = 8.dp),
                 ) { Text("测试连接") }
@@ -532,13 +593,15 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("恢复默认地址？") },
-            text = { Text("两个地址与等待时长都会回到出厂值（本机 127.0.0.1），手机上多半连不上。") },
+            text = { Text("三个地址、出图服务与等待时长都会回到出厂值（本机 127.0.0.1），手机上多半连不上。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmReset = false
                     val defaults = Settings()
                     mode = defaults.imageApiMode
+                    provider = defaults.imageProvider
                     imageUrl = defaults.imageBaseUrl
+                    qwenUrl = defaults.imageQwenBaseUrl
                     syncUrl = defaults.imageSyncBaseUrl
                     imageTimeout = defaults.imageTimeoutSeconds.toString()
                     keepRefs = defaults.keepReferenceCopies
@@ -679,6 +742,23 @@ fun SettingsScreen(vm: GlowViewModel, onBack: () -> Unit) {
         )
     }
 }
+
+/**
+ * What the import preview says about a file: one line per fact.
+ *
+ * The list is the screen's own reading of the eight settings the contract carries. The second
+ * service's queue is the part that did not exist before 2.3, and a user checking a file has to
+ * be able to see which service it will leave them on — importing replaces, it does not merge.
+ */
+internal fun configPreviewLines(preview: ImportedConfig): List<String> = listOf(
+    "图像服务：${providerLongLabel(preview.settings.imageProvider)}",
+    "出图方式：${preview.settings.imageApiMode}",
+    "队列地址：${preview.settings.imageBaseUrl}",
+    "Qwen 队列地址：${preview.settings.imageQwenBaseUrl}",
+    "直连地址：${preview.settings.imageSyncBaseUrl}",
+    "常用提示词：${preview.favorites.size} 条" +
+        if (preview.truncated > 0) "（其余 ${preview.truncated} 条超过上限，不会进来）" else "",
+)
 
 @Composable
 private fun GroupTitle(text: String) {

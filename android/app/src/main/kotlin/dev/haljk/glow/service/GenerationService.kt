@@ -18,8 +18,11 @@ import dev.haljk.glow.MainActivity
 import dev.haljk.glow.R
 import dev.haljk.glow.data.GalleryStore
 import dev.haljk.glow.data.ImageIntake
+import dev.haljk.glow.data.ImageProvider
 import dev.haljk.glow.data.JobRegistry
 import dev.haljk.glow.data.JobRequest
+import dev.haljk.glow.data.JobRouting
+import dev.haljk.glow.data.JobTarget
 import dev.haljk.glow.data.ModelClient
 import dev.haljk.glow.data.ModelException
 import dev.haljk.glow.data.PendingJob
@@ -100,6 +103,18 @@ class GenerationService : Service() {
         }
         active.add(jobId)
         createChannel()
+        // Which service this job runs on is settled here, once, from what the request states,
+        // what the record on disk says, and only then the settings. Every poll, cancel and
+        // download below uses the answer; none of them re-reads the setting, so switching
+        // services mid-job can no longer send a task id to a queue that never issued it.
+        val (storedProvider, storedEndpoint) = storedOrigin(request)
+        val settings = SettingsStore(filesDir).load()
+        val target = JobRouting.resolve(
+            request = request,
+            settings = settings,
+            storedProvider = storedProvider,
+            storedEndpoint = storedEndpoint,
+        )
         JobRegistry.start(
             id = jobId,
             summary = request.summary,
@@ -111,6 +126,8 @@ class GenerationService : Service() {
             isEdit = request.isEdit,
             scenario = request.scenario,
             refRoles = request.refRoles,
+            provider = target.provider,
+            endpoint = target.endpoint,
         )
         if (request.resumeRemoteId.isNotEmpty()) {
             // The queue never lost the task; this process did.
@@ -121,7 +138,7 @@ class GenerationService : Service() {
 
         scope.launch {
             try {
-                runJob(jobId, request)
+                runJob(jobId, request, target, settings)
             } catch (error: ModelException) {
                 Log.w(TAG, "generation failed: ${error.message}", error)
                 JobRegistry.fail(jobId, error.message ?: "生成失败")
@@ -158,15 +175,44 @@ class GenerationService : Service() {
         return if (count <= 1) "正在准备…" else "$count 个任务进行中（排队与出图）"
     }
 
-    private suspend fun runJob(jobId: String, request: JobRequest) {
-        val settings = SettingsStore(filesDir).load()
-        if (settings.isQueueMode) runQueueJob(jobId, request, settings) else runSyncJob(jobId, request, settings)
+    /**
+     * What the task's own record says about the service it belongs to.
+     *
+     * Only the pending file and the task record know this for a job resumed from an older
+     * build; both are read here so the resolve happens in one place. An empty answer simply
+     * means "nothing was written down" and the settings decide.
+     */
+    private fun storedOrigin(request: JobRequest): Pair<String, String> {
+        if (request.resumeRemoteId.isEmpty() && request.resumeTaskId.isEmpty()) return "" to ""
+        val pending = runCatching {
+            val store = PendingJobStore(filesDir)
+            (if (request.resumeTaskId.isNotEmpty()) store.find(request.resumeTaskId) else null)
+                ?: store.list().firstOrNull { it.remoteId == request.resumeRemoteId }
+        }.getOrNull()
+        if (pending != null) return pending.provider to pending.endpoint
+        val record = runCatching {
+            val store = JobRegistry.tasks ?: TaskStore(File(filesDir, TASKS_DIR))
+            (if (request.resumeTaskId.isNotEmpty()) store.find(request.resumeTaskId) else null)
+                ?: store.findByRemote(request.resumeRemoteId)
+        }.getOrNull() ?: return "" to ""
+        return record.provider to record.endpoint
+    }
+
+    private suspend fun runJob(jobId: String, request: JobRequest, target: JobTarget, settings: Settings) {
+        // The settings are read once, above, and used for what is still a per-device choice
+        // (the timeout, whether reference copies are kept). The service and the address are
+        // already settled in [target] and are never looked up again here.
+        if (target.queued) {
+            runQueueJob(jobId, request, settings, target)
+        } else {
+            runSyncJob(jobId, request, settings, target)
+        }
     }
 
     // ------------------------------------------------------------- sync mode
 
-    private suspend fun runSyncJob(jobId: String, request: JobRequest, settings: Settings) {
-        val client = ModelClient(settings)
+    private suspend fun runSyncJob(jobId: String, request: JobRequest, settings: Settings, target: JobTarget) {
+        val client = ModelClient(settings, provider = target.provider, endpoint = target.endpoint)
         // Sync mode never resumes — there is no task id to re-attach to — so this is
         // always a fresh submit and its references are mandatory.
         val references = readReferences(request)
@@ -186,8 +232,11 @@ class GenerationService : Service() {
             jobId = jobId,
             request = request,
             settings = settings,
+            provider = target.provider,
             startedAt = startedAt,
-            items = images.map { QueueResultItem("", it.seed, request.size, it.seconds, it.revisedPrompt) },
+            // The blocking endpoint answers with bytes only: it never says what size it
+            // produced, so the actual size stays empty instead of echoing the request.
+            items = images.map { QueueResultItem("", it.seed, "", it.seconds, it.revisedPrompt) },
             load = { images[it].bytes },
             referenceBytes = references.map { it.bytes },
         )
@@ -196,8 +245,8 @@ class GenerationService : Service() {
 
     // ------------------------------------------------------------ queue mode
 
-    private suspend fun runQueueJob(jobId: String, request: JobRequest, settings: Settings) {
-        val client = ModelClient(settings)
+    private suspend fun runQueueJob(jobId: String, request: JobRequest, settings: Settings, target: JobTarget) {
+        val client = ModelClient(settings, provider = target.provider, endpoint = target.endpoint)
         val store = PendingJobStore(filesDir)
         val startedAt = System.currentTimeMillis()
 
@@ -245,6 +294,10 @@ class GenerationService : Service() {
                 referenceUris = request.referenceUris,
                 scenario = request.scenario,
                 refRoles = request.refRoles,
+                // Written on the first submit, so a poll days later asks this same queue even
+                // if the settings have been switched to the other service meanwhile.
+                provider = target.provider,
+                endpoint = target.endpoint,
             ),
         )
 
@@ -271,8 +324,9 @@ class GenerationService : Service() {
                 JobRegistry.stage(
                     jobId,
                     JobRegistry.Stage.RUNNING,
-                    percent = known?.percent ?: 0,
+                    percent = known?.percent,
                     etaSeconds = known?.etaSeconds ?: 0,
+                    modelSeconds = known?.modelSeconds ?: 0,
                     message = STOPPED_WAITING,
                 )
                 updateProgress(STOPPED_WAITING)
@@ -311,8 +365,9 @@ class GenerationService : Service() {
                 JobRegistry.stage(
                     jobId,
                     known?.stage ?: JobRegistry.Stage.QUEUED,
-                    percent = known?.percent ?: 0,
+                    percent = known?.percent,
                     etaSeconds = known?.etaSeconds ?: 0,
+                    modelSeconds = known?.modelSeconds ?: 0,
                     message = "暂时读不到进度（第 $statusFailures 次），继续试",
                 )
                 updateProgress("暂时读不到进度，继续试（第 $statusFailures 次）")
@@ -326,6 +381,7 @@ class GenerationService : Service() {
                         JobRegistry.Stage.QUEUED,
                         percent = state.percent,
                         etaSeconds = state.etaSeconds,
+                        modelSeconds = state.elapsedSeconds,
                         queuePosition = state.queuePosition,
                     )
                     updateProgress(queueLine(state))
@@ -337,23 +393,22 @@ class GenerationService : Service() {
                         JobRegistry.Stage.RUNNING,
                         percent = state.percent,
                         etaSeconds = state.etaSeconds,
+                        modelSeconds = state.elapsedSeconds,
                         message = if (stoppedWaiting) STOPPED_WAITING else "",
                     )
-                    updateProgress(
-                        if (stoppedWaiting) "正在生成，约 ${state.percent}%，跑完会自动保存"
-                        else "正在生成，约 ${state.percent}%",
-                    )
+                    updateProgress(runningLine(state, stoppedWaiting))
                 }
 
                 QueueState.STATUS_SUCCEEDED -> {
                     JobRegistry.stage(jobId, JobRegistry.Stage.FETCHING, percent = 99, message = "正在取图…")
                     updateProgress("图好了，正在取回…")
-                    val items = state.data.ifEmpty { fallbackItems(remoteId, request) }
+                    val items = state.data.ifEmpty { fallbackItems(remoteId, request, target) }
                     val producedNames = try {
                         saveImages(
                             jobId = jobId,
                             request = request,
                             settings = settings,
+                            provider = target.provider,
                             startedAt = startedAt,
                             items = items,
                             load = { client.fetchResult(items[it].url) },
@@ -455,13 +510,16 @@ class GenerationService : Service() {
     }
 
     /** When the queue lists no results, the URLs are predictable. */
-    private fun fallbackItems(remoteId: String, request: JobRequest): List<QueueResultItem> =
-        (0 until request.count.coerceIn(1, 2)).map { index ->
+    private fun fallbackItems(remoteId: String, request: JobRequest, target: JobTarget): List<QueueResultItem> =
+        (0 until ImageProvider.clampCount(target.provider, request.count)).map { index ->
             val suffix = if (index == 0) "result.png" else "result-$index.png"
             QueueResultItem(
-                url = "${SettingsStore(filesDir).load().imageEndpoint}/v1/images/jobs/$remoteId/$suffix",
+                // The job's own address, not the one in the settings: a resumed task must
+                // fetch from the queue that produced it.
+                url = "${target.endpoint}/v1/images/jobs/$remoteId/$suffix",
                 seed = request.seed + index,
-                size = request.size,
+                // Nothing here says what size came out, so nothing is claimed.
+                size = "",
                 seconds = 0.0,
                 revisedPrompt = "",
             )
@@ -520,6 +578,8 @@ class GenerationService : Service() {
         jobId: String,
         request: JobRequest,
         settings: Settings,
+        /** Which service produced these pictures; written onto every result. */
+        provider: String,
         startedAt: Long,
         items: List<QueueResultItem>,
         load: (Int) -> ByteArray,
@@ -577,6 +637,11 @@ class GenerationService : Service() {
                 // as a plain generation.
                 scenario = ResultScenario.effective(request.scenario, request.isEdit),
                 refRoles = request.refRoles,
+                // Which service made it, and what that service says it produced. Both travel
+                // with the result so 按这张重做 goes back to the same queue and the viewer can
+                // show the real size instead of the one that was asked for.
+                provider = provider,
+                actualSize = item.size,
             )
             savedNames += saved.name
             produced++
@@ -589,7 +654,13 @@ class GenerationService : Service() {
             val taskId = JobRegistry.snapshot(jobId)?.id
             if (taskId != null) {
                 val names = store.saveReferences(taskId, references)
-                store.update(taskId) { it.copy(referenceFiles = names, resultNames = savedNames) }
+                store.update(taskId) {
+                    it.copy(
+                        referenceFiles = names,
+                        resultNames = savedNames,
+                        actualSize = items.firstOrNull()?.size.orEmpty(),
+                    )
+                }
             }
         }
         return savedNames
@@ -628,6 +699,23 @@ class GenerationService : Service() {
             eta > 0 -> "排队中，大约还要 ${eta / 60} 分"
             else -> "排队中"
         }
+    }
+
+    /**
+     * The running line for the ongoing notification.
+     *
+     * A service that reports no percentage says so by answering `null`, and printing "约 null%"
+     * — or worse, inventing 0 % — would be the notification lying about work it cannot see.
+     * Qwen-Image-2.1 does report how long it has been running, so that number is used instead.
+     */
+    private fun runningLine(state: QueueState, stoppedWaiting: Boolean): String {
+        val percent = state.percent
+        val base = when {
+            percent != null -> "正在生成，约 $percent%"
+            state.elapsedSeconds > 0 -> "正在生成，已用 ${state.elapsedSeconds} 秒"
+            else -> "正在生成…"
+        }
+        return if (stoppedWaiting) "$base，跑完会自动保存" else base
     }
 
     // ------------------------------------------------------------------- locks

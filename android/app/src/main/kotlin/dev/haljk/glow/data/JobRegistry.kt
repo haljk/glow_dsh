@@ -50,12 +50,29 @@ object JobRegistry {
         val message: String,
         /** The queue's task id, empty until the submit comes back. */
         val remoteId: String = "",
-        val percent: Int = 0,
+        /**
+         * 0–100 as the service reported it, or null when this service reports no percentage.
+         *
+         * Qwen-Image-2.1 answers `null` on purpose and reports elapsed seconds instead, so a
+         * bar filled to 0 % would be the interface inventing a number. Null is passed through
+         * exactly as received; what to say about it is the screen's decision.
+         */
+        val percent: Int? = 0,
         val etaSeconds: Int = 0,
+        /**
+         * How long the service says the model has been working, in seconds.
+         *
+         * The only honest progress number on the service that reports no percentage.
+         */
+        val modelSeconds: Int = 0,
         /** 1 means "next"; only set while queued. */
         val queuePosition: Int = 0,
         /** Set when the job reaches DONE, FAILED or UNRETRIEVED. */
         val finishedAt: Long = 0,
+        /** Which service this job is on; see [ImageProvider]. Never follows the setting. */
+        val provider: String = ImageProvider.H3,
+        /** The address this job was submitted to, so the screen can name the queue it is on. */
+        val endpoint: String = "",
     ) {
         /**
          * UNRETRIEVED counts as ended: we are no longer following the job in this process,
@@ -87,6 +104,20 @@ object JobRegistry {
 
     val activeCount: Int get() = _jobs.value.count { it.isActive }
 
+    /**
+     * Live jobs on one service.
+     *
+     * The two queues are separate deployments with separate workers, so one being busy says
+     * nothing about the other: counting them together would make a job on Qwen look as if it
+     * had to wait behind the jobs on H3.
+     */
+    fun activeCountFor(provider: String): Int =
+        _jobs.value.count { it.isActive && ImageProvider.normalise(it.provider) == ImageProvider.normalise(provider) }
+
+    /** Every job this process knows about that belongs to [provider], newest first. */
+    fun jobsFor(provider: String): List<Snapshot> =
+        _jobs.value.filter { ImageProvider.normalise(it.provider) == ImageProvider.normalise(provider) }
+
     fun snapshot(id: String): Snapshot? = _jobs.value.firstOrNull { it.id == id }
 
     /** Bumped whenever a job finishes, so screens can refresh their gallery. */
@@ -107,8 +138,30 @@ object JobRegistry {
     }
 
     private fun publish(next: List<Snapshot>) {
-        _jobs.value = next.take(MAX_JOBS)
+        _jobs.value = capPerService(next)
         _current.value = _jobs.value.firstOrNull { it.isActive } ?: _jobs.value.firstOrNull()
+    }
+
+    /**
+     * Keep the in-memory list bounded **per service**.
+     *
+     * The list used to be capped as a whole, newest wins. That reads as one shared budget:
+     * a dozen H3 jobs push the Qwen jobs out of the list while they are still being followed,
+     * and the screen loses a task that is still running on the other queue. Each service now
+     * fills its own quota, and a job we are still following is never dropped.
+     */
+    private fun capPerService(list: List<Snapshot>): List<Snapshot> {
+        val kept = HashMap<String, Int>()
+        return list.filter { job ->
+            val service = ImageProvider.normalise(job.provider)
+            val already = kept[service] ?: 0
+            if (job.isActive || already < MAX_JOBS_PER_SERVICE) {
+                kept[service] = already + 1
+                true
+            } else {
+                false
+            }
+        }
     }
 
     private fun replace(id: String, change: (Snapshot) -> Snapshot) {
@@ -139,8 +192,11 @@ object JobRegistry {
         isEdit: Boolean = false,
         scenario: String = "",
         refRoles: List<String> = emptyList(),
+        provider: String = ImageProvider.H3,
+        endpoint: String = "",
     ) {
         releaseCancel(id)
+        val service = ImageProvider.normalise(provider)
         tasks?.let { store ->
             val now = System.currentTimeMillis()
             if (store.find(id) == null) {
@@ -159,6 +215,8 @@ object JobRegistry {
                         isEdit = isEdit,
                         scenario = scenario,
                         refRoles = refRoles,
+                        provider = service,
+                        endpoint = endpoint,
                     ),
                 )
             } else {
@@ -173,6 +231,13 @@ object JobRegistry {
                         // so a resumed 精修 does not come back looking like 文生图.
                         scenario = it.scenario.ifEmpty { scenario },
                         refRoles = it.refRoles.ifEmpty { refRoles },
+                        // Which service it belongs to is decided once, at submit. A record that
+                        // already names one keeps it: resuming must not drag a Qwen task onto
+                        // H3 because the user changed their mind in the settings meanwhile.
+                        // (A record written before the choice existed reads as H3, which is
+                        // what it really was.)
+                        provider = ImageProvider.normalise(it.provider),
+                        endpoint = it.endpoint.ifEmpty { endpoint },
                     )
                 }
             }
@@ -186,6 +251,8 @@ object JobRegistry {
             produced = 0,
             message = "",
             remoteId = remoteId,
+            provider = service,
+            endpoint = endpoint,
         )
         publish(listOf(fresh) + _jobs.value.filterNot { it.id == id })
     }
@@ -201,17 +268,20 @@ object JobRegistry {
     fun stage(
         id: String,
         stage: Stage,
-        percent: Int = 0,
+        percent: Int? = null,
         etaSeconds: Int = 0,
         queuePosition: Int = 0,
         message: String = "",
+        modelSeconds: Int = 0,
     ) {
         if (snapshot(id) == null) return
+        val knownPercent = percent?.coerceIn(0, 100)
         replace(id) {
             it.copy(
                 stage = stage,
-                percent = percent.coerceIn(0, 100),
+                percent = knownPercent,
                 etaSeconds = etaSeconds.coerceAtLeast(0),
+                modelSeconds = modelSeconds.coerceAtLeast(0),
                 queuePosition = queuePosition.coerceAtLeast(0),
                 message = message,
             )
@@ -225,7 +295,7 @@ object JobRegistry {
                     Stage.FAILED -> TaskRecord.STATUS_FAILED
                     Stage.UNRETRIEVED -> TaskRecord.STATUS_UNRETRIEVED
                 },
-                percent = percent.coerceIn(0, 100),
+                percent = knownPercent,
                 etaSeconds = etaSeconds.coerceAtLeast(0),
                 message = message,
             )
@@ -304,7 +374,13 @@ object JobRegistry {
         publish(_jobs.value.filter { it.isActive })
     }
 
-    private const val MAX_JOBS = 12
+    /**
+     * Jobs kept in memory for one service.
+     *
+     * Per service, not in total: the two queues are independent, so a long history on one
+     * must not push the other's tasks out of the list while they are still being followed.
+     */
+    private const val MAX_JOBS_PER_SERVICE = 12
 }
 
 /**
@@ -345,6 +421,15 @@ data class PendingJob(
      */
     val scenario: String = "",
     val refRoles: List<String> = emptyList(),
+    /**
+     * Which service this task is on, and the address it was submitted to.
+     *
+     * Written down at submit because the poller may wake up days later, on a phone whose
+     * settings have since been switched to the other service. Asking the wrong queue for a
+     * task id it never issued is how a finished image got reported as lost.
+     */
+    val provider: String = ImageProvider.H3,
+    val endpoint: String = "",
 )
 
 /**
@@ -410,6 +495,8 @@ class PendingJobStore(private val directory: File) {
         put("referenceUris", JSONArray(job.referenceUris))
         put("scenario", job.scenario)
         put("refRoles", JSONArray(job.refRoles))
+        put("provider", job.provider)
+        put("endpoint", job.endpoint)
     }
 
     private fun read(file: File): PendingJob? = runCatching {
@@ -437,6 +524,10 @@ class PendingJobStore(private val directory: File) {
             refRoles = json.optJSONArray("refRoles")?.let { array ->
                 buildList { for (i in 0 until array.length()) add(array.optString(i)) }
             } ?: emptyList(),
+            // No provider in the file means it was written before there was a choice: H3 was
+            // the only service then, so that is what it was using.
+            provider = ImageProvider.normalise(json.optString("provider", "")),
+            endpoint = json.optString("endpoint", ""),
         )
     }.getOrNull()
 

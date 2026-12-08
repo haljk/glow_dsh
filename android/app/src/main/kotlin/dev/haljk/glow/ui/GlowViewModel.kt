@@ -28,6 +28,7 @@ import dev.haljk.glow.data.ImportedConfig
 import dev.haljk.glow.data.GalleryItem
 import dev.haljk.glow.data.GalleryStore
 import dev.haljk.glow.data.ImageIntake
+import dev.haljk.glow.data.ImageProvider
 import dev.haljk.glow.data.JobRegistry
 import dev.haljk.glow.data.JobRequest
 import dev.haljk.glow.data.ModelClient
@@ -247,6 +248,10 @@ class GlowViewModel(
             // is the same kind of work and must be remembered that way.
             scenario = pending.scenario,
             refRoles = pending.refRoles,
+            // provider / endpoint stay empty on purpose. A resumed job goes back to the queue
+            // that issued its task id, and only the pending file and the record know which one
+            // that was; recomputing them from today's settings is exactly how a finished image
+            // got reported as lost. The service resolves them from those two files.
         )
         return try {
             GenerationService.start(getApplication(), request)
@@ -319,6 +324,8 @@ class GlowViewModel(
             // task row would come back as 文生图 and lose its picture.
             scenario = ResultScenario.effective(record.scenario, record.isEdit),
             refRoles = record.refRoles,
+            // provider / endpoint stay empty: this row's own record says which queue owns the
+            // task, and asking the settings instead would send the id to the other service.
         )
         return try {
             GenerationService.start(getApplication(), request)
@@ -338,10 +345,33 @@ class GlowViewModel(
         probeServices()
     }
 
-    fun probeServices() {
+    /**
+     * Switch which service draws the next picture, and write it down at once.
+     *
+     * The workbench has no 保存 button, so a switch that only lived in the screen would look
+     * like it worked and then be gone. Only a *new* job follows this: a task already submitted
+     * keeps the service recorded on itself, which is why nothing here touches it.
+     */
+    fun chooseProvider(provider: String) {
+        val next = ImageProvider.normalise(provider)
+        if (next == settings.provider) return
+        saveSettings(settings.copy(imageProvider = next))
+    }
+
+    /** How many pictures one request may ask for on the service in force: H3 two, Qwen one. */
+    fun maxBatchCount(): Int = ImageProvider.maxCount(settings.provider)
+
+    /**
+     * Ask the service whether it is there.
+     *
+     * [candidate] defaults to the saved settings; the settings screen passes its draft, so
+     * 测试连接 tests the service the chips above it are pointing at rather than the one that
+     * happened to be saved last.
+     */
+    fun probeServices(candidate: Settings = settings) {
         probing = true
         viewModelScope.launch {
-            val image = withContext(Dispatchers.IO) { ModelClient(settings).probeImage() }
+            val image = withContext(Dispatchers.IO) { ModelClient(candidate).probeImage() }
             imageProbe = image
             probing = false
         }
@@ -451,7 +481,9 @@ class GlowViewModel(
     fun outputSummary(): String {
         val followsPhoto = scenario != Scenario.TEXT && autoSize
         val ratioText = if (followsPhoto) "跟随原图" else ratio.id
-        val count = if (scenario == Scenario.TEXT) batchCount.coerceIn(1, 2) else 1
+        // Clamped to the service's own limit: promising two pictures on Qwen would be a
+        // number the service refuses, and the row would be wrong for the whole job.
+        val count = if (scenario == Scenario.TEXT) batchCount.coerceIn(1, maxBatchCount()) else 1
         return "$ratioText · ${quality.label.take(2)} · $count 张"
     }
 
@@ -502,7 +534,7 @@ class GlowViewModel(
         }
         val (width, height) = resolveSize()
         val seed = seedText.trim().toLongOrNull() ?: (System.currentTimeMillis() % 2_000_000_000L)
-        val count = if (scenario == Scenario.TEXT) batchCount.coerceIn(1, 2) else 1
+        val count = if (scenario == Scenario.TEXT) batchCount.coerceIn(1, maxBatchCount()) else 1
         val isEdit = scenario != Scenario.TEXT
         val request = JobRequest(
             mode = if (isEdit) JobRequest.MODE_EDIT else JobRequest.MODE_TEXT,
@@ -520,6 +552,11 @@ class GlowViewModel(
             // One picture, and it is the subject. Older records may list more roles; that
             // is read back, never written.
             refRoles = if (isEdit) listOf(Role.SUBJECT.id) else emptyList(),
+            // Which service this job belongs to, and where it goes. Settled here, once, and
+            // written onto the job: switching the setting while it runs must not move a task
+            // id onto a queue that never issued it.
+            provider = settings.provider,
+            endpoint = settings.endpointFor(settings.provider),
         )
         submitting = true
         try {
@@ -841,6 +878,15 @@ class GlowViewModel(
     // ------------------------------------------------------------- favorites
 
     /**
+     * The mode the panel is in, said the way a saved prompt says it.
+     *
+     * 精修 needs a picture under the sentence and 文生图 does not, so a version remembers which
+     * one it was written for; the two ids are the ones the config file uses.
+     */
+    private fun currentFavoriteMode(): String =
+        if (scenario == Scenario.RETOUCH) Favorite.MODE_EDIT else Favorite.MODE_TEXT
+
+    /**
      * Whether the workbench should open the "name this prompt" dialog.
      *
      * A prompt that is still empty cannot be saved at all, so the screen asks that first
@@ -854,31 +900,99 @@ class GlowViewModel(
         return true
     }
 
-    fun saveFavorite(title: String) {
-        val result = favoriteStore.save(prompt, title)
+    /**
+     * Keep the sentence in the box as the selected service's version of [title].
+     *
+     * One entry, one version per service: saving the H3 wording and then the Qwen one under
+     * the same name leaves a single entry with two versions, not two half-prompts. The mode
+     * saved is the one the panel is in, so a 精修 sentence comes back as a 精修 sentence.
+     */
+    fun saveFavorite(
+        title: String,
+        provider: String = settings.provider,
+        mode: String = currentFavoriteMode(),
+    ) {
+        val result = favoriteStore.save(title = title, text = prompt, mode = mode, provider = provider)
         favorites = result.items
-        // Each outcome gets its own sentence: "已存为常用" over a prompt that was merely
-        // renamed is how a user ends up believing they saved a second copy.
-        post(
-            when (result.outcome) {
-                FavoriteSave.ADDED -> "已存为常用"
-                FavoriteSave.RENAMED -> "已给这条补上名字"
-                FavoriteSave.ALREADY -> "这条已经在常用里了"
-                FavoriteSave.FULL -> "常用提示词最多 ${FavoriteStore.MAX} 条，先删一条"
-                FavoriteSave.NO_TITLE -> "给它起个名字再存，最多 ${FavoriteStore.MAX_TITLE} 字"
-                FavoriteSave.TITLE_TOO_LONG -> "名字最多 ${FavoriteStore.MAX_TITLE} 字"
-                FavoriteSave.TEXT_TOO_LONG -> "常用提示词最多 ${FavoriteStore.MAX_TEXT} 字"
-                FavoriteSave.EMPTY_TEXT -> "先写一句，再存成常用"
-            },
-        )
+        post(favoriteMessage(result.outcome, provider))
+    }
+
+    /**
+     * Rename one entry; both versions travel with the new name.
+     *
+     * Renaming is not saving: the wording is untouched, and the message says so rather than
+     * claiming a prompt was kept.
+     */
+    fun renameFavorite(title: String, newTitle: String) {
+        val result = favoriteStore.rename(title, newTitle)
+        favorites = result.items
+        post(favoriteMessage(result.outcome))
+    }
+
+    /** Replace one service's wording on an entry, leaving the other service's version alone. */
+    fun saveFavoriteVersion(title: String, provider: String, text: String, mode: String) {
+        val result = favoriteStore.updateVersion(title, provider, text, mode)
+        favorites = result.items
+        post(favoriteMessage(result.outcome, provider))
+    }
+
+    /** Remove one service's version; the store refuses the last one and says why. */
+    fun removeFavoriteVersion(title: String, provider: String) {
+        val result = favoriteStore.removeVersion(title, provider)
+        favorites = result.items
+        post(favoriteMessage(result.outcome, provider))
     }
 
     fun removeFavorite(favorite: Favorite) {
         favorites = favoriteStore.remove(favorite.text)
+        post("已删除「${favorite.displayTitle}」")
     }
 
+    /**
+     * One outcome, one sentence.
+     *
+     * "已存为常用" over a prompt that was merely renamed — or over one that replaced the other
+     * service's version — is how a user ends up believing they saved a second copy.
+     */
+    private fun favoriteMessage(outcome: FavoriteSave, provider: String = settings.provider): String =
+        when (outcome) {
+            FavoriteSave.ADDED -> "已存为常用（${providerLongLabel(provider)} 版）"
+            FavoriteSave.UPDATED ->
+                "同名条目已有了一版：这段存成了 ${providerLongLabel(provider)} 那一版"
+            FavoriteSave.RENAMED -> "已给这条补上名字"
+            FavoriteSave.REMOVED -> "已删掉 ${providerLongLabel(provider)} 那一版"
+            FavoriteSave.ALREADY -> "这条已经在常用里了"
+            FavoriteSave.FULL -> "常用提示词最多 ${FavoriteStore.MAX} 条，先删一条"
+            FavoriteSave.NO_TITLE -> "给它起个名字再存，最多 ${FavoriteStore.MAX_TITLE} 字"
+            FavoriteSave.TITLE_TOO_LONG -> "名字最多 ${FavoriteStore.MAX_TITLE} 字"
+            FavoriteSave.TEXT_TOO_LONG -> "原话最多 ${FavoriteStore.MAX_TEXT} 字"
+            FavoriteSave.EMPTY_TEXT -> "先写一句，再存成常用"
+            FavoriteSave.MISSING -> "这条已经不在了，重新打开常用提示词再试"
+            FavoriteSave.VERSION_MISSING -> "这条没有 ${providerLongLabel(provider)} 版，没东西可删"
+            FavoriteSave.LAST_VERSION -> "只剩这一版了：要删就删整条"
+        }
+
+    /**
+     * Put one saved prompt's version for the selected service into the box.
+     *
+     * The version is the point: an entry written for Qwen and an entry written for H3 are two
+     * different sentences for two different models, and the panel lists only the one this
+     * service can send. The mode travels with it — a sentence written for 精修 needs a picture
+     * under it — so the panel switches to that scenario instead of dropping it into a
+     * text-to-image box.
+     */
     fun useFavorite(favorite: Favorite) {
-        prompt = favorite.text
+        val provider = settings.provider
+        val version = favorite.version(provider)
+        if (version == null) {
+            post("这一条没有 ${providerLongLabel(provider)} 版：切到另一个服务用，或在管理里补一份")
+            return
+        }
+        scenario = if (version.mode == Favorite.MODE_EDIT) Scenario.RETOUCH else Scenario.TEXT
+        // The five boxes replace the sentence field, so a sentence filled in behind them would
+        // look as if nothing had happened.
+        if (scenario == Scenario.TEXT) useTemplate = false
+        prompt = version.text
     }
 
     /**
@@ -895,34 +1009,6 @@ class GlowViewModel(
         list.add(to, moved)
         favorites = list
         favoriteStore.replaceAll(list)
-    }
-
-    /**
-     * Edit one saved prompt in place.
-     *
-     * Same rules as saving a new one (a name is required, ≤40 characters; the wording ≤2000),
-     * because a list the manager can put into a state the save path would refuse is not a
-     * list the panel could have produced itself.
-     */
-    fun updateFavorite(index: Int, title: String, text: String): String? {
-        val current = favorites.getOrNull(index) ?: return "这条已经不在了"
-        val cleanTitle = title.trim()
-        val cleanText = text.trim()
-        val problem = when {
-            cleanText.isEmpty() -> "原话不能空着"
-            FavoriteStore.countChars(cleanText) > FavoriteStore.MAX_TEXT ->
-                "原话最多 ${FavoriteStore.MAX_TEXT} 字"
-            cleanTitle.isEmpty() -> "给它起个名字"
-            FavoriteStore.countChars(cleanTitle) > FavoriteStore.MAX_TITLE ->
-                "名字最多 ${FavoriteStore.MAX_TITLE} 字"
-            else -> null
-        }
-        if (problem != null) return problem
-        val updated = favorites.toMutableList()
-        updated[index] = current.copy(title = cleanTitle, text = cleanText)
-        favorites = updated
-        favoriteStore.replaceAll(updated)
-        return null
     }
 
     /**

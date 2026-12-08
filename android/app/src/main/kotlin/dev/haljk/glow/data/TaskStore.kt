@@ -34,7 +34,13 @@ data class TaskRecord(
     val prompt: String = "",
     val size: String = "",
     val count: Int = 1,
-    val percent: Int = 0,
+    /**
+     * 0–100 as the service reported it, or null when it reports no percentage at all.
+     *
+     * Qwen-Image-2.1 answers `progress.percent: null` on purpose. Storing 0 there would make
+     * the task row claim the work had not started, which is why "unknown" is its own value.
+     */
+    val percent: Int? = 0,
     val etaSeconds: Int = 0,
     val message: String = "",
     /** Gallery file names this task produced. */
@@ -53,6 +59,28 @@ data class TaskRecord(
     val scenario: String = "",
     /** How each reference copy was meant to be used, aligned with [referenceFiles]. */
     val refRoles: List<String> = emptyList(),
+    /**
+     * Which service produced this task; see [ImageProvider].
+     *
+     * H3-Image was the only service before the choice existed, so a record with no value is
+     * read as H3 — that is what it really was, not a guess.
+     */
+    val provider: String = ImageProvider.H3,
+    /**
+     * The address the task was submitted to.
+     *
+     * Kept so 继续取回 asks the same queue, not whatever the settings say weeks later. Empty
+     * on records written before it was stored; the service then falls back to the queue
+     * address that belongs to [provider].
+     */
+    val endpoint: String = "",
+    /**
+     * The size the service says it actually produced, `WxH`.
+     *
+     * Empty when it did not say. Never filled in from the request: 「要求的」and「实际出的」
+     * are two different numbers and showing one as the other is a lie the user cannot check.
+     */
+    val actualSize: String = "",
 ) {
     fun encode(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -65,7 +93,7 @@ data class TaskRecord(
         put("prompt", prompt)
         put("size", size)
         put("count", count)
-        put("percent", percent)
+        put("percent", percent ?: JSONObject.NULL)
         put("etaSeconds", etaSeconds)
         put("message", message)
         put("resultNames", JSONArray(resultNames))
@@ -73,6 +101,9 @@ data class TaskRecord(
         put("isEdit", isEdit)
         put("scenario", scenario)
         put("refRoles", JSONArray(refRoles))
+        put("provider", provider)
+        put("endpoint", endpoint)
+        put("actualSize", actualSize)
     }
 
     companion object {
@@ -102,7 +133,7 @@ data class TaskRecord(
             prompt = json.optString("prompt", ""),
             size = json.optString("size", ""),
             count = json.optInt("count", 1),
-            percent = json.optInt("percent", 0),
+            percent = json.optNullableInt("percent"),
             etaSeconds = json.optInt("etaSeconds", 0),
             message = json.optString("message", ""),
             resultNames = json.optJSONArray("resultNames")?.toStringList() ?: emptyList(),
@@ -110,11 +141,28 @@ data class TaskRecord(
             isEdit = json.optBoolean("isEdit", false),
             scenario = json.optString("scenario", ""),
             refRoles = json.optJSONArray("refRoles")?.toStringList() ?: emptyList(),
+            provider = ImageProvider.normalise(json.optString("provider", "")),
+            endpoint = json.optString("endpoint", ""),
+            actualSize = json.optString("actualSize", ""),
         )
 
         private fun JSONArray.toStringList(): List<String> =
             buildList { for (i in 0 until length()) add(optString(i)) }
     }
+}
+
+/**
+ * An integer, or null when the file wrote `null` (or nothing at all).
+ *
+ * The difference matters for progress: `progress.percent: null` is Qwen-Image-2.1 saying "I do
+ * not report a percentage", while a missing number is "not known yet". Neither is 0, and
+ * reading either as 0 makes the interface claim the work has not started.
+ */
+internal fun JSONObject.optNullableInt(key: String): Int? = when (val raw = opt(key)) {
+    null, JSONObject.NULL -> null
+    is Number -> raw.toInt()
+    is String -> raw.trim().toIntOrNull()
+    else -> null
 }
 
 /**
