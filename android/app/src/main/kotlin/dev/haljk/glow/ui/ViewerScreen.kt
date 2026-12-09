@@ -17,8 +17,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -32,6 +35,7 @@ import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -71,6 +75,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.unit.IntOffset
@@ -92,6 +97,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.unit.dp
@@ -359,45 +366,16 @@ fun ViewerScreen(
         // ------------------------------------------------------- thumbnail strip
         // Moving to the next picture used to mean closing the viewer and finding it in the
         // list. A strip of every result keeps the "which one is this" question answerable
-        // without losing your place.
+        // without losing your place — and it is told which picture is current, so opening,
+        // swiping and picking all leave the same square in the middle instead of the strip
+        // sitting at the first result while a different one fills the screen.
         val strip = remember(vm.activeItems, vm.archivedItems, item.name) { vm.viewerStrip(item) }
-        if (strip.size > 1) {
-            LazyRow(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(strip, key = { it.name }) { entry ->
-                    val isCurrent = entry.name == item.name
-                    val thumb = rememberFileBitmap(vm.fileOf(entry), targetPx = 160)
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(onChrome.copy(alpha = 0.10f))
-                            .then(
-                                if (isCurrent) {
-                                    Modifier.border(2.dp, onChrome, RoundedCornerShape(6.dp))
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .clickable { if (!isCurrent) vm.viewing = entry },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (thumb != null) {
-                            androidx.compose.foundation.Image(
-                                bitmap = thumb,
-                                contentDescription = if (isCurrent) "当前这张" else "查看 ${entry.name}",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        ThumbnailStrip(
+            strip = strip,
+            currentName = item.name,
+            onPick = { vm.viewing = it },
+            fileOf = { vm.fileOf(it) },
+        )
 
         // ------------------------------------------------------------- bottom bar
         if (refFile != null) {
@@ -493,6 +471,148 @@ fun ViewerScreen(
                 TextButton(onClick = { confirmDelete = false }) { Text("取消") }
             },
         )
+    }
+}
+
+/** One square of the strip: 48dp is both the picture and the touch target. */
+private val THUMB_SIZE = 48.dp
+
+/** The seam between two squares. */
+private val THUMB_GAP = 8.dp
+
+/**
+ * How far to scroll so an item ends up in the middle of the viewport.
+ *
+ * Kept as a plain function because it is the one part of "follow the current picture" that can
+ * be checked without a screen: the strip itself is laid out by the device, but whether "middle"
+ * is arithmetic or a guess is not. The four arguments are the numbers a `LazyListLayoutInfo`
+ * hands out, and they share one coordinate space, so the subtraction is meaningful; a positive
+ * result scrolls towards the end of the list (the content slides left), a negative one back.
+ *
+ * An unmeasured viewport — start equals end, which is exactly what the first composition sees
+ * before the row has been laid out — answers 0. Any other answer there would be a delta
+ * against nothing, and applying it would throw the strip somewhere nobody asked for.
+ */
+internal fun centeringScrollDelta(
+    targetOffset: Float,
+    targetSize: Float,
+    viewportStart: Float,
+    viewportEnd: Float,
+): Float {
+    if (viewportEnd <= viewportStart) return 0f
+    // A zero-size square means the layout has not produced a real item yet; leave it alone
+    // rather than scrolling by a number derived from nothing.
+    if (targetSize <= 0f) return 0f
+    val viewportCentre = (viewportStart + viewportEnd) / 2f
+    val targetCentre = targetOffset + targetSize / 2f
+    return targetCentre - viewportCentre
+}
+
+/**
+ * The strip of every result in the list this picture came from.
+ *
+ * The square for [currentName] is brought to the **middle** of the strip: that is what answers
+ * "where am I in this list" without the user counting thumbnails, and it applies equally when
+ * the viewer is opened on the 11th picture, when a swipe moves on, and when a square is tapped.
+ *
+ * The scroll runs once per change of [currentName], never per frame: dragging the strip is a
+ * normal thing to do, and a loop that keeps pulling it back would make it impossible. A strip
+ * of one square draws nothing at all — the picture already fills the screen.
+ */
+@Composable
+internal fun ThumbnailStrip(
+    strip: List<GalleryItem>,
+    currentName: String,
+    onPick: (GalleryItem) -> Unit,
+    fileOf: (GalleryItem) -> File?,
+    modifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
+) {
+    if (strip.size <= 1) return
+
+    val onChrome = MaterialTheme.glow.viewerContent
+    // The row's real width, measured rather than assumed: the gutter that makes "middle"
+    // reachable is derived from it, so it has to follow every screen and every rotation.
+    var viewportPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val edgePadding = with(density) { (viewportPx / 2f).toDp() }
+
+    // The gutter is part of the key on purpose: the first pass runs before the row has been
+    // measured, so the width arrives a moment later and the scroll has to be redone against
+    // the real one. Rotation lands here too, which is where it belongs.
+    LaunchedEffect(currentName, strip, state, edgePadding) {
+        val index = strip.indexOfFirst { it.name == currentName }
+        if (index < 0) return@LaunchedEffect
+        // Nothing can be measured on the first composition: the row is not laid out yet, so
+        // the viewport is zero wide and every offset is zero. Wait for the frame that lays it
+        // out — a bounded wait, never a loop that could spin if the strip never appears.
+        var waited = 0
+        while (state.layoutInfo.viewportEndOffset <= state.layoutInfo.viewportStartOffset && waited < 3) {
+            withFrameNanos { }
+            waited++
+        }
+        if (state.layoutInfo.viewportEndOffset <= state.layoutInfo.viewportStartOffset) {
+            return@LaunchedEffect
+        }
+        state.animateScrollToItem(index)
+        // animateScrollToItem only promises that the square is *in view*, and it lines it up
+        // with the start of the strip rather than its middle. One more frame so the final
+        // layout is in hand, then close the remaining gap with a plain scroll.
+        withFrameNanos { }
+        val info = state.layoutInfo
+        val target = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return@LaunchedEffect
+        val delta = centeringScrollDelta(
+            targetOffset = target.offset.toFloat(),
+            targetSize = target.size.toFloat(),
+            viewportStart = info.viewportStartOffset.toFloat(),
+            viewportEnd = info.viewportEndOffset.toFloat(),
+        )
+        if (delta != 0f) state.scrollBy(delta)
+    }
+
+    LazyRow(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .onSizeChanged { viewportPx = it.width },
+        state = state,
+        // Half a viewport of gutter at each end. Without it the pictures near either end can
+        // never reach the middle at all: the content simply runs out first, and the strip
+        // ends up pinned at the edge with the current square in the corner.
+        contentPadding = PaddingValues(horizontal = edgePadding),
+        horizontalArrangement = Arrangement.spacedBy(THUMB_GAP),
+    ) {
+        items(strip, key = { it.name }) { entry ->
+            val isCurrent = entry.name == currentName
+            val thumb = rememberFileBitmap(fileOf(entry), targetPx = 160)
+            Box(
+                Modifier
+                    .size(THUMB_SIZE)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(onChrome.copy(alpha = 0.10f))
+                    .then(
+                        if (isCurrent) {
+                            Modifier.border(2.dp, onChrome, RoundedCornerShape(6.dp))
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable { if (!isCurrent) onPick(entry) }
+                    // On the square, not on the picture inside it: a thumbnail that failed to
+                    // decode was previously a nameless, unreachable box for a screen reader.
+                    .semantics { contentDescription = if (isCurrent) "当前这张" else "查看 ${entry.name}" },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+        }
     }
 }
 
