@@ -461,7 +461,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.
 版本号在构建时从 git 生成：`versionCode` = 提交数，`versionName` = `1.1.<提交数>-<短 sha>`。
 按提交数推导，当时的号记在 `build/device-verify/report.txt`。
 
-**全量单测现在是 244 例，分布在 29 个测试文件里（其中 28 个文件含用例）**（本轮从 166 例涨上来，新增的都是两套服务与两版文案：
+**全量单测现在是 256 例，分布在 31 个测试文件里（其中 30 个文件含用例）**（本轮从 166 例涨上来，新增的都是两套服务与两版文案：
 服务夹取与 `percent` 为 `null`、任务归属按自己的地址走、旁车新字段、`texts` 的读写与导入拒绝理由）。
 
 **真机自测至少覆盖**：提交 → 排队 → 完成；跑起来后杀掉进程 → 重开能自动接着取回；
