@@ -228,7 +228,7 @@ git push origin main; git push origin v1.1.<N>  # 先推提交，再推 tag
 | 项 | 本机约定值 |
 | --- | --- |
 | JDK | `C:\Program Files\Amazon Corretto\jdk21.0.10_7`（脚本强制覆盖 `JAVA_HOME`） |
-| Android SDK | `C:\Android\Sdk`（platform 36、build-tools 36.0.0、platform-tools 含 adb） |
+| Android SDK | `D:\JKWorkSpace\android-test\sdk`（platform 36、build-tools 36.0.0、platform-tools 含 adb） |
 | Gradle | `C:\gradle\gradle-9.1.0`，**不走 wrapper** |
 | 构建目录 | `C:\glow-build\android`（脚本用 robocopy 镜像过去再编） |
 
@@ -390,7 +390,7 @@ JVM 单测看不见界面能不能点、文件能不能落地、分享面板会�
 | 精修只收一张图，再选即覆盖 | 已对齐（`RefPicker` 的「换一张」与覆盖语义） |
 | 文生图五格模板 + 风格下拉 | 已对齐（`composeText` + 金标准 6 条） |
 | 文生图「加点风格」三排词 | 已对齐（`core/Chips.kt`，与插件同一套词：6 / 6 / 7） |
-| 常用提示词：管理弹层（名单 + 编辑 + 拖动 / 上下移排序）；工作台面板只用来选 | 已对齐（`FavoritesManagerSheet`；顺序就是文件顺序，没有第二个排序字段。删除只在管理里——面板上那枚 ✕ 已去掉，贴得太近容易误删） |
+| 常用提示词：管理弹层（名单 + 编辑 + 拖动 / 上下移排序）；工作台面板只做「选一条」和「存这句」 | 已对齐（`FavoritesManagerSheet`；顺序就是文件顺序，没有第二个排序字段。删除只在管理里——面板上那枚 ✕ 已去掉，贴得太近容易误删） |
 | 常用提示词按出图模式分两份清单（2.4.0 插件侧） | **尚未对齐**：插件把「文生图 / 改图」分成两份、各 10 条，安卓 1.1.146 及更早仍是**一份清单**、只按服务过滤。文件能互读（安卓读扁平 `text`/`mode`、也读得进 `texts`），但安卓那边看不出这份清单的切分，导出回插件时条目全部落回一份。跟进时要动 `Favorite` 模型、管理弹层加页签、金标准补一份 |
 | 常用提示词一条两版，面板下拉按当前服务过滤 | 已对齐（`Favorite.texts{h3?,qwen?}`；`text` / `mode` 是 h3 优先的镜像，老数据读作两版同文。同标题再存是补另一版、条数不变；管理弹层逐版改 / 逐版删（插件侧 2.4.0 起改成版本页签、不再有「补一份」，见上一行）；上限 10 条按标题。真机断言见 §8.5 门禁第 5 步） |
 | 设置 8 项（含 `imageProvider`、`imageQwenBaseUrl`） | 已对齐：两侧都是 8 项（2.3.0 之前安卓是 6 项，那一版读到本版的文件会丢弃这两项并退回 H3）。只是**旧版安卓**才有损，升级后写得出也读得回 |
