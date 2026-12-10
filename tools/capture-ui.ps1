@@ -1,4 +1,4 @@
-﻿# Capture every main surface of the Glow app from a running emulator.
+# Capture every main surface of the Glow app from a running emulator.
 #
 # Written as a script rather than hand-driven adb so the set is reproducible: the same
 # order, the same states, the same file names. Screenshots land in C:\glow-build\uishots.
@@ -7,7 +7,7 @@
 # centre), which is slower than fixed coordinates but survives layout changes.
 
 $ErrorActionPreference = 'Continue'
-$adb = 'C:\Android\Sdk\platform-tools\adb.exe'
+$adb = 'D:\JKWorkSpace\android-test\sdk\platform-tools\adb.exe'
 $out = 'C:\glow-build\uishots'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 

@@ -92,6 +92,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -521,10 +522,15 @@ private fun WorkbenchScreen(
                                 shape = RoundedCornerShape(12.dp),
                             )
                         }
-                        if (vm.favorites.isNotEmpty()) {
+                        // The prompts live on two shelves since 2.4: this scene's own one.
+                        // A 改图 prompt written for another scene is not offered here, and
+                        // neither is one that has no version for the service in force.
+                        val shelfCount = vm.favoriteCount(vm.currentFavoriteMode)
+                        if (shelfCount > 0) {
                             Spacer(Modifier.height(8.dp))
                             FavoritesRow(
                                 favorites = vm.favorites,
+                                mode = vm.currentFavoriteMode,
                                 // Only the versions this service can send are listed; the panel
                                 // filters by the same service the submit button will use.
                                 provider = vm.settings.provider,
@@ -576,7 +582,10 @@ private fun WorkbenchScreen(
                             // field above them, and the left one lost its alignment
                             // with the field's left edge too.
                             Text(
-                                "存为常用（${vm.favorites.size}/${FavoriteStore.MAX}）",
+                                // The count is this shelf's, not every saved prompt: 10 is
+                                // the cap per list, so a 文生图 filler must not look full
+                                // because the 改图 shelf is.
+                                "存为常用（$shelfCount/${FavoriteStore.MAX}）",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
@@ -844,10 +853,11 @@ private fun WorkbenchScreen(
  * order: moving a row rewrites the list the chips read, so there is no second ordering that
  * could drift away from what is stored.
  *
- * Since 2.3 an entry is one name with up to two versions, one per service, each with its own
- * wording and its own mode. The list is **not** filtered here — this is where a missing
- * version gets written — so every row carries two badges saying which versions exist, and
- * the editor below edits one version at a time without touching the other.
+ * Since 2.4 the prompts are two lists, 文生图 and 改图, switched by the tabs at the top of the
+ * content. Inside one list an entry is one name with up to two versions, one per service,
+ * each with its own wording. The rows are **not** filtered by service here — this is where a
+ * missing version gets written — so every row carries two badges saying which versions exist,
+ * and the editor below edits one version at a time without touching the other.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -869,7 +879,11 @@ private fun FavoritesManagerSheet(
  *
  * Split out so the panel can be composed on its own: the sheet is a dialog window, and a
  * dialog is one more thing between the test and the layout that this screen's rules are
- * about (which version each row has, what the editor offers).
+ * about (which shelf is listed, which version each row has, what the editor offers).
+ *
+ * Since 2.4 the prompts are **two lists** — 文生图 and 改图 — and the tabs at the top are the
+ * shelf switch: one list is listed at a time, a row moves inside its own list only, and the
+ * editor below changes a wording without ever moving the entry between lists.
  */
 @Composable
 internal fun FavoritesManagerContent(
@@ -877,15 +891,28 @@ internal fun FavoritesManagerContent(
     onDelete: (Favorite) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val items = vm.favorites
-    var selected by remember { mutableIntStateOf(0) }
+    // Opening the manager lands on the session's own shelf: 文生图 session → 文生图 tab. The
+    // tabs are for looking at the other list, not for remembering last time's detour, and
+    // this only picks a tab — the draft and the session are untouched.
+    LaunchedEffect(Unit) { vm.selectFavoriteManagerMode(vm.currentFavoriteMode) }
+    // The shelf the tabs are on. Only this one is listed: a name kept for 改图 has no
+    // business being picked from the 文生图 tab, and carrying an entry across the two is not
+    // offered — a sentence wanted on both shelves is two entries.
+    val mode = vm.favoriteManagerMode
+    val items = vm.favorites.filter { it.mode == mode }
+    // Switching tabs starts at the top of that shelf: the rows are different rows, so a
+    // position remembered from the other one is meaningless.
+    var selected by remember(mode) { mutableIntStateOf(0) }
     if (items.isNotEmpty() && selected > items.lastIndex) selected = items.lastIndex
     val current = items.getOrNull(selected)
     // Keyed on the stored content, so saving a version or renaming re-reads the fields from
     // the file instead of leaving a stale draft on screen.
     var name by remember(current?.title, current?.texts) { mutableStateOf(current?.title.orEmpty()) }
-    var dragY by remember { mutableFloatStateOf(0f) }
+    var dragY by remember(mode) { mutableFloatStateOf(0f) }
     val rowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
+    // Drag handlers outlive one recomposition, so they must read the list as it stands now —
+    // otherwise a second step of the same drag re-orders the list it started from.
+    val liveItems = rememberUpdatedState(items)
 
     Column(
         modifier
@@ -896,24 +923,40 @@ internal fun FavoritesManagerContent(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "常用提示词",
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "${items.size}/${FavoriteStore.MAX}",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Text("常用提示词", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Two shelves with their own caps, so each tab carries its own count: a full
+            // 文生图 list leaves the 改图 one free and the number has to say so.
+            Favorite.MODES.forEach { list ->
+                FavoriteListTab(
+                    label = favoriteModeLabel(list),
+                    count = vm.favoriteCount(list),
+                    selected = list == mode,
+                    modifier = Modifier.weight(1f),
+                    onClick = { vm.selectFavoriteManagerMode(list) },
+                )
+            }
         }
         Text(
-            "长按左边的 ⠿ 拖动排序，或选中一条后用下面的上移 / 下移。每条可以有两个版本，两个服务各用各的那一份。",
+            "长按左边的 ⠿ 拖动排序，或选中一条后用下面的上移 / 下移；排序只在这份清单里。每条可以有两个版本，两个服务各用各的那一份。",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
         )
         Spacer(Modifier.height(8.dp))
+        if (items.isEmpty()) {
+            Text(
+                // Nothing to arrange yet: say which list is empty and the way to fill it,
+                // instead of a blank space that reads as a broken feature. The scene is named
+                // because 存为常用 saves into the *session's* list — writing a sentence in the
+                // other scene would land on the other shelf.
+                favoriteEmptyShelfHint(mode),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            )
+        }
         Column(Modifier.fillMaxWidth()) {
             items.forEachIndexed { index, favorite ->
                 val isSelected = index == selected
@@ -929,19 +972,27 @@ internal fun FavoritesManagerContent(
                                 MaterialTheme.colorScheme.surfaceVariant
                             },
                         )
-                        .pointerInput(index) {
+                        .pointerInput(index, mode) {
                             // Long-press then drag: a plain drag on the row would fight the
-                            // sheet's own scrolling.
+                            // sheet's own scrolling. The move is inside this shelf only — the
+                            // new order of the list in view goes to the ViewModel, which puts
+                            // these entries back into the slots this list already held.
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { dragY = 0f },
                                 onDrag = { _, amount ->
                                     dragY += amount.y
-                                    if (dragY > rowHeightPx && index < items.lastIndex) {
-                                        vm.moveFavorite(index, index + 1)
+                                    if (dragY > rowHeightPx && index < liveItems.value.lastIndex) {
+                                        vm.reorderFavorites(
+                                            mode,
+                                            liveItems.value.movedBy(index, index + 1),
+                                        )
                                         selected = index + 1
                                         dragY = 0f
                                     } else if (dragY < -rowHeightPx && index > 0) {
-                                        vm.moveFavorite(index, index - 1)
+                                        vm.reorderFavorites(
+                                            mode,
+                                            liveItems.value.movedBy(index, index - 1),
+                                        )
                                         selected = index - 1
                                         dragY = 0f
                                     }
@@ -984,16 +1035,17 @@ internal fun FavoritesManagerContent(
         if (current != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
-                    onClick = { if (selected > 0) { vm.moveFavorite(selected, selected - 1); selected -= 1 } },
+                    onClick = {
+                        vm.reorderFavorites(mode, items.movedBy(selected, selected - 1))
+                        selected -= 1
+                    },
                     enabled = selected > 0,
                     modifier = Modifier.heightIn(min = 44.dp),
                 ) { Text("上移") }
                 TextButton(
                     onClick = {
-                        if (selected < items.lastIndex) {
-                            vm.moveFavorite(selected, selected + 1)
-                            selected += 1
-                        }
+                        vm.reorderFavorites(mode, items.movedBy(selected, selected + 1))
+                        selected += 1
                     },
                     enabled = selected < items.lastIndex,
                     modifier = Modifier.heightIn(min = 44.dp),
@@ -1016,23 +1068,99 @@ internal fun FavoritesManagerContent(
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(
-                onClick = { vm.renameFavorite(current.title, name) },
+                // A name that already exists in this list is refused by the store, which says
+                // 「这份清单里已经有一条叫这个名字的了」 — the same name on the other shelf is
+                // no conflict, so the list travels with the call.
+                onClick = { vm.renameFavorite(current.title, name, current.mode) },
                 enabled = name.trim().isNotEmpty() && name.trim() != current.title,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                 shape = RoundedCornerShape(12.dp),
             ) { Text("保存名字") }
-            // One editor per service, in the same order the file keeps them.
+            // One editor per service, in the same order the file keeps them. Only the wording
+            // is edited here: which list the entry is on was decided by the tab above.
             Favorite.PROVIDERS.forEach { provider ->
                 FavoriteVersionEditor(
                     favorite = current,
                     provider = provider,
-                    onSave = { text, mode -> vm.saveFavoriteVersion(current.title, provider, text, mode) },
-                    onRemove = { vm.removeFavoriteVersion(current.title, provider) },
+                    onSave = { text -> vm.saveFavoriteVersion(current.title, provider, text, current.mode) },
+                    onRemove = { vm.removeFavoriteVersion(current.title, provider, current.mode) },
                 )
             }
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/**
+ * One of the manager's two list tabs: 「文生图 3/10」.
+ *
+ * A plain two-state block rather than a Material chip, because a chip grows a tick when it
+ * is selected and the whole sheet below would jump every time someone switched lists. The
+ * state is carried by fill **and** by a 1.5dp outline, so it does not ride on hue alone; the
+ * target is a full 44dp tall and half the sheet wide, which is what a thumb needs.
+ */
+@Composable
+private fun FavoriteListTab(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clip(shape)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant,
+            )
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                shape = shape,
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "$label $count/${FavoriteStore.MAX}",
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * What an empty list tab says: which list is empty, and the way to put something in it.
+ *
+ * The scene is named because 存为常用 saves into the **session's** list: writing a sentence in
+ * 文生图 while looking at the 改图 tab would fill the other shelf, and "点「存为常用」就行"
+ * would then be wrong advise.
+ */
+private fun favoriteEmptyShelfHint(mode: String): String {
+    val scene = if (Favorite.normaliseMode(mode) == Favorite.MODE_EDIT) "拿一张图精修" else "写一句话出图"
+    return "「${favoriteModeLabel(mode)}」这份清单还没有条目。在工作台「$scene」里写一句，" +
+        "点「存为常用」，它就落在这份清单里。"
+}
+
+/**
+ * [items] with the entry at [from] moved to [to].
+ *
+ * Ordering is done on the list in view and handed to the ViewModel whole, rather than by two
+ * global indices: the two shelves are separate sequences, so an index in one of them says
+ * nothing about where that entry sits in the file.
+ */
+private fun List<Favorite>.movedBy(from: Int, to: Int): List<Favorite> {
+    if (from == to || from !in indices || to !in indices) return this
+    val next = toMutableList()
+    next.add(to, next.removeAt(from))
+    return next
 }
 
 /**
@@ -1067,27 +1195,26 @@ private fun VersionBadge(provider: String, has: Boolean, highlighted: Boolean) {
 }
 
 /**
- * The wording and the mode of one service's version.
+ * The wording of one service's version.
  *
  * Editing here touches exactly one version: rewriting the H3 sentence must not silently
- * change what Qwen sends. The last version cannot be removed by half — an entry with no
- * wording is not an entry — so the button is greyed out and says to delete the whole row
- * instead.
+ * change what Qwen sends. Which **list** the entry belongs to is not edited here at all —
+ * the tabs above decided it, and a version cannot sit on a different shelf than its entry —
+ * so this editor only ever rewrites the sentence. The last version cannot be removed by half
+ * — an entry with no wording is not an entry — so the button is greyed out and says to
+ * delete the whole row instead.
  */
 @Composable
 private fun FavoriteVersionEditor(
     favorite: Favorite,
     provider: String,
-    onSave: (String, String) -> Unit,
+    onSave: (String) -> Unit,
     onRemove: () -> Unit,
 ) {
     val version = favorite.version(provider)
-    val versions = Favorite.normalisedVersions(favorite.texts).size
+    val versions = Favorite.normalisedVersions(favorite.texts, favorite.mode).size
     var body by remember(favorite.title, provider, version?.text) {
         mutableStateOf(version?.text.orEmpty())
-    }
-    var mode by remember(favorite.title, provider, version?.text) {
-        mutableStateOf(version?.mode ?: Favorite.MODE_TEXT)
     }
     Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
         Text("${providerLongLabel(provider)} 版", style = MaterialTheme.typography.titleSmall)
@@ -1097,21 +1224,6 @@ private fun FavoriteVersionEditor(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChoiceChip(
-                label = "文生图",
-                selected = mode == Favorite.MODE_TEXT,
-                modifier = Modifier.weight(1f),
-                onClick = { mode = Favorite.MODE_TEXT },
-            )
-            ChoiceChip(
-                label = "精修",
-                selected = mode == Favorite.MODE_EDIT,
-                modifier = Modifier.weight(1f),
-                onClick = { mode = Favorite.MODE_EDIT },
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -1128,7 +1240,7 @@ private fun FavoriteVersionEditor(
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Button(
-                onClick = { onSave(body, mode) },
+                onClick = { onSave(body) },
                 enabled = body.trim().isNotEmpty(),
                 modifier = Modifier.heightIn(min = 44.dp),
                 shape = RoundedCornerShape(12.dp),

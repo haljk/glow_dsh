@@ -254,7 +254,7 @@ app/src/main/java/dev/haljk/glow/
 | 项 | 状态 |
 | --- | --- |
 | JDK | ✅ Corretto 21.0.10 |
-| Android SDK | ✅ platform 36 / build-tools 36.0.0 / platform-tools 37.0.3（`C:\Android\Sdk`） |
+| Android SDK | ✅ platform 36 / build-tools 36.0.0 / platform-tools 37.0.3（`D:\JKWorkSpace\android-test\sdk`） |
 | Gradle | ✅ 9.1.0（`C:\gradle`，官方源下载不动，改用镜像） |
 | AGP / Kotlin | ✅ 9.0.1 / 2.3.20 |
 | 模拟器 | ✅ AVD `glow`，AEHD 2.2 加速，Android 16 真机运行验证通过 |

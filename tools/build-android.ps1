@@ -27,7 +27,7 @@ $ErrorActionPreference = 'Stop'
 $repoAndroid = Join-Path $PSScriptRoot '..\android' | Resolve-Path
 $buildRoot = 'C:\glow-build\android'
 $gradle = 'C:\gradle\gradle-9.1.0\bin\gradle.bat'
-$sdk = 'C:\Android\Sdk'
+$sdk = 'D:\JKWorkSpace\android-test\sdk'
 
 $env:JAVA_HOME = 'C:\Program Files\Amazon Corretto\jdk21.0.10_7'
 $env:ANDROID_HOME = $sdk

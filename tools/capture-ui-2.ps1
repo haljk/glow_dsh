@@ -1,10 +1,10 @@
-﻿# Second pass: the states the first run missed.
+# Second pass: the states the first run missed.
 #
 # Drives one screen at a time and asserts the tap landed (the dump must contain the text
 # we expected next), because a missed tap silently produces a duplicate screenshot.
 
 $ErrorActionPreference = 'Continue'
-$adb = 'C:\Android\Sdk\platform-tools\adb.exe'
+$adb = 'D:\JKWorkSpace\android-test\sdk\platform-tools\adb.exe'
 $out = 'C:\glow-build\uishots'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 

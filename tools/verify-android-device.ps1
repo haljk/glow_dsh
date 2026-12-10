@@ -10,7 +10,7 @@
 # 确认文件真的写出来了 → 汇总 PASS/FAIL，有失败就以非零退出。
 #
 # 参数：
-#   -Avd glow                       模拟器名字（默认 glow）
+#   -Avd jk-android-test            模拟器名字（本机唯一那台，默认 jk-android-test）
 #   -Apk dist\glow-debug.apk        要装的包（默认 dist\glow-debug.apk）
 #   -OutDir build\device-verify     截图与报告输出目录（默认 build\device-verify）
 #   -SkipBoot                       已经有模拟器在跑时跳过启动
@@ -18,7 +18,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Avd = 'glow',
+    [string]$Avd = 'jk-android-test',
     [string]$Apk = 'dist\glow-debug.apk',
     [string]$OutDir = 'build\device-verify',
     [switch]$SkipBoot,
@@ -28,7 +28,7 @@ param(
 $ErrorActionPreference = 'Continue'
 
 $repo = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } elseif ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { 'C:\Android\Sdk' }
+$sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } elseif ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { 'D:\JKWorkSpace\android-test\sdk' }
 $adb = Join-Path $sdk 'platform-tools\adb.exe'
 $emulator = Join-Path $sdk 'emulator\emulator.exe'
 
@@ -113,6 +113,9 @@ Step '模拟器就绪' {
     if (-not $devices) {
         if (-not (Test-Path $emulator)) { throw "找不到模拟器程序：$emulator" }
         Write-Host "   启动 AVD $Avd"
+        # 本机唯一的 AVD 状态在 D:\JKWorkSpace\android-test\avd（见 ~/.dsh/AGENTS.md 的模拟器约定）；
+        # 不设这个环境变量，emulator 会去用户目录找，结果是一台都找不到。
+        if (-not $env:ANDROID_AVD_HOME) { $env:ANDROID_AVD_HOME = 'D:\JKWorkSpace\android-test\avd' }
         Start-Process -FilePath $emulator -ArgumentList @(
             '-avd', $Avd, '-no-window', '-no-audio', '-no-boot-anim',
             '-no-snapshot-save', '-gpu', 'swiftshader_indirect'
@@ -156,16 +159,20 @@ Step '工作台两个场景与主按钮' {
     Require-Texts $ui '工作台的图像服务' @('图像服务', 'H3-Image', 'Qwen-Image-2.1')
 }
 
-Step '常用提示词按服务过滤（模拟器实测）' {
-    # 三个条目：只有 H3 版、只有 Qwen 版、两版都有。下拉只该列出「当前服务有那一版」的。
-    # 文件是 JSON 数组（FavoriteStore 读的就是数组），写成对象会一条都读不出来。
+Step '常用提示词两份清单与两重过滤（模拟器实测）' {
+    # 2.4.0 起常用提示词按出图模式分成两份清单，条目自己记 mode（`mode` 是归属，版本上的 mode 只是镜像）。
+    # 三个条目：改图只有 H3 版、改图两版都有、文生图只有 H3 版。文件是 version 2 形状；
+    # 老形状（裸数组）也读得进来，但读进来一律归改图，验不出「分两份」，所以这里必须写新形状。
     $seed = Join-Path $outPath 'favorites-seed.json'
     $json = @(
-        '['
-        ' {"title":"H3专用","texts":{"h3":{"text":"H3 那份文案","mode":"text2image"}},"text":"H3 那份文案","mode":"text2image"},'
-        ' {"title":"Qwen专用","texts":{"qwen":{"text":"Qwen 那份文案","mode":"image2image"}},"text":"Qwen 那份文案","mode":"image2image"},'
-        ' {"title":"两版都有","texts":{"h3":{"text":"两版里的 H3","mode":"text2image"},"qwen":{"text":"两版里的 Qwen","mode":"image2image"}},"text":"两版里的 H3","mode":"text2image"}'
-        ']'
+        '{'
+        '  "version": 2,'
+        '  "items": ['
+        '    {"title":"改图H3版","mode":"image2image","texts":{"h3":{"text":"改图 H3 文案","mode":"image2image"}},"text":"改图 H3 文案","mode":"image2image"},'
+        '    {"title":"改图两版","mode":"image2image","texts":{"h3":{"text":"两版里的 H3","mode":"image2image"},"qwen":{"text":"两版里的 Qwen","mode":"image2image"}},"text":"两版里的 H3","mode":"image2image"},'
+        '    {"title":"文生图一条","mode":"text2image","texts":{"h3":{"text":"文生图那句","mode":"text2image"}},"text":"文生图那句","mode":"text2image"}'
+        '  ]'
+        '}'
     )
     [System.IO.File]::WriteAllText($seed, ($json -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
     Adb push $seed /data/local/tmp/favorites-seed.json | Out-Null
@@ -179,20 +186,50 @@ Step '常用提示词按服务过滤（模拟器实测）' {
         $ui = Get-Ui
         if (Find-Node $ui '写一句话出图') { break }
     }
-    Require-Texts $ui 'H3 下的常用提示词' @('H3专用', '两版都有')
-    if (Find-Node $ui 'Qwen专用') { throw 'H3 下不该出现只有 Qwen 版的条目' }
-    Shot '01b-favorites-h3'
-    Tap-Node (Find-Node $ui 'Qwen-Image-2.1')
+    # 一、文生图场景只该看见文生图那份清单里的条目。
+    Tap-Node (Find-Node $ui '写一句话出图')
+    Start-Sleep -Seconds 1
+    $textUi = Get-Ui
+    Require-Texts $textUi '文生图场景的常用提示词' @('文生图一条')
+    if (Find-Node $textUi '改图两版') { throw '文生图场景不该出现改图清单里的条目' }
+    Shot '01b-favorites-text-list'
+
+    # 二、切到精修：只该看见改图那两条。
+    Tap-Node (Find-Node $textUi '拿一张图精修')
+    Start-Sleep -Seconds 2
+    $editUi = Get-Ui
+    Require-Texts $editUi '精修场景的常用提示词' @('改图H3版', '改图两版')
+    if (Find-Node $editUi '文生图一条') { throw '精修场景不该出现文生图清单里的条目' }
+
+    # 三、同一份清单里再按服务过滤：切到 Qwen，只剩两版都有的那条。
+    Tap-Node (Find-Node $editUi 'Qwen-Image-2.1')
     Start-Sleep -Seconds 2
     $qwenUi = Get-Ui
-    Require-Texts $qwenUi 'Qwen 下的常用提示词' @('Qwen专用', '两版都有')
-    if (Find-Node $qwenUi 'H3专用') { throw 'Qwen 下不该出现只有 H3 版的条目' }
+    Require-Texts $qwenUi 'Qwen 下的常用提示词' @('改图两版')
+    if (Find-Node $qwenUi '改图H3版') { throw 'Qwen 下不该出现只有 H3 版的条目' }
     Shot '01c-favorites-qwen'
-    # 后面的导出断言按 H3 做，切回来保持这一跑确定。
     Tap-Node (Find-Node $qwenUi 'H3-Image')
     Start-Sleep -Seconds 1
-}
 
+    # 四、管理浮层：两份清单页签各自报数，名单只列当前页签那一份。
+    $h3Ui = Get-Ui
+    Tap-Node (Find-Node $h3Ui '管理')
+    Start-Sleep -Seconds 2
+    $sheet = Get-Ui
+    Require-Texts $sheet '管理浮层的两份清单页签' @('文生图 1/10', '改图 2/10')
+    # 从精修场景打开，落在改图那份：名单里是改图两条，文生图那条不在这份清单里。
+    Require-Texts $sheet '管理浮层的改图清单' @('改图H3版', '改图两版')
+    if (Find-Node $sheet '文生图一条') { throw '改图页签下不该列出文生图清单的条目' }
+    Shot '01d-favorites-manager-edit-tab'
+    Tap-Node (Find-Node $sheet '文生图 1/10')
+    Start-Sleep -Seconds 2
+    $textSheet = Get-Ui
+    Require-Texts $textSheet '管理浮层的文生图清单' @('文生图一条')
+    if (Find-Node $textSheet '改图H3版') { throw '文生图页签下不该列出改图清单的条目' }
+    Shot '01e-favorites-manager-text-tab'
+    Adb shell input keyevent 4 | Out-Null
+    Start-Sleep -Seconds 1
+}
 Step '设置页：服务地址与配置导出 / 导入' {
     $ui = Get-Ui
     Tap-Node (Find-Desc $ui '设置')

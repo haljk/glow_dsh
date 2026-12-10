@@ -85,9 +85,12 @@ class ConfigExchangeTest {
     fun `an export writes both versions and mirrors the h3 one`() {
         val favorite = Favorite(
             "窗台猫",
+            Favorite.MODE_EDIT,
             linkedMapOf(
-                ImageProvider.H3 to FavoriteText("窗台上的橘猫，午后侧光", Favorite.MODE_EDIT),
-                ImageProvider.QWEN to FavoriteText("一只橘猫坐在窗台上，午后阳光", Favorite.MODE_TEXT),
+                // A version handed in with a disagreeing mode cannot cross lists: the entry's
+                // mode is what both mirrors get rewritten to.
+                ImageProvider.H3 to FavoriteText("窗台上的橘猫，午后侧光", Favorite.MODE_TEXT),
+                ImageProvider.QWEN to FavoriteText("一只橘猫坐在窗台上，午后阳光", Favorite.MODE_EDIT),
             ),
         )
 
@@ -100,7 +103,10 @@ class ConfigExchangeTest {
             saved.getJSONObject("texts").getJSONObject("qwen").getString("text"),
         )
         assertEquals("窗台上的橘猫，午后侧光", saved.getString("text"))
-        assertEquals("image2image", saved.getString("mode"))
+        // The entry says which list it is in; each version repeats it as a mirror.
+        assertEquals(Favorite.MODE_EDIT, saved.getString("mode"))
+        assertEquals(Favorite.MODE_EDIT, saved.getJSONObject("texts").getJSONObject("h3").getString("mode"))
+        assertEquals(Favorite.MODE_EDIT, saved.getJSONObject("texts").getJSONObject("qwen").getString("mode"))
     }
 
     @Test
@@ -110,6 +116,7 @@ class ConfigExchangeTest {
             listOf(
                 Favorite(
                     "窗台猫",
+                    Favorite.MODE_EDIT,
                     mapOf(ImageProvider.QWEN to FavoriteText("一只橘猫", Favorite.MODE_EDIT)),
                 ),
             ),
@@ -138,11 +145,13 @@ class ConfigExchangeTest {
         val item = imported.favorites.single()
         assertEquals(2, item.texts.size)
         assertEquals("窗台上的橘猫，午后侧光", item.texts.getValue(ImageProvider.H3).text)
-        assertEquals("image2image", item.texts.getValue(ImageProvider.H3).mode)
         assertEquals("一只橘猫坐在窗台上，午后阳光", item.texts.getValue(ImageProvider.QWEN).text)
         // texts is the real content: the flat mirror in the file does not override it.
         assertEquals("窗台上的橘猫，午后侧光", item.text)
-        assertEquals("image2image", item.mode)
+        // The entry's own mode is the authority — the two versions used to be able to
+        // disagree, and now they cannot: both carry the entry's list.
+        assertEquals(Favorite.MODE_TEXT, item.mode)
+        assertEquals(Favorite.MODE_TEXT, item.texts.getValue(ImageProvider.H3).mode)
     }
 
     @Test
@@ -166,11 +175,12 @@ class ConfigExchangeTest {
         )
 
         assertEquals("真相", imported.favorites.single().text)
-        assertEquals("image2image", imported.favorites.single().mode)
+        // The entry's own mode decides the list, and the version's mirror follows it.
+        assertEquals(Favorite.MODE_TEXT, imported.favorites.single().mode)
 
         val exported = ConfigExchange.export(Settings(), imported.favorites, now = 0L)
         assertEquals("真相", exported.getJSONArray("favorites").getJSONObject(0).getString("text"))
-        assertEquals("image2image", exported.getJSONArray("favorites").getJSONObject(0).getString("mode"))
+        assertEquals(Favorite.MODE_TEXT, exported.getJSONArray("favorites").getJSONObject(0).getString("mode"))
     }
 
     @Test
@@ -347,6 +357,141 @@ class ConfigExchangeTest {
 
         assertEquals("the eleventh and twelfth never enter", 10, imported.favorites.size)
         assertEquals(2, imported.truncated)
+    }
+
+    @Test
+    fun `the cap is ten per list, and each list keeps the file's order`() {
+        // 12 文生图 then 12 改图, interleaved so that a single shared cap would be obvious.
+        val many = (1..12).joinToString(",") { index ->
+            """{"title":"文 $index","text":"文生图第 $index 句","mode":"text2image"},""" +
+                """{"title":"改 $index","text":"改图第 $index 句","mode":"image2image"}"""
+        }
+
+        val imported = ConfigExchange.parse(file(favorites = "[$many]"))
+
+        assertEquals("twenty survive: ten per list", 20, imported.favorites.size)
+        assertEquals("four were past the cap", 4, imported.truncated)
+        assertEquals(10, imported.favorites.count { it.mode == Favorite.MODE_TEXT })
+        assertEquals(10, imported.favorites.count { it.mode == Favorite.MODE_EDIT })
+        // Within a list the file's order is the order.
+        assertEquals(
+            (1..10).map { "文 $it" },
+            imported.favorites.filter { it.mode == Favorite.MODE_TEXT }.map { it.title },
+        )
+        assertEquals(
+            (1..10).map { "改 $it" },
+            imported.favorites.filter { it.mode == Favorite.MODE_EDIT }.map { it.title },
+        )
+    }
+
+    @Test
+    fun `an entry with no list of its own falls back to a version's mode, then to the edit list`() {
+        val imported = ConfigExchange.parse(
+            file(
+                favorites = """
+                    [
+                      {"title":"版本说改图","texts":{"h3":{"text":"那句话","mode":"image2image"}}},
+                      {"title":"版本说文生图","texts":{"qwen":{"text":"另一句","mode":"text2image"}}},
+                      {"title":"谁都没说","texts":{"h3":{"text":"第三句"}}},
+                      {"title":"扁平老条目","text":"没有 mode 的老句子"}
+                    ]
+                """.trimIndent(),
+            ),
+        )
+
+        assertEquals(
+            listOf(Favorite.MODE_EDIT, Favorite.MODE_TEXT, Favorite.MODE_EDIT, Favorite.MODE_EDIT),
+            imported.favorites.map { it.mode },
+        )
+        // Whichever way the list was found, both versions carry it.
+        assertTrue(imported.favorites.all { item -> item.texts.values.all { it.mode == item.mode } })
+    }
+
+    @Test
+    fun `a list value this end does not know is refused and named by position`() {
+        val error = assertThrows(ConfigRejected::class.java) {
+            ConfigExchange.parse(
+                file(
+                    favorites = """
+                        [
+                          {"title":"第一条","text":"有字","mode":"image2image"},
+                          {"title":"第二条","text":"有字","mode":"图片"}
+                        ]
+                    """.trimIndent(),
+                ),
+            )
+        }
+
+        assertTrue(error.message!!, error.message!!.contains("第 2 条"))
+        assertTrue(error.message!!, error.message!!.contains("mode 只能是"))
+        assertTrue(error.message!!, error.message!!.contains("图片"))
+    }
+
+    @Test
+    fun `the same sentence in the two lists is two entries, not a duplicate`() {
+        val imported = ConfigExchange.parse(
+            file(
+                favorites = """
+                    [
+                      {"title":"文生图那条","text":"同一句话","mode":"text2image"},
+                      {"title":"改图那条","text":"同一句话","mode":"image2image"}
+                    ]
+                """.trimIndent(),
+            ),
+        )
+
+        assertEquals("de-duplication only compares inside one list", 2, imported.favorites.size)
+        assertEquals(
+            listOf(Favorite.MODE_TEXT, Favorite.MODE_EDIT),
+            imported.favorites.map { it.mode },
+        )
+    }
+
+    @Test
+    fun `a round trip through the file keeps every entry in its own list`() {
+        val original = listOf(
+            Favorite("同名那条", Favorite.MODE_TEXT, mapOf(ImageProvider.H3 to FavoriteText("文生图那句", Favorite.MODE_TEXT))),
+            Favorite("同名那条", Favorite.MODE_EDIT, mapOf(ImageProvider.H3 to FavoriteText("改图那句", Favorite.MODE_EDIT))),
+            Favorite(
+                "两版那条",
+                Favorite.MODE_EDIT,
+                linkedMapOf(
+                    ImageProvider.H3 to FavoriteText("H3 那句", Favorite.MODE_EDIT),
+                    ImageProvider.QWEN to FavoriteText("Qwen 那句", Favorite.MODE_EDIT),
+                ),
+            ),
+        )
+
+        val exported = ConfigExchange.export(Settings(), original, now = 0L)
+        val back = ConfigExchange.parse(exported).favorites
+
+        assertEquals(3, back.size)
+        assertEquals(listOf(Favorite.MODE_TEXT, Favorite.MODE_EDIT, Favorite.MODE_EDIT), back.map { it.mode })
+        // The same name in both lists survives as two entries, word for word.
+        assertEquals(listOf("同名那条", "同名那条", "两版那条"), back.map { it.title })
+        assertEquals(listOf("文生图那句", "改图那句", "H3 那句"), back.map { it.text })
+        assertEquals(2, back[2].texts.size)
+        assertTrue("both versions keep the entry's list", back.all { item -> item.texts.values.all { it.mode == item.mode } })
+        assertEquals(0, ConfigExchange.parse(exported).truncated)
+    }
+
+    @Test
+    fun `an export caps each list separately`() {
+        val many = (1..12).map { index ->
+            Favorite("文 $index", Favorite.MODE_TEXT, mapOf(ImageProvider.H3 to FavoriteText("文生图第 $index 句", Favorite.MODE_TEXT)))
+        } + (1..12).map { index ->
+            Favorite("改 $index", Favorite.MODE_EDIT, mapOf(ImageProvider.H3 to FavoriteText("改图第 $index 句", Favorite.MODE_EDIT)))
+        }
+
+        val saved = ConfigExchange.export(Settings(), many, now = 0L).getJSONArray("favorites")
+
+        assertEquals("ten per list, twenty in all", 20, saved.length())
+        val modes = (0 until saved.length()).map { saved.getJSONObject(it).getString("mode") }
+        assertEquals(10, modes.count { it == Favorite.MODE_TEXT })
+        assertEquals(10, modes.count { it == Favorite.MODE_EDIT })
+        assertEquals("文 1", saved.getJSONObject(0).getString("title"))
+        assertEquals("文 10", saved.getJSONObject(9).getString("title"))
+        assertEquals("改 1", saved.getJSONObject(10).getString("title"))
     }
 
     @Test

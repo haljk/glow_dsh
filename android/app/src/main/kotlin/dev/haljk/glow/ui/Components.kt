@@ -278,6 +278,16 @@ fun providerLongLabel(provider: String?): String =
     if (ImageProvider.normalise(provider) == ImageProvider.QWEN) "Qwen-Image-2.1" else "H3-Image"
 
 /**
+ * The two prompt lists, said the way the screen says them.
+ *
+ * A saved prompt belongs to one scene's shelf — 文生图 or 改图 — and the app calls that a
+ * 清单 rather than an 出图方式, because it is where the entry lives, not a setting on the
+ * wording. The ids themselves are the ones the config file uses.
+ */
+fun favoriteModeLabel(mode: String?): String =
+    if (Favorite.normaliseMode(mode) == Favorite.MODE_EDIT) "改图" else "文生图"
+
+/**
  * The size to show for a result: what the service said it produced, else what the file measures.
  *
  * `actualSize` is the service's own answer and the PNG header is a measurement of the bytes we
@@ -592,10 +602,12 @@ fun providerCapability(provider: String?): String =
  * sentence into the box. With at most ten entries a wrapping grid shows them all at once,
  * which a horizontal strip cannot: the tenth name is exactly the one you cannot see.
  *
- * Only the versions [provider] can send are listed. An entry is one name with up to two
- * wordings — one per service — and the other service's wording was written for a different
- * model; putting it into the box would send a prompt the selected service never saw. When no
- * entry has this service's version, the panel says so instead of showing an empty gap.
+ * Two filters, and both are needed. [mode] picks the shelf: 文生图 and 改图 are separate
+ * lists, and a 改图 prompt has no business in a text-to-image box. [provider] picks which
+ * wording on each entry: an entry is one name with up to two versions — one per service —
+ * and the other service's wording was written for a different model, so putting it into the
+ * box would send a prompt the selected service never saw. When nothing survives both filters
+ * the panel says why instead of showing an empty gap.
  *
  * Collapsed it shows the first [visibleWhenCollapsed] plus a 「还有 N 条」 chip; expanded shows
  * all of them plus 「收起」. Names only, because five strips of prose cannot be told apart.
@@ -603,14 +615,16 @@ fun providerCapability(provider: String?): String =
 @Composable
 fun FavoritesRow(
     favorites: List<Favorite>,
+    mode: String,
     provider: String,
     onUse: (Favorite) -> Unit,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     visibleWhenCollapsed: Int = 6,
 ) {
-    if (favorites.isEmpty()) return
-    val usable = favorites.filter { it.version(provider) != null }
+    val shelf = favorites.filter { it.mode == Favorite.normaliseMode(mode) }
+    if (shelf.isEmpty()) return
+    val usable = shelf.filter { it.version(provider) != null }
     if (usable.isEmpty()) {
         // Not an error: the list is fine, it just has nothing this service can send. Name the
         // two ways out, because an empty row with no explanation reads as a broken feature.

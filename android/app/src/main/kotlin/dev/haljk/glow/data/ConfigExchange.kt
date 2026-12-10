@@ -14,7 +14,7 @@ class ConfigRejected(message: String) : IllegalArgumentException(message)
 data class ImportedConfig(
     val settings: Settings,
     val favorites: List<Favorite>,
-    /** Entries past the ten-item cap, dropped before validation. Zero when nothing was cut. */
+    /** Entries past the ten-per-list cap, dropped before validation. Zero when nothing was cut. */
     val truncated: Int,
     val exportedAt: String,
     val source: String,
@@ -86,14 +86,17 @@ object ConfigExchange {
         put(
             "favorites",
             JSONArray().apply {
-                favorites.take(FavoriteStore.MAX)
-                    .mapNotNull { exportFavorite(it) }
+                // Ten per list, 文生图 and 改图 counted separately, each in file order.
+                FavoriteStore.trimPerList(favorites.mapNotNull { exportFavorite(it) })
                     .forEach { favorite ->
                         put(
                             JSONObject()
                                 .put("title", favorite.title)
+                                // Which of the two lists this entry belongs to. Authoritative:
+                                // the versions' own modes below are mirrors of it.
+                                .put("mode", favorite.mode)
                                 // The real content: one entry per service, each with its own
-                                // wording and its own mode.
+                                // wording.
                                 .put(
                                     "texts",
                                     JSONObject().apply {
@@ -101,15 +104,16 @@ object ConfigExchange {
                                             val version = favorite.texts[provider] ?: continue
                                             put(
                                                 provider,
-                                                JSONObject().put("text", version.text).put("mode", version.mode),
+                                                JSONObject()
+                                                    .put("text", version.text)
+                                                    .put("mode", favorite.mode),
                                             )
                                         }
                                     },
                                 )
-                                // Mirrors for readers that only know the flat fields: the h3
+                                // Mirror for readers that only know the flat fields: the h3
                                 // version when there is one, otherwise the qwen version.
-                                .put("text", favorite.text)
-                                .put("mode", favorite.mode),
+                                .put("text", favorite.text),
                         )
                     }
             },
@@ -119,15 +123,15 @@ object ConfigExchange {
     /**
      * One saved prompt as the file keeps it.
      *
-     * Only usable versions are written and the mirrors are recomputed from them, so a file
+     * Only usable versions are written and every mirror is recomputed from them, so a file
      * this end exports can never disagree with itself. An entry saved before names existed
      * still has to travel: the file's rule is "every prompt has a name", so its own first
      * words become the name — the wording itself is not touched.
      */
     private fun exportFavorite(favorite: Favorite): Favorite? {
-        val shaped = Favorite.shaped(favorite.title, favorite.texts) ?: return null
+        val shaped = Favorite.shaped(favorite.title, favorite.mode, favorite.texts) ?: return null
         val title = shaped.title.ifEmpty { prefix(shaped.text, FavoriteStore.MAX_TITLE) }
-        return Favorite(title, shaped.texts)
+        return Favorite(title, shaped.mode, shaped.texts)
     }
 
     /** First [limit] characters, counted the way the file counts them (one emoji is one). */
@@ -197,23 +201,40 @@ object ConfigExchange {
             throw ConfigRejected("常用提示词（favorites）应为列表（收到 ${describe(favoritesNode)}）")
         }
 
-        // Truncate before validating: an eleventh entry that is wrong must not sink the file.
-        val kept = minOf(favoritesNode.length(), FavoriteStore.MAX)
-        val truncated = favoritesNode.length() - kept
+        // The cap is **per list**, so which entries survive has to be settled before anything
+        // is validated: an eleventh 文生图 entry that is wrong must not sink the whole file.
+        // A file that names neither a known list nor a known version mode is not counted as
+        // "past the cap" — it goes straight to validation, where it is refused by position.
+        val taken = BooleanArray(favoritesNode.length())
+        val perList = HashMap<String, Int>()
+        var truncated = 0
+        for (index in 0 until favoritesNode.length()) {
+            val entry = favoritesNode.optJSONObject(index)
+            val list = entry?.let { tentativeMode(it) }
+            if (list == null) {
+                taken[index] = true
+                continue
+            }
+            val used = perList[list] ?: 0
+            if (used >= FavoriteStore.MAX) {
+                truncated += 1
+            } else {
+                perList[list] = used + 1
+                taken[index] = true
+            }
+        }
+
         val items = mutableListOf<Favorite>()
-        for (index in 0 until kept) {
+        for (index in 0 until favoritesNode.length()) {
+            if (!taken[index]) continue
             val entry = favoritesNode.optJSONObject(index)
                 ?: throw ConfigRejected("第 ${index + 1} 条常用提示词应为对象（收到 ${describe(favoritesNode.opt(index))}）")
             val where = "第 ${index + 1} 条常用提示词"
-            val title = entry.optString("title", "").trim()
-            if (title.isEmpty()) throw ConfigRejected("$where 没有名字（title）")
-            if (FavoriteStore.countChars(title) > FavoriteStore.MAX_TITLE) {
-                throw ConfigRejected("$where 的名字最多 ${FavoriteStore.MAX_TITLE} 个字")
-            }
-            val favorite = Favorite(title, readVersions(entry, where))
-            // The same words arriving twice are the same favourite; the first one wins.
+            val favorite = readFavorite(entry, where)
+            // The same words arriving twice are the same favourite, but **only inside one
+            // list**: the same sentence in 文生图 and in 改图 is two entries, not one.
             // The words compared are the mirror — the sentence the user actually sees.
-            if (items.any { it.text == favorite.text }) continue
+            if (items.any { it.mode == favorite.mode && it.text == favorite.text }) continue
             items.add(favorite)
         }
 
@@ -224,6 +245,72 @@ object ConfigExchange {
             exportedAt = readString(root, "exportedAt"),
             source = readString(root, "source"),
         )
+    }
+
+    /**
+     * Which list an entry belongs to, read without validating anything.
+     *
+     * Enough to count how many entries each list would take, so entries past the cap can be
+     * dropped before validation. `null` means "cannot tell, so it must be validated": the
+     * entry is not a JSON object, or it states a `mode` this end does not know — that one is
+     * refused by position rather than quietly counted as truncated.
+     *
+     * Order, matching the contract: the entry's own `mode`, then the first version that
+     * carries one, then 改图 (where everything written before the two lists belongs).
+     */
+    private fun tentativeMode(entry: JSONObject): String? {
+        if (entry.has("mode") && entry.opt("mode") != null) {
+            val raw = entry.opt("mode") as? String ?: return null
+            return raw.trim().takeIf { Favorite.isMode(it) }
+        }
+        val texts = entry.opt("texts") as? JSONObject ?: return Favorite.MODE_EDIT
+        for (provider in Favorite.PROVIDERS) {
+            val node = texts.optJSONObject(provider) ?: continue
+            val raw = node.opt("mode") as? String ?: continue
+            val value = raw.trim()
+            if (Favorite.isMode(value)) return value
+        }
+        return Favorite.MODE_EDIT
+    }
+
+    /**
+     * One entry, validated: name, wording, and the list it belongs to.
+     *
+     * The entry's `mode` is the authority. When it is absent, the first version's mode stands
+     * in — only so old files are recognised — and when neither says anything it is 改图. Both
+     * versions then carry that one list as their mirror, because a single prompt cannot be on
+     * two shelves even if the file it came from used to say so.
+     */
+    private fun readFavorite(entry: JSONObject, where: String): Favorite {
+        val title = entry.optString("title", "").trim()
+        if (title.isEmpty()) throw ConfigRejected("$where 没有名字（title）")
+        if (FavoriteStore.countChars(title) > FavoriteStore.MAX_TITLE) {
+            throw ConfigRejected("$where 的名字最多 ${FavoriteStore.MAX_TITLE} 个字")
+        }
+        val versions = readVersions(entry, where)
+        val mode = readList(entry, where, versions)
+        return Favorite(title, mode, versions.mapValues { FavoriteText(it.value.text, mode) })
+    }
+
+    /**
+     * The list this entry goes into: its own `mode` → a version's `mode` → 改图.
+     *
+     * An unknown value is refused and named, not read as 改图: the user would find the prompt
+     * on the wrong shelf and only notice from the panel. Absence is different — that file
+     * predates the two lists, and 改图 is where the desktop puts it too.
+     */
+    private fun readList(entry: JSONObject, where: String, versions: Map<String, FavoriteText>): String {
+        if (entry.has("mode") && entry.opt("mode") != null) {
+            val raw = entry.opt("mode")
+            val value = (raw as? String)?.trim()
+            if (value == null || !Favorite.isMode(value)) {
+                throw ConfigRejected(
+                    "$where 的 mode 只能是 ${Favorite.MODE_TEXT} 或 ${Favorite.MODE_EDIT}（收到 ${describe(raw)}）",
+                )
+            }
+            return value
+        }
+        return versions.values.firstNotNullOfOrNull { it.mode.takeIf(Favorite::isMode) } ?: Favorite.MODE_EDIT
     }
 
     /**
@@ -284,7 +371,9 @@ object ConfigExchange {
             val what = if (label.isEmpty()) "$where 的 mode" else "$where 的 $label 文案的 mode"
             throw ConfigRejected("$what 只能是 ${Favorite.MODE_TEXT} 或 ${Favorite.MODE_EDIT}（收到 \"$chosen\"）")
         }
-        return FavoriteText(body, if (chosen.isEmpty()) Favorite.MODE_TEXT else chosen)
+        // No mode stated stays empty rather than defaulting here: the entry's list is
+        // resolved afterwards, and "not stated" is what lets an old version's mode stand in.
+        return FavoriteText(body, chosen)
     }
 
     private fun readMode(node: JSONObject): String {

@@ -1,7 +1,7 @@
-﻿# Third pass: archive, the save-feedback pair, and the two dark-mode surfaces.
+# Third pass: archive, the save-feedback pair, and the two dark-mode surfaces.
 
 $ErrorActionPreference = 'Continue'
-$adb = 'C:\Android\Sdk\platform-tools\adb.exe'
+$adb = 'D:\JKWorkSpace\android-test\sdk\platform-tools\adb.exe'
 $out = 'C:\glow-build\uishots'
 
 function Dump {

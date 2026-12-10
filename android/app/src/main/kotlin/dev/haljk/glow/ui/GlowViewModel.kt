@@ -713,7 +713,7 @@ class GlowViewModel(
             favorites = favoriteStore.load()
             post("配置已导入：出图设置与 ${favorites.size} 条常用提示词")
             if (config.truncated > 0) {
-                post("其余 ${config.truncated} 条常用提示词没有进来（最多 ${FavoriteStore.MAX} 条）")
+                post("其余 ${config.truncated} 条常用提示词没有进来（每份清单最多 ${FavoriteStore.MAX} 条）")
             }
         } catch (error: Exception) {
             runCatching { settings = settingsStore.save(previousSettings) }
@@ -878,13 +878,39 @@ class GlowViewModel(
     // ------------------------------------------------------------- favorites
 
     /**
-     * The mode the panel is in, said the way a saved prompt says it.
+     * The list the workbench is writing into, said the way a saved prompt says it.
      *
-     * 精修 needs a picture under the sentence and 文生图 does not, so a version remembers which
-     * one it was written for; the two ids are the ones the config file uses.
+     * Since 2.4 the prompts live on two separate shelves — 文生图 and 改图 — and a session
+     * belongs to exactly one of them: what the panel lists and what 存为常用 saves are both
+     * from this list. The ids are the ones the config file uses.
      */
-    private fun currentFavoriteMode(): String =
-        if (scenario == Scenario.RETOUCH) Favorite.MODE_EDIT else Favorite.MODE_TEXT
+    val currentFavoriteMode: String
+        get() = if (scenario == Scenario.RETOUCH) Favorite.MODE_EDIT else Favorite.MODE_TEXT
+
+    /**
+     * Which list the manager is arranging.
+     *
+     * Deliberately *not* [currentFavoriteMode]: the sheet opens on the session's own list (the
+     * screen sets it when it opens), and looking at the other shelf must not switch the
+     * session, clear the draft or restart anything. Switching tabs changes exactly one thing —
+     * which entries are listed and which of them is selected.
+     */
+    var favoriteManagerMode by mutableStateOf(currentFavoriteMode)
+        private set
+
+    fun selectFavoriteManagerMode(mode: String) {
+        favoriteManagerMode = Favorite.normaliseMode(mode)
+    }
+
+    /**
+     * How many entries [mode]'s list holds.
+     *
+     * Counted per list, because that is what the cap enforces: a full 文生图 shelf leaves the
+     * 改图 one free. Counted from memory rather than the file so a panel title can ask
+     * during composition without touching the disk.
+     */
+    fun favoriteCount(mode: String = currentFavoriteMode): Int =
+        favorites.count { it.mode == Favorite.normaliseMode(mode) }
 
     /**
      * Whether the workbench should open the "name this prompt" dialog.
@@ -904,13 +930,14 @@ class GlowViewModel(
      * Keep the sentence in the box as the selected service's version of [title].
      *
      * One entry, one version per service: saving the H3 wording and then the Qwen one under
-     * the same name leaves a single entry with two versions, not two half-prompts. The mode
-     * saved is the one the panel is in, so a 精修 sentence comes back as a 精修 sentence.
+     * the same name leaves a single entry with two versions, not two half-prompts. The list
+     * saved into is the session's own ([currentFavoriteMode]), so a 文生图 sentence lands on
+     * the 文生图 shelf and comes back only there.
      */
     fun saveFavorite(
         title: String,
         provider: String = settings.provider,
-        mode: String = currentFavoriteMode(),
+        mode: String = currentFavoriteMode,
     ) {
         val result = favoriteStore.save(title = title, text = prompt, mode = mode, provider = provider)
         favorites = result.items
@@ -918,33 +945,50 @@ class GlowViewModel(
     }
 
     /**
-     * Rename one entry; both versions travel with the new name.
+     * Rename one entry; its list and both versions travel with the new name.
      *
      * Renaming is not saving: the wording is untouched, and the message says so rather than
-     * claiming a prompt was kept.
+     * claiming a prompt was kept. Two entries of one list may not share a name — the store
+     * refuses that as [FavoriteSave.TITLE_IN_USE] and nothing is written — while the same
+     * name on the *other* shelf is no collision at all.
+     *
+     * [inMode] is **not** the version's 出图方式 (that one is gone: a version belongs to its
+     * entry's list). It only picks the entry when the same title sits in both lists, which is
+     * exactly what a manager looking at one tab has in hand.
      */
-    fun renameFavorite(title: String, newTitle: String) {
-        val result = favoriteStore.rename(title, newTitle)
+    fun renameFavorite(title: String, newTitle: String, inMode: String? = null) {
+        val result = favoriteStore.rename(title, newTitle, inMode)
         favorites = result.items
         post(favoriteMessage(result.outcome))
     }
 
-    /** Replace one service's wording on an entry, leaving the other service's version alone. */
-    fun saveFavoriteVersion(title: String, provider: String, text: String, mode: String) {
-        val result = favoriteStore.updateVersion(title, provider, text, mode)
+    /**
+     * Replace one service's wording on an entry, leaving the other service's version alone.
+     *
+     * No list argument for the wording itself: the entry's list decides, and the mirror on
+     * the version follows it. [inMode] picks the entry when the same title is on both shelves.
+     */
+    fun saveFavoriteVersion(
+        title: String,
+        provider: String,
+        text: String,
+        inMode: String? = null,
+    ) {
+        val result = favoriteStore.updateVersion(title, provider, text, inMode = inMode)
         favorites = result.items
         post(favoriteMessage(result.outcome, provider))
     }
 
     /** Remove one service's version; the store refuses the last one and says why. */
-    fun removeFavoriteVersion(title: String, provider: String) {
-        val result = favoriteStore.removeVersion(title, provider)
+    fun removeFavoriteVersion(title: String, provider: String, inMode: String? = null) {
+        val result = favoriteStore.removeVersion(title, provider, inMode)
         favorites = result.items
         post(favoriteMessage(result.outcome, provider))
     }
 
+    /** Delete one whole entry — the one on this entry's own shelf, not a namesake elsewhere. */
     fun removeFavorite(favorite: Favorite) {
-        favorites = favoriteStore.remove(favorite.text)
+        favorites = favoriteStore.remove(favorite.text, favorite.mode)
         post("已删除「${favorite.displayTitle}」")
     }
 
@@ -962,7 +1006,8 @@ class GlowViewModel(
             FavoriteSave.RENAMED -> "已给这条补上名字"
             FavoriteSave.REMOVED -> "已删掉 ${providerLongLabel(provider)} 那一版"
             FavoriteSave.ALREADY -> "这条已经在常用里了"
-            FavoriteSave.FULL -> "常用提示词最多 ${FavoriteStore.MAX} 条，先删一条"
+            // The cap is per list: 10 文生图 and 10 改图, so a full shelf is not "the app is full".
+            FavoriteSave.FULL -> "这份清单最多 ${FavoriteStore.MAX} 条，先删一条"
             FavoriteSave.NO_TITLE -> "给它起个名字再存，最多 ${FavoriteStore.MAX_TITLE} 字"
             FavoriteSave.TITLE_TOO_LONG -> "名字最多 ${FavoriteStore.MAX_TITLE} 字"
             FavoriteSave.TEXT_TOO_LONG -> "原话最多 ${FavoriteStore.MAX_TEXT} 字"
@@ -970,6 +1015,8 @@ class GlowViewModel(
             FavoriteSave.MISSING -> "这条已经不在了，重新打开常用提示词再试"
             FavoriteSave.VERSION_MISSING -> "这条没有 ${providerLongLabel(provider)} 版，没东西可删"
             FavoriteSave.LAST_VERSION -> "只剩这一版了：要删就删整条"
+            // 2.4.0 起：名字在同一份清单里不许重（另一份清单里同名不算冲突）
+            FavoriteSave.TITLE_IN_USE -> "这份清单里已经有一条叫这个名字的了，换一个名字"
         }
 
     /**
@@ -977,9 +1024,10 @@ class GlowViewModel(
      *
      * The version is the point: an entry written for Qwen and an entry written for H3 are two
      * different sentences for two different models, and the panel lists only the one this
-     * service can send. The mode travels with it — a sentence written for 精修 needs a picture
-     * under it — so the panel switches to that scenario instead of dropping it into a
-     * text-to-image box.
+     * service can send. The **entry's** list is what decides the session — a sentence kept on
+     * the 改图 shelf needs a picture under it — so the panel switches to that scenario instead
+     * of dropping it into a text-to-image box. The list is read from the entry, never from a
+     * version: a version's own mode is only a mirror of it.
      */
     fun useFavorite(favorite: Favorite) {
         val provider = settings.provider
@@ -988,7 +1036,7 @@ class GlowViewModel(
             post("这一条没有 ${providerLongLabel(provider)} 版：切到另一个服务用，或在管理里补一份")
             return
         }
-        scenario = if (version.mode == Favorite.MODE_EDIT) Scenario.RETOUCH else Scenario.TEXT
+        scenario = if (favorite.mode == Favorite.MODE_EDIT) Scenario.RETOUCH else Scenario.TEXT
         // The five boxes replace the sentence field, so a sentence filled in behind them would
         // look as if nothing had happened.
         if (scenario == Scenario.TEXT) useTemplate = false
@@ -996,19 +1044,26 @@ class GlowViewModel(
     }
 
     /**
-     * Move one saved prompt to another position and keep that order on disk.
+     * Put one list in the order it now has on screen, and keep that order on disk.
+     *
+     * The two lists are two shelves, not one sequence: moving a row past the end of its own
+     * list must not drag the other shelf's entries along. So the screen hands over the whole
+     * order of the list it is looking at, and each of those entries is re-placed into the
+     * slots that list already held — the other list's entries keep their positions exactly.
      *
      * The order is the file: [FavoriteStore] writes the list as it stands, so what the user
      * arranges is exactly what they get back next launch — no second place to disagree with.
      */
-    fun moveFavorite(from: Int, to: Int) {
-        if (from == to) return
-        val list = favorites.toMutableList()
-        if (from !in list.indices || to !in list.indices) return
-        val moved = list.removeAt(from)
-        list.add(to, moved)
-        favorites = list
-        favoriteStore.replaceAll(list)
+    fun reorderFavorites(mode: String, ordered: List<Favorite>) {
+        val list = Favorite.normaliseMode(mode)
+        val wanted = ordered.filter { it.mode == list }
+        val current = favorites.filter { it.mode == list }
+        // A stale screen (one entry deleted meanwhile) must not shorten the list by accident.
+        if (wanted.size != current.size || wanted.isEmpty() || wanted == current) return
+        val queue = ArrayDeque(wanted)
+        val next = favorites.map { item -> if (item.mode == list) queue.removeFirst() else item }
+        favorites = next
+        favoriteStore.replaceAll(next)
     }
 
     /**

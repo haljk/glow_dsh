@@ -1,10 +1,10 @@
-﻿# Capture the redesigned surfaces for the aesthetic review.
+# Capture the redesigned surfaces for the aesthetic review.
 #
 # Selectors follow the new copy: the size grid is gone, so screens are reached by the
 # labels that exist now (输出, 全部 ›, 扫码配对, 高级).
 
 $ErrorActionPreference = 'Continue'
-$adb = 'C:\Android\Sdk\platform-tools\adb.exe'
+$adb = 'D:\JKWorkSpace\android-test\sdk\platform-tools\adb.exe'
 $out = 'C:\glow-build\final'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 

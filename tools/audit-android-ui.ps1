@@ -16,7 +16,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$adb = 'C:\Android\Sdk\platform-tools\adb.exe'
+$adb = 'D:\JKWorkSpace\android-test\sdk\platform-tools\adb.exe'
 $pkg = 'dev.haljk.glow'
 $density = 420.0            # xxhdpi on this AVD
 $dp = { param($px) [math]::Round($px / ($density / 160.0), 1) }

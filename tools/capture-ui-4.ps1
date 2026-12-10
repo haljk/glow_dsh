@@ -1,11 +1,11 @@
-﻿# Fourth pass: the two reference scenarios and the job banner.
+# Fourth pass: the two reference scenarios and the job banner.
 #
 # Every step asserts what the screen should show before the shutter, because pass 1
 # produced screenshots of the wrong state: a tap that misses leaves a valid PNG of the
 # previous screen, and nothing in the file name reveals it.
 
 $ErrorActionPreference = 'Continue'
-$adb = 'C:\Android\Sdk\platform-tools\adb.exe'
+$adb = 'D:\JKWorkSpace\android-test\sdk\platform-tools\adb.exe'
 $out = 'C:\glow-build\uishots'
 
 function Dump {

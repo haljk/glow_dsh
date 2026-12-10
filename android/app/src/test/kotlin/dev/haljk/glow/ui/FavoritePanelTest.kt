@@ -26,9 +26,11 @@ import org.robolectric.annotation.Config
  * to happen — it was the smaller of two targets, four dp from the one people actually want —
  * so the panel is a plain "put this sentence in the box" list.
  *
- * Since 2.3 an entry is one name with a version per service. The panel lists only the versions
- * the selected service can send, fills that version's wording, and takes the 出图方式 from the
- * same version: a sentence written for 精修 needs a picture under it.
+ * Two filters, and both are the point: the **scene** picks the shelf (文生图 / 改图) and the
+ * **service** picks which wording of each entry. A 改图 prompt never shows up in a
+ * text-to-image session, and an entry with no version for the selected service is not
+ * offered at all. Since 2.4 an entry's scene comes from the entry itself, not from a mode
+ * stored on each version.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
@@ -46,12 +48,21 @@ class FavoritePanelTest {
         SettingsStore(dir()).save(Settings(imageProvider = provider))
     }
 
+    /** [count] entries in the 文生图 list — the session's own shelf by default. */
     private fun seed(count: Int) {
         val store = store()
         store.replaceAll(emptyList())
         (1..count).forEach {
             store.save(title = "名字$it", text = "第 $it 句原话", provider = ImageProvider.H3)
         }
+    }
+
+    /** One entry on each shelf, so a screen can be checked for the one it must not show. */
+    private fun seedBoth() {
+        val store = store()
+        store.replaceAll(emptyList())
+        store.save(title = "文生图那条", text = "写一句话", provider = ImageProvider.H3)
+        store.save(title = "改图那条", text = "改这张图", mode = Favorite.MODE_EDIT, provider = ImageProvider.H3)
     }
 
     private fun launch(): GlowViewModel {
@@ -99,6 +110,36 @@ class FavoritePanelTest {
         assertTrue("the saved words land in the editor", vm.prompt == "第 2 句原话")
     }
 
+    // ---------------------------------------------------- the scene's own shelf
+
+    @Test
+    fun `改图 entries are not offered in the 文生图 scene and vice versa`() {
+        seedBoth()
+        val vm = launch()
+
+        compose.onNodeWithText("文生图那条").assertExists()
+        // A prompt kept for the other scene has no business in this box: a 改图 sentence
+        // needs a picture under it, and a 文生图 one would go out to a different model.
+        compose.onNodeWithText("改图那条").assertDoesNotExist()
+
+        vm.scenario = Scenario.RETOUCH
+        compose.waitForIdle()
+
+        compose.onNodeWithText("改图那条").assertExists()
+        compose.onNodeWithText("文生图那条").assertDoesNotExist()
+    }
+
+    @Test
+    fun `存为常用 counts this list, not every saved prompt`() {
+        seedBoth()
+        launch()
+
+        // Two entries on disk, one on this shelf: the cap is ten per list, so the number has
+        // to be the shelf's or the 文生图 list would look half full for no reason.
+        compose.onNodeWithText("存为常用（1/10）").assertExists()
+        assertTrue(store().load().size == 2)
+    }
+
     // ------------------------------------------------- the version this service can send
 
     @Test
@@ -119,19 +160,23 @@ class FavoritePanelTest {
     }
 
     @Test
-    fun `tapping a name fills that service's wording and switches to its mode`() {
+    fun `tapping a name fills that service's wording in its own scene`() {
         val store = store()
         store.replaceAll(emptyList())
-        store.save(title = "窗台猫", text = "H3 那句", mode = Favorite.MODE_TEXT, provider = ImageProvider.H3)
-        store.save(title = "窗台猫", text = "Qwen 那句", mode = Favorite.MODE_EDIT, provider = ImageProvider.QWEN)
+        store.save(title = "把背景换掉", text = "H3 那句换背景", mode = Favorite.MODE_EDIT, provider = ImageProvider.H3)
+        store.save(title = "把背景换掉", text = "Qwen 那句换背景", mode = Favorite.MODE_EDIT, provider = ImageProvider.QWEN)
         chooseService(ImageProvider.QWEN)
 
         val vm = launch()
-        compose.onNodeWithText("窗台猫").performClick()
+        vm.scenario = Scenario.RETOUCH
         compose.waitForIdle()
 
-        assertEquals("Qwen 那句", vm.prompt)
-        // The mode travels with the version, or a 精修 sentence would land in a 文生图 box.
+        compose.onNodeWithText("把背景换掉").performClick()
+        compose.waitForIdle()
+
+        // One entry, two wordings: the selected service's one goes into the box, and the
+        // entry's own list keeps the 精修 scene — it is not re-derived from the version.
+        assertEquals("Qwen 那句换背景", vm.prompt)
         assertEquals(Scenario.RETOUCH, vm.scenario)
     }
 
@@ -161,7 +206,9 @@ class FavoritePanelTest {
         val saved = store().load().single()
         assertEquals("雨后的旧书店", saved.version(ImageProvider.QWEN)?.text)
         assertNull("the other service's version is not written as a side effect", saved.version(ImageProvider.H3))
-        assertEquals("出图方式 follows the panel", Favorite.MODE_TEXT, saved.version(ImageProvider.QWEN)?.mode)
+        // The list follows the session; the version's mode is only its mirror.
+        assertEquals(Favorite.MODE_TEXT, saved.mode)
+        assertEquals(Favorite.MODE_TEXT, saved.version(ImageProvider.QWEN)?.mode)
     }
 
     @Test
@@ -183,7 +230,7 @@ class FavoritePanelTest {
     }
 
     @Test
-    fun `a 精修 sentence is saved with the 精修 mode`() {
+    fun `a 精修 sentence is saved into the 改图 list`() {
         val vm = GlowViewModel(RuntimeEnvironment.getApplication())
         vm.scenario = Scenario.RETOUCH
         vm.prompt = "把背景换成海边日落"
@@ -191,6 +238,11 @@ class FavoritePanelTest {
         vm.saveFavorite("海边")
 
         val saved = store().load().single()
+        // Belonging lives on the entry now: putting the 改图 sentence on the 文生图 shelf
+        // would file it where nobody would look for it.
+        assertEquals(Favorite.MODE_EDIT, saved.mode)
         assertEquals(Favorite.MODE_EDIT, saved.version(ImageProvider.H3)?.mode)
+        assertEquals(1, vm.favoriteCount(Favorite.MODE_EDIT))
+        assertEquals(0, vm.favoriteCount(Favorite.MODE_TEXT))
     }
 }
