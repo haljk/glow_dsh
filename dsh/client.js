@@ -1182,7 +1182,8 @@ cursor: pointer; font: inherit; font-size: 13px;
    列撑成 248px，右栏跟着往外挤，最后正文和保存键一起被浮层右边裁掉。 */
 .mw-favlist, .mw-favedit { box-sizing: border-box; min-width: 0; min-height: 0;
   display: flex; flex-direction: column; gap: 8px; }
-.mw-favlist { padding: 8px; gap: 6px; border-radius: 14px;
+/* 上内边距比左右大一档：第一颗「＋ 新增一条」贴着圆角太近，看着像被切过。 */
+.mw-favlist { padding: 14px 10px 10px; gap: 8px; border-radius: 14px;
   background: var(--mw-surface-2); }
 /* 清单页签：文生图 N/10 · 改图 N/10。选中不只靠颜色：实心底 + 一道品牌色底线。 */
 .mw-favmodes { display: flex; gap: 2px; padding: 3px; border-radius: 11px;
@@ -1350,8 +1351,9 @@ cursor: pointer; font: inherit; font-size: 13px;
 /* 保存固定在右栏底部；删除这条是左下角的文字按钮，和保存分开 */
 /* 这里不再画一条分隔线：下面还有一条底部状态行，两根线贴在一起显得碎。
    靠间距分组，只让最下面那条线把「操作」和「完成」分开。 */
+/* 下内边距留够：保存键下面紧接着就是底部分隔线，贴太近像粘在一起。 */
 .mw-faveditops { flex: none; margin-top: auto; display: flex; align-items: center;
-  gap: 12px; padding-top: 14px; }
+  gap: 12px; padding: 12px 0 16px; }
 .mw-faveditops .mw-favlink { margin-inline-end: auto; flex: none; }
 /* 保存只有一颗，且不铺满整行：铺满之后它会和底部的「完成」叠成两条白板 */
 /* .mw-btn.primary 默认是「整行通栏 + 大圆角」的发车主按钮；这里要的是一颗
@@ -1412,13 +1414,12 @@ cursor: pointer; font: inherit; font-size: 13px;
 /* 左右分栏的浮层（管理常用提示词）比一般浮层宽一点，窄屏仍旧收进可视区 */
 /* 分栏浮层：定死高度、由内部分区滚动。只给 max-height 的话，内容一多整块
    就跟到窗口外去，底部那两行永远在屏幕下方看不见的地方。 */
-/* 浮层按「贴着上沿、高度封顶」摆，不按垂直居中摆：
-   插件跑在侧栏里，可视区往往比文档自身矮，居中的浮层上下两头都会被裁
-   （标题被切掉半个、底部按钮压在边上）。从上沿往下排，高度封顶，就一定看得到两头。
-   同时裁掉溢出：子元素再多也不许画到圆角外面。 */
+/* 居中摆放（和其他浮层一致），高度封顶。两件事必须同时成立：
+   ① 整块不超过可视区，否则浏览器会把 dialog 当成滚动容器、一聚焦就把它滚上去，
+      标题被推出圆角外面；② 子元素不许画到圆角外面，所以裁掉溢出。 */
 .mw-dlg.wide { max-width: min(860px, calc(100vw - 48px));
   height: min(720px, calc(100dvh - 40px)); max-height: calc(100dvh - 40px);
-  margin-block: 20px auto; overflow: hidden; }
+  margin: auto; overflow: hidden; }
 .mw-dlg::backdrop { background: color-mix(in oklab, Canvas 72%, transparent);
   overflow: hidden; overscroll-behavior: contain; }
 .mw-dlg:modal { overscroll-behavior: contain; }
