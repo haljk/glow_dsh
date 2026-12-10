@@ -1371,7 +1371,7 @@ cursor: pointer; font: inherit; font-size: 13px;
    里面的列再各自滚，浮层永远不会高过窗口。 */
 .mw-favshell { box-sizing: border-box; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
   min-height: 0; height: 100%; }
-.mw-favheadbar { padding: 14px 24px 10px; border-bottom: 1px solid var(--mw-hair);
+.mw-favheadbar { padding: 18px 24px 12px; border-bottom: 1px solid var(--mw-hair);
   gap: 12px; }
 .mw-favheadbar .mw-dlgtitle { font-size: 18px; letter-spacing: 0; }
 .mw-favheadbar .mw-favmodes { margin-inline-start: auto; }
@@ -1382,7 +1382,7 @@ cursor: pointer; font: inherit; font-size: 13px;
   background: var(--mw-surface-3) !important; }
 .mw-favtop { padding: 0 24px 6px; }
 .mw-favfoot { align-items: center; gap: 12px; border-top: 1px solid var(--mw-hair);
-  padding-inline: 24px; }
+  padding: 12px 24px 14px; }
 /* 完成是次要按钮：尺寸随内容、靠右，不和保存抢 */
 .mw-dlgfoot.mw-favfoot .mw-btn { flex: none; width: auto; min-width: 84px;
   padding: 7px 18px; border-radius: 10px; }
@@ -1412,8 +1412,13 @@ cursor: pointer; font: inherit; font-size: 13px;
 /* 左右分栏的浮层（管理常用提示词）比一般浮层宽一点，窄屏仍旧收进可视区 */
 /* 分栏浮层：定死高度、由内部分区滚动。只给 max-height 的话，内容一多整块
    就跟到窗口外去，底部那两行永远在屏幕下方看不见的地方。 */
+/* 浮层按「贴着上沿、高度封顶」摆，不按垂直居中摆：
+   插件跑在侧栏里，可视区往往比文档自身矮，居中的浮层上下两头都会被裁
+   （标题被切掉半个、底部按钮压在边上）。从上沿往下排，高度封顶，就一定看得到两头。
+   同时裁掉溢出：子元素再多也不许画到圆角外面。 */
 .mw-dlg.wide { max-width: min(860px, calc(100vw - 48px));
-  height: min(84vh, 760px); max-height: calc(100dvh - 32px); }
+  height: min(720px, calc(100dvh - 40px)); max-height: calc(100dvh - 40px);
+  margin-block: 20px auto; overflow: hidden; }
 .mw-dlg::backdrop { background: color-mix(in oklab, Canvas 72%, transparent);
   overflow: hidden; overscroll-behavior: contain; }
 .mw-dlg:modal { overscroll-behavior: contain; }
