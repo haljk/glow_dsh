@@ -1171,10 +1171,14 @@ cursor: pointer; font: inherit; font-size: 13px;
    右边编辑选中的那条。分栏靠**一块低一档的底色**，不靠两条边线叠着；
    整块只有一处要用重色：右栏那颗保存。按钮再多一颗同样的实心底，
    在深色主题里就是两块白板叠在一起。 */
-.mw-favsplit { display: grid; grid-template-columns: minmax(0, 236px) minmax(0, 1fr);
-  align-items: stretch; gap: 12px; flex: 1 1 auto; min-height: 0; }
-.mw-favlist, .mw-favedit { min-width: 0; min-height: 0; display: flex;
-  flex-direction: column; gap: 8px; }
+/* 分栏只有一处尺寸来源：网格行。浮层高度由 .mw-favshell 定死，
+   两栏在这个高度里各占一列、各自内部滚，整块不再跟着内容长高。 */
+.mw-favsplit { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 232px) minmax(0, 1fr);
+  align-items: stretch; gap: 12px; min-height: 0; }
+/* box-sizing 必须写：插件里没有全局 border-box，左栏那 8px 内边距会把 232px 的
+   列撑成 248px，右栏跟着往外挤，最后正文和保存键一起被浮层右边裁掉。 */
+.mw-favlist, .mw-favedit { box-sizing: border-box; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; gap: 8px; }
 .mw-favlist { padding: 8px; gap: 6px; border-radius: 14px;
   background: var(--mw-surface-2); }
 /* 清单页签：文生图 N/10 · 改图 N/10。选中不只靠颜色：实心底 + 一道品牌色底线。 */
@@ -1210,9 +1214,11 @@ cursor: pointer; font: inherit; font-size: 13px;
 .mw-favaddicon { font-size: 12px; line-height: 1; }
 /* 列表自己滚，不把整个浮层撑长；给滚动条留好位置，免得它一出现就挤窄一列。
    position: relative 是拖拽要的：落点按条目的 offsetTop 算，容器得是它们的参照物。 */
-.mw-favitems { list-style: none; margin: 0; padding: 0; display: flex;
+/* 列表吃掉左栏剩下的高度、自己滚；不写死 max-block-size——写死之后条目一多
+   就只剩半行露在外面，看着像被下面那行提示压住了。 */
+.mw-favitems { list-style: none; margin: 0; padding: 0 2px 2px 0; display: flex;
   flex-direction: column; gap: 2px; flex: 1 1 auto; min-height: 0;
-  max-block-size: 340px; overflow-y: auto; overscroll-behavior: contain;
+  overflow-y: auto; overscroll-behavior: contain;
   scrollbar-gutter: stable; position: relative; }
 /* 一条 = 拖拽把手 + 名字 + 一行两枚版本标签，行高统一。
    整条都按住能拖，但手势只从把手上开始，条目里"点一下选中"和"按住拖动"才不抢。
@@ -1313,7 +1319,7 @@ cursor: pointer; font: inherit; font-size: 13px;
   background: var(--dsw-alias-brand-primary); }
 /* 正文占满右栏剩下的高度，它是这一栏里唯一可滚的地方 */
 .mw-favpanel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
-.mw-favbody { flex: 1 1 auto; min-height: 140px; width: 100%; resize: none;
+.mw-favbody { box-sizing: border-box; flex: 1 1 auto; min-height: 140px; width: 100%; resize: none;
   font: inherit; font-size: 13.5px; line-height: 1.75; color: var(--dsw-alias-label-primary);
   background: var(--mw-surface-2); border: 1px solid var(--mw-hair);
   border-radius: 12px; padding: 10px 12px; }
@@ -1342,7 +1348,10 @@ cursor: pointer; font: inherit; font-size: 13px;
   gap: 12px; padding-top: 14px; }
 .mw-faveditops .mw-favlink { margin-inline-end: auto; flex: none; }
 /* 保存只有一颗，且不铺满整行：铺满之后它会和底部的「完成」叠成两条白板 */
-.mw-faveditops .mw-btn { flex: none; min-width: 116px; }
+/* .mw-btn.primary 默认是「整行通栏 + 大圆角」的发车主按钮；这里要的是一颗
+   普通尺寸的保存键，所以把宽度和圆角按回来，否则它会撑出右栏、压到底部。 */
+.mw-faveditops .mw-btn.primary { width: auto; flex: none; min-width: 108px;
+  padding: 7px 18px; border-radius: 10px; font-size: 13.5px; }
 .mw-favopsnote { font-size: 12px; color: var(--dsw-alias-label-secondary);
   margin-inline-end: auto; }
 /* 这一份清单空着 / 还没选中条目时的右栏 */
@@ -1352,8 +1361,10 @@ cursor: pointer; font: inherit; font-size: 13px;
 .mw-favemptypane strong { color: var(--dsw-alias-label-primary); font-size: 15px; }
 .mw-favemptypane p { margin: 0; font-size: 12.5px; max-width: 40ch; }
 /* 浮层骨架：头部（标题 + 两份清单页签 + 关闭）、两栏、底部一条状态行 */
-.mw-favshell { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
-  min-block-size: min(72vh, 720px); }
+/* 头部 / 两栏 / 底部三行，只有中间那行伸缩：整块高度是定值，
+   里面的列再各自滚，浮层永远不会高过窗口。 */
+.mw-favshell { box-sizing: border-box; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0; height: 100%; }
 .mw-favheadbar { padding: 14px 20px 10px; border-bottom: 1px solid var(--mw-hair);
   gap: 12px; }
 .mw-favheadbar .mw-dlgtitle { font-size: 18px; letter-spacing: 0; }
@@ -1366,7 +1377,8 @@ cursor: pointer; font: inherit; font-size: 13px;
 .mw-favtop { padding: 0 20px 6px; }
 .mw-favfoot { align-items: center; gap: 12px; border-top: 1px solid var(--mw-hair); }
 /* 完成是次要按钮：尺寸随内容、靠右，不和保存抢 */
-.mw-favfoot .mw-btn { flex: none; min-width: 84px; }
+.mw-dlgfoot.mw-favfoot .mw-btn { flex: none; width: auto; min-width: 84px;
+  padding: 7px 18px; border-radius: 10px; }
 .mw-favstatus { flex: 1 1 auto; min-width: 0; font-size: 12px; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; color: var(--dsw-alias-label-secondary); }
 /* 常用提示词存成**当前服务的版本**：一句说明，紧贴在保存按钮上面。 */
@@ -1391,7 +1403,10 @@ cursor: pointer; font: inherit; font-size: 13px;
   box-shadow: 0 24px 60px color-mix(in oklab, var(--dsw-alias-label-primary) 28%, transparent); }
 .mw-dlg[open] { display: flex; flex-direction: column; }
 /* 左右分栏的浮层（管理常用提示词）比一般浮层宽一点，窄屏仍旧收进可视区 */
-.mw-dlg.wide { max-width: min(880px, calc(100vw - 32px)); }
+/* 分栏浮层：定死高度、由内部分区滚动。只给 max-height 的话，内容一多整块
+   就跟到窗口外去，底部那两行永远在屏幕下方看不见的地方。 */
+.mw-dlg.wide { max-width: min(880px, calc(100vw - 32px));
+  height: min(84vh, 760px); max-height: calc(100dvh - 32px); }
 .mw-dlg::backdrop { background: color-mix(in oklab, Canvas 72%, transparent);
   overflow: hidden; overscroll-behavior: contain; }
 .mw-dlg:modal { overscroll-behavior: contain; }
@@ -1559,13 +1574,22 @@ cursor: pointer; font: inherit; font-size: 13px;
 
 /* 管理常用提示词在窄屏：一列，列表在上、编辑在下，仍然先选后改。
    和上面看图器的 640 断点分开写：它是看图器那一屏的规则，这里是管理浮层的。 */
+/* 窄了：名单在上、编辑在下。名单给固定的三成高度（够看清三条），
+   编辑区自己滚——不定死的话，右栏那几行按钮会被挤到浮层外面叠在一起。 */
 @media (max-width: 640px) {
-  .mw-favsplit { grid-template-columns: 1fr; grid-template-rows: minmax(0, 42%) minmax(0, 1fr); }
-  .mw-favitems { max-block-size: 200px; }
-  .mw-favheadbar { flex-wrap: wrap; }
+  /* 窄了：名单在上（三成八、约三条）、编辑在下；整块占到九成二窗口高，
+     编辑区自己滚。手机上一屏就是全部，不靠页面滚动。 */
+  .mw-dlg.wide { height: min(92dvh, 760px); }
+  .mw-favsplit { grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 38%) minmax(0, 1fr); gap: 8px; }
+  .mw-favheadbar { flex-wrap: wrap; padding-bottom: 8px; }
   .mw-favheadbar .mw-favmodes { margin-inline-start: 0; order: 3; width: 100%; }
-  .mw-favlist { padding-inline-end: 0; }
-  .mw-favshell { min-block-size: 0; }
+  .mw-favlist { padding: 6px; }
+  .mw-favlist .mw-hint { display: none; }
+  .mw-favedit { overflow-y: auto; overscroll-behavior: contain; }
+  .mw-favpanel { flex: 1 0 auto; min-height: 132px; }
+  .mw-favbody { min-height: 110px; }
+  .mw-favemptypane { padding: 16px 12px; }
 }
 
 @media (max-width: 900px) {

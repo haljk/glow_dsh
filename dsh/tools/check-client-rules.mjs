@@ -1641,13 +1641,13 @@ check(
   String(walked.indexOf(favList(manager))) + ' / ' + String(walked.indexOf(favNameInput(manager))),
 )
 check(
-  '宽屏是两栏：左边一列列表（236px），右边占剩下的宽度',
-  /grid-template-columns:\s*minmax\(0,\s*236px\)\s+minmax\(0,\s*1fr\)/.test(cssBody('.mw-favsplit')),
+  '宽屏是两栏：左边一列列表（232px），右边占剩下的宽度',
+  /grid-template-columns:\s*minmax\(0,\s*232px\)\s+minmax\(0,\s*1fr\)/.test(cssBody('.mw-favsplit')),
   cssBody('.mw-favsplit'),
 )
 check(
   '窄屏（<640px）改成上下堆叠：列表在上、编辑在下',
-  /grid-template-columns:\s*1fr\s*;/.test(favNarrowCss) && !/236px/.test(favNarrowCss),
+  /grid-template-columns:\s*1fr\s*;/.test(favNarrowCss) && !/232px/.test(favNarrowCss),
   favNarrowCss,
 )
 check(
