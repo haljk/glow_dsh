@@ -131,24 +131,62 @@ Step '模拟器就绪' {
 
 Step '安装 APK' {
     if (-not (Test-Path $apkPath)) { throw "找不到安装包：$apkPath" }
-    $install = Adb install -r $apkPath
+    # -g：安装即授予运行时权限。不带它，首次进工作台会弹「允许访问照片」，整个界面被盖住，
+    # 后面的断言全部读不到（这一轮就是踩在这上面）。
+    $install = Adb install -r -t -g $apkPath
     if ($install -notmatch 'Success') { throw "安装失败：$($install.Trim())" }
 }
 
-Step '启动应用' {
-    Adb shell am force-stop dev.haljk.glow | Out-Null
-    Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
-    # Focus is not the same as "drawn": the splash owns the window first, and a screenshot
-    # taken then is a picture of the logo. Wait for a workbench label to actually exist.
-    $deadline = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
-        $focus = Adb shell dumpsys window | Select-String 'mCurrentFocus'
-        if (-not ($focus -and ($focus.Line -match 'dev\.haljk\.glow'))) { continue }
+function Clear-PermissionDialogs {
+    # 判据同样只看界面树：`dumpsys window` 的 mCurrentFocus 在这台设备上不可靠（常常先报 launcher），
+    # 拿它判断「有没有弹窗」会漏掉真正挡在前面的那张权限弹窗。看到允许/拒绝按钮就处理掉：
+    # 能点「允许」就允许（测试包没有真实数据），点不到就按返回关掉。
+    for ($i = 0; $i -lt 4; $i++) {
         $ui = Get-Ui
-        if (Find-Node $ui '写一句话出图') { Shot '01-workbench'; return }
+        $allow = $null
+        foreach ($label in @('允许', '在使用中允许', '仅在使用中允许', 'Allow')) {
+            $allow = Find-Node $ui $label
+            if ($allow) { break }
+        }
+        if ($allow) { Tap-Node $allow; Start-Sleep -Seconds 1; continue }
+        $deny = $null
+        foreach ($label in @('不允许', '以后再说', 'Deny')) {
+            $deny = Find-Node $ui $label
+            if ($deny) { break }
+        }
+        if ($deny) { Adb shell input keyevent 4 | Out-Null; Start-Sleep -Seconds 1; continue }
+        return
+    }
+}
+
+function Get-Workbench([int]$Seconds = 90) {
+    # 看的是「界面树里有没有工作台」，不是「焦点在不在我们身上」：
+    # 这台模拟器是多项目共用的，别的测试包（adfucker / zhibo8）会抢焦点并把自己顶到前面，
+    # 只看焦点会把「被抢了一下」误判成「应用没起来」。被抢就再拉一次，直到工作台真的画出来。
+    # 判据只看界面树：`dumpsys window` 的 mCurrentFocus 在这台设备上经常先报 launcher
+    # （应用已经画在屏幕上、焦点却还挂在桌面），拿它当判据会把「已经在跑」误判成「没起来」。
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $ui = Get-Ui
+        if (Find-Node $ui '写一句话出图') { return $ui }
+        Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
+        Start-Sleep -Seconds 2
+        Clear-PermissionDialogs
     }
     throw '应用没有进入前台，或工作台一直没有画出来'
+}
+
+Step '启动应用' {
+    # 先把共用设备上会抢焦点的测试包停掉（只是 force-stop，不卸载、不改它的数据）。
+    foreach ($other in @('com.adfucker.debug', 'android.zhibo8')) {
+        Adb shell am force-stop $other | Out-Null
+    }
+    Adb shell am force-stop dev.haljk.glow | Out-Null
+    Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
+    Start-Sleep -Seconds 2
+    Clear-PermissionDialogs
+    $null = Get-Workbench
+    Shot '01-workbench'
 }
 
 Step '工作台两个场景与主按钮' {
@@ -179,13 +217,9 @@ Step '常用提示词两份清单与两重过滤（模拟器实测）' {
     Adb shell run-as dev.haljk.glow cp /data/local/tmp/favorites-seed.json files/favorites.json | Out-Null
     Adb shell am force-stop dev.haljk.glow | Out-Null
     Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
-    $deadline = (Get-Date).AddSeconds(60)
-    $ui = $null
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
-        $ui = Get-Ui
-        if (Find-Node $ui '写一句话出图') { break }
-    }
+    Start-Sleep -Seconds 2
+    Clear-PermissionDialogs
+    $ui = Get-Workbench
     # 一、文生图场景只该看见文生图那份清单里的条目。
     Tap-Node (Find-Node $ui '写一句话出图')
     Start-Sleep -Seconds 1
