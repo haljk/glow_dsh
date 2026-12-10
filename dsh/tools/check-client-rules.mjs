@@ -1641,13 +1641,13 @@ check(
   String(walked.indexOf(favList(manager))) + ' / ' + String(walked.indexOf(favNameInput(manager))),
 )
 check(
-  '宽屏是两栏：左边一列列表（244px），右边占剩下的宽度',
-  /grid-template-columns:\s*minmax\(0,\s*244px\)\s+minmax\(0,\s*1fr\)/.test(cssBody('.mw-favsplit')),
+  '宽屏是两栏：左边一列列表（236px），右边占剩下的宽度',
+  /grid-template-columns:\s*minmax\(0,\s*236px\)\s+minmax\(0,\s*1fr\)/.test(cssBody('.mw-favsplit')),
   cssBody('.mw-favsplit'),
 )
 check(
   '窄屏（<640px）改成上下堆叠：列表在上、编辑在下',
-  /grid-template-columns:\s*1fr\s*;/.test(favNarrowCss) && !/244px/.test(favNarrowCss),
+  /grid-template-columns:\s*1fr\s*;/.test(favNarrowCss) && !/236px/.test(favNarrowCss),
   favNarrowCss,
 )
 check(
@@ -1723,7 +1723,7 @@ check(
 )
 check(
   '行高统一：条目有固定的最小高度',
-  /min-block-size:\s*58px/.test(cssBody('.mw-favitem')),
+  /min-block-size:\s*50px/.test(cssBody('.mw-favitem')),
   cssBody('.mw-favitem'),
 )
 check(
@@ -2344,11 +2344,13 @@ check(
 const favAddCss = cssBody('.mw-favadd')
 const favItemCss = cssBody('.mw-favitem')
 check(
-  '「＋ 新增一条」有自己的一套样式（整行虚线按钮 + 品牌色），不和条目同款',
+  '「＋ 新增一条」有自己的一套样式（整行虚线按钮），不和条目同款',
+  // 判据只管「它是一条整行的虚线动作、和条目不是一套」——颜色压多深是外观决定，
+  // 这里不锁死色值；品牌色出现在 hover 上，仍能看出它是可点的动作。
   favAddCss.length > 0 && favAddCss !== favItemCss &&
     /width:\s*100%/.test(favAddCss) &&
-    /border:\s*1px dashed var\(--dsw-alias-brand-primary\)/.test(favAddCss) &&
-    /background:\s*color-mix/.test(favAddCss) &&
+    /border:\s*1px dashed/.test(favAddCss) &&
+    /background:\s*none/.test(favAddCss) &&
     !hasClass(addEntry, 'mw-favitem'),
   favAddCss,
 )

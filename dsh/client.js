@@ -864,6 +864,10 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
   font-size: 14px; line-height: 1.6;
   --mw-fill: color-mix(in oklab, var(--dsw-alias-brand-primary) 14%, var(--dsw-alias-bg-layer-1));
+  /* 两级"比浮层低一档"的表面：暗色下 layer-2 和 layer-1 常常是同一个值，
+     直接拿它当底色等于没分栏，所以统一用正文色去调。 */
+  --mw-surface-2: color-mix(in oklab, var(--dsw-alias-label-primary) 5%, var(--dsw-alias-bg-layer-1));
+  --mw-surface-3: color-mix(in oklab, var(--dsw-alias-label-primary) 9%, var(--dsw-alias-bg-layer-1));
   --mw-hair: var(--dsw-alias-border-l1);
   --mw-edge: var(--dsw-alias-border-l2);
   --mw-shadow: color-mix(in oklab, var(--dsw-alias-label-primary) 8%, transparent); }
@@ -1164,83 +1168,89 @@ cursor: pointer; font: inherit; font-size: 13px;
 .mw-favrow { display: flex; align-items: flex-start; gap: 6px; }
 .mw-favrow .mw-sel { flex: 1 1 auto; min-width: 0; }
 /* 管理常用提示词：顶部两份清单（文生图 / 改图），左边是这一份的名字列表，
-   右边编辑选中的那条。一列一条、平铺所有动作的写法在七八条时就管不动了。 */
-.mw-favsplit { display: grid; grid-template-columns: minmax(0, 244px) minmax(0, 1fr);
-  gap: 14px; align-items: stretch; flex: 1 1 auto; min-height: 0; }
+   右边编辑选中的那条。分栏靠**一块低一档的底色**，不靠两条边线叠着；
+   整块只有一处要用重色：右栏那颗保存。按钮再多一颗同样的实心底，
+   在深色主题里就是两块白板叠在一起。 */
+.mw-favsplit { display: grid; grid-template-columns: minmax(0, 236px) minmax(0, 1fr);
+  align-items: stretch; gap: 12px; flex: 1 1 auto; min-height: 0; }
 .mw-favlist, .mw-favedit { min-width: 0; min-height: 0; display: flex;
   flex-direction: column; gap: 8px; }
-.mw-favlist { padding: 0 8px 2px 0; }
+.mw-favlist { padding: 8px; gap: 6px; border-radius: 14px;
+  background: var(--mw-surface-2); }
 /* 清单页签：文生图 N/10 · 改图 N/10。选中不只靠颜色：实心底 + 一道品牌色底线。 */
-.mw-favmodes { display: flex; gap: 2px; padding: 3px; border-radius: 12px;
-  background: var(--dsw-alias-bg-layer-2); }
-.mw-favmode { position: relative; font: inherit; font-size: 13px; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
-  border: 1px solid transparent; border-radius: 10px; background: none;
-  color: var(--dsw-alias-label-secondary); white-space: nowrap; min-height: 30px; }
+.mw-favmodes { display: flex; gap: 2px; padding: 3px; border-radius: 11px;
+  background: var(--mw-surface-2); }
+.mw-favmode { position: relative; font: inherit; font-size: 12.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border: 1px solid transparent; border-radius: 9px; background: none;
+  color: var(--dsw-alias-label-secondary); white-space: nowrap; min-height: 28px; }
 .mw-favmode:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }
-.mw-favmode.on { background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
-  border-color: var(--mw-hair); border-block-end-color: var(--dsw-alias-brand-primary); }
+.mw-favmode.on { background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
+  border-color: var(--mw-hair);
+  box-shadow: inset 0 -2px 0 var(--dsw-alias-brand-primary); }
 .mw-favmode:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .mw-favmode:disabled { cursor: not-allowed; opacity: .6; }
 .mw-favmodecount { font-size: 11px; color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums; }
 /* 「＋ 新增一条」是一整行**动作**，不做成列表里的一行：
-   和条目同款时，分不清哪个是"再加一条"、哪个是已有的那条。 */
+   和条目同款时，分不清哪个是"再加一条"、哪个是已有的那条。
+   颜色压低一档：它在左栏顶部，不需要和保存按钮抢注意力。 */
 .mw-favhead { flex: none; }
 .mw-favadd { width: 100%; display: inline-flex; align-items: center; justify-content: center;
-  gap: 6px; font: inherit; font-size: 13px; font-weight: 600; line-height: 1;
-  cursor: pointer; padding: 8px 10px; border-radius: 10px;
-  border: 1px dashed var(--dsw-alias-brand-primary);
-  background: color-mix(in oklab, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-layer-1));
-  color: var(--dsw-alias-brand-primary); }
-.mw-favadd:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--dsw-alias-brand-primary) 16%, var(--dsw-alias-bg-layer-1)); }
+  gap: 6px; font: inherit; font-size: 12.5px; font-weight: 600; line-height: 1;
+  cursor: pointer; padding: 7px 10px; border-radius: 9px;
+  border: 1px dashed var(--mw-edge); background: none;
+  color: var(--dsw-alias-label-secondary); }
+.mw-favadd:hover:not(:disabled) { color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--mw-surface-3); }
 .mw-favadd:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 .mw-favadd:disabled { cursor: not-allowed; border-style: solid; border-color: var(--mw-hair);
-  background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); }
-.mw-favaddicon { font-size: 13px; line-height: 1; }
+  color: var(--dsw-alias-label-secondary); opacity: .6; }
+.mw-favaddicon { font-size: 12px; line-height: 1; }
 /* 列表自己滚，不把整个浮层撑长；给滚动条留好位置，免得它一出现就挤窄一列。
    position: relative 是拖拽要的：落点按条目的 offsetTop 算，容器得是它们的参照物。 */
-.mw-favitems { list-style: none; margin: 0; padding: 0 2px 2px;
-  display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-height: 0;
-  max-block-size: 320px; overflow-y: auto; overscroll-behavior: contain;
+.mw-favitems { list-style: none; margin: 0; padding: 0; display: flex;
+  flex-direction: column; gap: 2px; flex: 1 1 auto; min-height: 0;
+  max-block-size: 340px; overflow-y: auto; overscroll-behavior: contain;
   scrollbar-gutter: stable; position: relative; }
 /* 一条 = 拖拽把手 + 名字 + 一行两枚版本标签，行高统一。
-   整条都按住能拖，但手势只从把手上开始，条目里"点一下选中"和"按住拖动"才不抢。 */
-.mw-favitem { display: flex; align-items: stretch; gap: 2px; box-sizing: border-box;
-  min-block-size: 58px; border-radius: 10px; border: 1px solid var(--mw-hair);
-  border-inline-start: 3px solid transparent;
-  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
-  transition: translate 160ms ease; }
-.mw-favitem:hover:not(.current) { border-color: var(--mw-edge); }
+   整条都按住能拖，但手势只从把手上开始，条目里"点一下选中"和"按住拖动"才不抢。
+   平时**没有描边**：八条各框一圈，整块看起来像八个输入框。 */
+.mw-favitem { display: flex; align-items: stretch; gap: 0; box-sizing: border-box;
+  min-block-size: 50px; border-radius: 9px; border: 1px solid transparent;
+  border-inline-start: 3px solid transparent; background: none;
+  color: var(--dsw-alias-label-primary); transition: translate 160ms ease; }
+.mw-favitem:hover:not(.current) { background: var(--mw-surface-3); }
 .mw-favwrap { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column;
-  justify-content: center; gap: 2px; padding: 6px 8px 6px 0; }
-.mw-favlabel { font: inherit; font-size: 14px; text-align: start; cursor: pointer;
-  background: none; border: none; color: inherit; padding: 0; min-width: 0; }
+  justify-content: center; gap: 1px; padding: 6px 8px 6px 0; }
+.mw-favlabel { font: inherit; font-size: 13.5px; line-height: 1.35; text-align: start;
+  cursor: pointer; background: none; border: none; color: inherit; padding: 0; min-width: 0; }
 .mw-favlabel:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: -2px; }
 /* 名字只占一行，超出省略；全文在 title 里 */
 .mw-favrowtitle { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* 这条有哪几版：写了的那版实心，没写的虚线 +「未设」 */
+/* 这条有哪几版：写了的那版一块淡底，没写的只留「未设」两个字——
+   带框的小胶囊八条摆下来，比名字还显眼。 */
 .mw-favchips { display: flex; align-items: center; gap: 4px; }
-.mw-favchip { font-size: 11px; line-height: 1.4; padding: 0 6px; border-radius: 6px;
-  border: 1px dashed var(--mw-hair); color: var(--dsw-alias-label-secondary);
+.mw-favchip { font-size: 11px; line-height: 1.6; padding: 0 5px; border-radius: 5px;
+  border: none; background: none; color: var(--dsw-alias-label-secondary);
   white-space: nowrap; }
-.mw-favchip.on { border-style: solid; border-color: var(--mw-edge);
-  background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.mw-favchip.on { background: var(--mw-surface-3); color: var(--dsw-alias-label-primary);
+  font-weight: 600; }
 /* 选中＝左边色条＋填充＋加粗，不靠颜色单独区分 */
-.mw-favitem.current { border-color: var(--dsw-alias-brand-primary);
+.mw-favitem.current { border-color: transparent;
   border-inline-start-color: var(--dsw-alias-brand-primary); background: var(--mw-fill); }
-.mw-favitem.current .mw-favlabel { font-weight: 700; }
+.mw-favitem.current .mw-favlabel { font-weight: 600; }
 /* 拖拽把手：只在这个小把手上接管触摸手势（touch-action: none），
    条目和列表照样能滚——整条禁用会把手机上的列表滚动锁死。 */
-.mw-favdrag { flex: none; display: grid; place-items: center; width: 22px; padding: 0;
-  border: none; border-radius: 8px; background: none; font: inherit; font-size: 13px;
+.mw-favdrag { flex: none; display: grid; place-items: center; width: 20px; padding: 0;
+  border: none; border-radius: 6px; background: none; font: inherit; font-size: 12px;
   line-height: 1; color: var(--dsw-alias-label-secondary);
   cursor: grab; touch-action: none;
   -webkit-user-select: none; user-select: none; }
 .mw-favdrag:hover { color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-2); }
+  background: var(--mw-surface-3); }
 .mw-favdrag:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 1px; }
 /* 拖起来的那条留在原位、跟手抬起来：抬高、轻微放大、加影子，且不吃指针（免得挡住落点）。 */
@@ -1276,24 +1286,21 @@ cursor: pointer; font: inherit; font-size: 13px;
 .mw-favedit { gap: 8px; }
 .mw-favedithead { flex: none; display: flex; align-items: center; gap: 8px; }
 /* 名字输入直接当标题：大字、平时无边框、聚焦才出描边 */
-.mw-favname { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 19px; font-weight: 600;
+.mw-favname { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 18px; font-weight: 600;
   color: var(--dsw-alias-label-primary); background: none; border: 1px solid transparent;
-  border-radius: 10px; padding: 4px 8px; margin-inline-start: -8px; }
+  border-radius: 9px; padding: 3px 8px; margin-inline-start: -8px; }
 .mw-favname:hover { border-color: var(--mw-hair); }
 .mw-favname:focus { border-color: var(--dsw-alias-brand-primary);
-  background: var(--dsw-alias-bg-layer-1); }
-.mw-favname:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 1px; }
+  background: var(--mw-surface-2); }
 .mw-favnamecount { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums; }
-/* 版本页签：只改颜色 + 底线，不加粗（字重一变宽度就跳，两个页签会互相挤） */
 .mw-favvers { flex: none; display: flex; gap: 2px; border-bottom: 1px solid var(--mw-hair); }
-.mw-favver { position: relative; font: inherit; font-size: 13px; cursor: pointer;
+.mw-favver { position: relative; font: inherit; font-size: 12.5px; cursor: pointer;
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px 8px;
   border: none; border-radius: 8px 8px 0 0; background: none;
   color: var(--dsw-alias-label-secondary); min-height: 30px; }
 .mw-favver:hover:not(:disabled) { color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-2); }
+  background: var(--mw-surface-2); }
 .mw-favver.on { color: var(--dsw-alias-label-primary); }
 .mw-favver.on::after { content: ''; position: absolute; inset: auto 0 -1px;
   border-block-end: 2px solid var(--dsw-alias-brand-primary); }
@@ -1306,53 +1313,65 @@ cursor: pointer; font: inherit; font-size: 13px;
   background: var(--dsw-alias-brand-primary); }
 /* 正文占满右栏剩下的高度，它是这一栏里唯一可滚的地方 */
 .mw-favpanel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
-.mw-favbody { flex: 1 1 auto; min-height: 120px; width: 100%; resize: none;
-  font: inherit; font-size: 14px; line-height: 1.7; color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--mw-edge);
+.mw-favbody { flex: 1 1 auto; min-height: 140px; width: 100%; resize: none;
+  font: inherit; font-size: 13.5px; line-height: 1.75; color: var(--dsw-alias-label-primary);
+  background: var(--mw-surface-2); border: 1px solid var(--mw-hair);
   border-radius: 12px; padding: 10px 12px; }
-.mw-favbody:focus { border-color: var(--dsw-alias-brand-primary);
-  outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
-/* 没维护的那一版也是同一个框，只把底色压淡一点，提示它还是空的 */
-.mw-favbody:placeholder-shown { background: var(--dsw-alias-bg-layer-2); }
-.mw-favverfoot { flex: none; display: flex; align-items: center; gap: 10px; }
+.mw-favbody:focus { border-color: var(--dsw-alias-brand-primary); outline: none;
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--dsw-alias-brand-primary) 22%, transparent); }
+/* 没维护的那一版也是同一个框，只是空着：虚线 + 更淡的底，别让空框看着像能点 */
+.mw-favbody:placeholder-shown { background: none; border-style: dashed; }
+.mw-favverfoot { flex: none; display: flex; align-items: center; gap: 10px;
+  margin-top: 2px; }
 .mw-favtextcount { margin-inline-start: auto; font-size: 11px;
   color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
 /* 文字按钮（删除这一版 / 删除这条）：小字、无框，点下去不至于误触 */
-.mw-favlink { font: inherit; font-size: 12px; cursor: pointer; background: none;
-  border: 1px solid transparent; border-radius: 8px; padding: 3px 7px; min-height: 26px;
-  color: var(--dsw-alias-label-secondary); }
-.mw-favlink:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2);
+.mw-favlink { font: inherit; font-size: 11.5px; cursor: pointer; background: none;
+  border: 1px solid transparent; border-radius: 7px; padding: 3px 7px; min-height: 24px;
+  color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.mw-favlink:hover:not(:disabled) { background: var(--mw-surface-3);
   color: var(--dsw-alias-label-primary); }
 .mw-favlink.danger { color: var(--dsw-alias-state-error-primary); }
 .mw-favlink.danger:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1)); }
-.mw-favlink:disabled { cursor: default; color: var(--dsw-alias-label-secondary); opacity: .6; }
+  background: color-mix(in oklab, var(--dsw-alias-state-error-primary) 12%, transparent); }
+.mw-favlink:disabled { cursor: default; color: var(--dsw-alias-label-secondary); opacity: .55; }
 /* 保存固定在右栏底部；删除这条是左下角的文字按钮，和保存分开 */
+/* 这里不再画一条分隔线：下面还有一条底部状态行，两根线贴在一起显得碎。
+   靠间距分组，只让最下面那条线把「操作」和「完成」分开。 */
 .mw-faveditops { flex: none; margin-top: auto; display: flex; align-items: center;
-  gap: 10px; padding-top: 10px; border-top: 1px solid var(--mw-hair); }
-.mw-faveditops .mw-favlink { margin-inline-end: auto; }
+  gap: 12px; padding-top: 14px; }
+.mw-faveditops .mw-favlink { margin-inline-end: auto; flex: none; }
+/* 保存只有一颗，且不铺满整行：铺满之后它会和底部的「完成」叠成两条白板 */
+.mw-faveditops .mw-btn { flex: none; min-width: 116px; }
 .mw-favopsnote { font-size: 12px; color: var(--dsw-alias-label-secondary);
   margin-inline-end: auto; }
 /* 这一份清单空着 / 还没选中条目时的右栏 */
 .mw-favemptypane { flex: 1 1 auto; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 10px; text-align: center;
   padding: 24px 16px; color: var(--dsw-alias-label-secondary); }
-.mw-favemptypane strong { color: var(--dsw-alias-label-primary); font-size: 16px; }
-.mw-favemptypane p { margin: 0; font-size: 13px; max-width: 40ch; }
-/* 浮层骨架：头部（标题 + 两份清单页签 + 关闭）、两栏、底部状态行 */
+.mw-favemptypane strong { color: var(--dsw-alias-label-primary); font-size: 15px; }
+.mw-favemptypane p { margin: 0; font-size: 12.5px; max-width: 40ch; }
+/* 浮层骨架：头部（标题 + 两份清单页签 + 关闭）、两栏、底部一条状态行 */
 .mw-favshell { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
   min-block-size: min(72vh, 720px); }
-.mw-favheadbar { padding-bottom: 10px; }
+.mw-favheadbar { padding: 14px 20px 10px; border-bottom: 1px solid var(--mw-hair);
+  gap: 12px; }
+.mw-favheadbar .mw-dlgtitle { font-size: 18px; letter-spacing: 0; }
 .mw-favheadbar .mw-favmodes { margin-inline-start: auto; }
-.mw-favtop { flex: none; padding: 0 20px 6px; }
-.mw-favfoot { align-items: center; }
-.mw-favfoot .mw-btn { flex: none; min-width: 96px; }
-.mw-favstatus { flex: 1 1 auto; min-width: 0; font-size: 12px;
-  color: var(--dsw-alias-label-secondary); }
+/* 关闭：字号小、没有描边。真正的主出口是底部那颗「完成」。 */
+.mw-favclose { border-color: transparent !important; background: none !important;
+  color: var(--dsw-alias-label-secondary) !important; }
+.mw-favclose:hover { color: var(--dsw-alias-label-primary) !important;
+  background: var(--mw-surface-3) !important; }
+.mw-favtop { padding: 0 20px 6px; }
+.mw-favfoot { align-items: center; gap: 12px; border-top: 1px solid var(--mw-hair); }
+/* 完成是次要按钮：尺寸随内容、靠右，不和保存抢 */
+.mw-favfoot .mw-btn { flex: none; min-width: 84px; }
+.mw-favstatus { flex: 1 1 auto; min-width: 0; font-size: 12px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; color: var(--dsw-alias-label-secondary); }
 /* 常用提示词存成**当前服务的版本**：一句说明，紧贴在保存按钮上面。 */
 .mw-favsavenote { margin-top: 6px; font-size: 12px; line-height: 1.5;
   color: var(--dsw-alias-label-secondary); }
-
 /* ---- 提示条 */
 .mw-toasts { position: absolute; left: 20px; right: 20px; bottom: 16px; display: flex;
   flex-direction: column; gap: 8px; pointer-events: none; z-index: 6; }
@@ -5561,7 +5580,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                 h(
                   'button',
                   {
-                    type: 'button', className: 'mw-btn tiny', 'aria-label': '关闭',
+                    type: 'button', className: 'mw-btn tiny mw-favclose', 'aria-label': '关闭',
                     onClick: requestCloseFavoritesManager,
                   },
                   '关闭',
@@ -5576,7 +5595,9 @@ cursor: pointer; font: inherit; font-size: 13px;
                 h(
                   'button',
                   {
-                    type: 'button', className: 'mw-btn primary',
+                    // 次要按钮：整块浮层只留「保存修改」一颗实心底，两颗叠着在深色主题里
+                    // 就是两块白板。
+                    type: 'button', className: 'mw-btn',
                     onClick: requestCloseFavoritesManager,
                   },
                   '完成',
