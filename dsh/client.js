@@ -1173,8 +1173,11 @@ cursor: pointer; font: inherit; font-size: 13px;
    在深色主题里就是两块白板叠在一起。 */
 /* 分栏只有一处尺寸来源：网格行。浮层高度由 .mw-favshell 定死，
    两栏在这个高度里各占一列、各自内部滚，整块不再跟着内容长高。 */
-.mw-favsplit { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 232px) minmax(0, 1fr);
-  align-items: stretch; gap: 12px; min-height: 0; }
+/* 左右留出 20px 的呼吸位：不给的话，左栏那块底色和右栏的正文框会直接贴着
+   浮层的边，看着像内容溢出去了。头部和底部用的是同一档内边距。 */
+.mw-favsplit { box-sizing: border-box; display: grid;
+  grid-template-columns: minmax(0, 232px) minmax(0, 1fr);
+  align-items: stretch; gap: 14px; min-height: 0; padding: 0 24px; }
 /* box-sizing 必须写：插件里没有全局 border-box，左栏那 8px 内边距会把 232px 的
    列撑成 248px，右栏跟着往外挤，最后正文和保存键一起被浮层右边裁掉。 */
 .mw-favlist, .mw-favedit { box-sizing: border-box; min-width: 0; min-height: 0;
@@ -1219,7 +1222,10 @@ cursor: pointer; font: inherit; font-size: 13px;
 .mw-favitems { list-style: none; margin: 0; padding: 0 2px 2px 0; display: flex;
   flex-direction: column; gap: 2px; flex: 1 1 auto; min-height: 0;
   overflow-y: auto; overscroll-behavior: contain;
-  scrollbar-gutter: stable; position: relative; }
+  scrollbar-gutter: stable; position: relative;
+  /* 列表底部淡出：条目多的时候最后一条会被切一半，淡出去比硬切像话 */
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent); }
 /* 一条 = 拖拽把手 + 名字 + 一行两枚版本标签，行高统一。
    整条都按住能拖，但手势只从把手上开始，条目里"点一下选中"和"按住拖动"才不抢。
    平时**没有描边**：八条各框一圈，整块看起来像八个输入框。 */
@@ -1365,7 +1371,7 @@ cursor: pointer; font: inherit; font-size: 13px;
    里面的列再各自滚，浮层永远不会高过窗口。 */
 .mw-favshell { box-sizing: border-box; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
   min-height: 0; height: 100%; }
-.mw-favheadbar { padding: 14px 20px 10px; border-bottom: 1px solid var(--mw-hair);
+.mw-favheadbar { padding: 14px 24px 10px; border-bottom: 1px solid var(--mw-hair);
   gap: 12px; }
 .mw-favheadbar .mw-dlgtitle { font-size: 18px; letter-spacing: 0; }
 .mw-favheadbar .mw-favmodes { margin-inline-start: auto; }
@@ -1374,8 +1380,9 @@ cursor: pointer; font: inherit; font-size: 13px;
   color: var(--dsw-alias-label-secondary) !important; }
 .mw-favclose:hover { color: var(--dsw-alias-label-primary) !important;
   background: var(--mw-surface-3) !important; }
-.mw-favtop { padding: 0 20px 6px; }
-.mw-favfoot { align-items: center; gap: 12px; border-top: 1px solid var(--mw-hair); }
+.mw-favtop { padding: 0 24px 6px; }
+.mw-favfoot { align-items: center; gap: 12px; border-top: 1px solid var(--mw-hair);
+  padding-inline: 24px; }
 /* 完成是次要按钮：尺寸随内容、靠右，不和保存抢 */
 .mw-dlgfoot.mw-favfoot .mw-btn { flex: none; width: auto; min-width: 84px;
   padding: 7px 18px; border-radius: 10px; }
@@ -1405,7 +1412,7 @@ cursor: pointer; font: inherit; font-size: 13px;
 /* 左右分栏的浮层（管理常用提示词）比一般浮层宽一点，窄屏仍旧收进可视区 */
 /* 分栏浮层：定死高度、由内部分区滚动。只给 max-height 的话，内容一多整块
    就跟到窗口外去，底部那两行永远在屏幕下方看不见的地方。 */
-.mw-dlg.wide { max-width: min(880px, calc(100vw - 32px));
+.mw-dlg.wide { max-width: min(860px, calc(100vw - 48px));
   height: min(84vh, 760px); max-height: calc(100dvh - 32px); }
 .mw-dlg::backdrop { background: color-mix(in oklab, Canvas 72%, transparent);
   overflow: hidden; overscroll-behavior: contain; }
@@ -5302,6 +5309,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                     className: 'mw-favitems', ref: favItemsRef,
                     // list-style: none + flex 在 Safari 里会丢掉列表语义，显式补回来。
                     role: 'list',
+                    title: '按住条目左边的 ⠿ 可以拖动排序；键盘用「上移 / 下移」',
                     'aria-label': '这一份清单里的提示词',
                     onKeyDown: onFavoritesListKeyDown,
                   },
@@ -5368,7 +5376,8 @@ cursor: pointer; font: inherit; font-size: 13px;
                   }),
                 ),
             // 拖动是主路径；这一对按钮是键盘和读屏的替代路径，不能删。
-            h('div', { className: 'mw-hint', style: { marginTop: 2 } }, '按住左边的 ⠿ 可以拖动排序'),
+            // 那行「按住 ⠿ 可以拖动」的说明去掉了：列表已经有把手和给读屏的 aria-label，
+            // 再压一行小字在列表底下，条目一多就贴着被切掉的那半行，显乱。
             h(
               'div',
               { className: 'mw-favmove' },
