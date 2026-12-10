@@ -32,19 +32,24 @@
  *      一张图、用户原文、size、seed。图只有一张：再选/再贴是**换掉**，并说一句
  *      「已替换为这张图」。
  *   9. 常用提示词的下拉在输入框**上方**，块里没有「删掉」；要改的都在「管理常用
- *      提示词」浮层里，而那个浮层是**左右两栏**：左边只有标题列表（一行一条、
- *      选中项带 aria-current），右边编辑选中那条的名字和**每个服务一版**的文案；
- *      删除仍然先问一句；有没保存的改动就切走时明说改动丢掉了。顺序只记在本机
- *      （localStorage），关掉面板后下拉的顺序跟着变；窄屏改成上下堆叠，仍然先选后改。
- *  10. 那个浮层里的两件事各有一条专门的口径：
- *      · **「＋ 新增」是动作，不是列表里的一行**——它在左栏标题行右侧，描边胶囊、
- *        读屏名字是「新增一条常用提示词」，样式和条目分得开（用户原话：跟条目
- *        太像了、根本不明显）。
+ *      提示词」浮层里，而那个浮层是**左右两栏**：顶部两份清单页签（文生图 / 改图，
+ *      各带 N/10），左边只有名字（一行一条、选中项带 aria-current、下面一行两枚
+ *      版本标签），右边用名字当标题、用版本页签切换两版文案；删除仍然先问一句；
+ *      有没保存的改动就切条目 / 切清单 / 关窗 / Esc 时**先拦下确认**，默认焦点在
+ *      「留下继续改」。顺序只记在本机（localStorage），关掉面板后下拉的顺序跟着变；
+ *      窄屏改成上下堆叠，仍然先选后改。
+ *  10. 那个浮层里还有几条专门的口径：
+ *      · **「＋ 新增一条」是动作，不是列表里的一行**——它单独占左栏最上面一整行，
+ *        虚线描边、读屏名字是「新增一条常用提示词」，样式和条目分得开（用户原话：
+ *        跟条目太像了、根本不明显）。
+ *      · **名字只占一行**（超出省略、全文在 title 里），条目高度统一；没维护的那一版
+ *        也给空框，写下去再保存就是补上（不再有「补一份」按钮）。
  *      · **排序是长按拖拽**——每条左侧一个 ⠿ 把手（只有它带 touch-action: none，
  *        整条禁用会把手机上的列表滚动锁死），长按 240ms 才进拖拽态、期间移动
  *        8px 就当滚动；落点按布局中点算（不看 event.target），拖动时不挪节点、
  *        只画落点线，松手才 moveBefore 一次；Escape 取消并播报「已取消」。
  *        底部那对「上移 / 下移」保留为键盘与读屏的替代路径，Alt+↑/↓ 也能挪。
+ *        列表整体只占一次 Tab，进去后 ↑↓/Home/End 换条目；播报区在列表外、只有一处。
  *        假 DOM 没有布局，所以指针那一层的判定抽成纯函数（planFavoriteMove /
  *        dropIndexAt / favoriteDropToIndex）逐条验，播报文案也在里面。
  *  11. 归档箱读得完 — 归档超过一页（200 张）时，页签上的 N 张必须真的都读得到：
@@ -53,14 +58,15 @@
  *      跟着变，切页签与移出归档之后回到第一页重读（旧分页会和新条目错位）。
  *      以前宿主的归档列表是 `slice(0, limit)`：标签写 250、屏幕上只有 200，
  *      剩下 50 张没有任何入口——用户说的「图片未能显示全部」就是它。
- *  12. 常用提示词一条词条里**每个服务各存一版**（texts.h3 / texts.qwen，各自带
- *      出图方式）：下拉只列当前服务有那一版的条目、挑中填的是那一版原话、当前
- *      服务一条都没有时给空态；保存只存成当前服务的版本（请求带 provider），同
- *      标题再存一次并成第二版而不是多出一条；管理面板每条带两枚版本徽标，右栏
- *      每版一行，可改可单独删，没写的那版写「未设」+「补一份」，删到最后一版
- *      不让删（删掉这条就空了）。反向验证：去掉过滤 → 5 条红；挑词时把服务写死
- *      h3 → 1 条红；保存时把 provider 写死或去掉 → 5/7 条红；管理只显示一版 →
- *      9 条红。
+ *  12. 常用提示词一条词条里**每个服务各存一版**（texts.h3 / texts.qwen），整条
+ *      归在一份清单里（`mode` 是权威归属，缺了读作改图）：下拉只列「这份清单 +
+ *      当前服务那一版」的条目、挑中填的是那一版原话、当前服务一条都没有时给空态；
+ *      保存只存成当前服务的版本（请求带 provider 与 mode），同标题再存一次并成
+ *      第二版而不是多出一条；管理面板用版本页签切两版，可改可单独删（先确认），
+ *      没写的那版直接给空框，删到最后一版不让删（删掉这条就空了）。工作台下拉
+ *      按模式过滤：文生图场景看不到改图条目。反向验证：去掉下拉的模式过滤 →
+ *      6 条红；把「新增」的 mode 拿掉 → 3 条红并抛出；关掉未保存拦截 → 8 条红；
+ *      让没写的那版也显示「删除这一版」→ 1 条红。
  *
  * All of them are driven through the real client half: the factory from `client.js`
  * is loaded against a small React runtime, a DOM stub and a fake plugin context,
@@ -642,7 +648,7 @@ function favoriteItems() {
 function favoriteTexts(item) {
   if (item && item.texts && typeof item.texts === 'object') return item.texts
   const text = String((item && item.text) || '')
-  return text ? { h3: { text, mode: String(item.mode || '') } } : {}
+  return text ? { h3: { text } } : {}
 }
 
 function favoriteTextOf(item, provider) {
@@ -655,13 +661,18 @@ function favoritesReply(items) {
   return replies.favorites
 }
 
-/** 把 h3 那一版（没有就 qwen）镜像回 text / mode，和宿主的兼容字段一致。 */
+/** 条目的 mode 是权威归属；缺 mode 的老数据按宿主口径补成 image2image（改图）。 */
+function favoriteModeOf(item) {
+  return item && item.mode === 'text2image' ? 'text2image' : 'image2image'
+}
+
+/** 把 h3 那一版（没有就 qwen）镜像回 text；mode 是条目的，不是版本的。 */
 function withMirror(item, texts) {
   const mirror = texts.h3 || texts.qwen || null
   return Object.assign({}, item, {
     texts,
     text: mirror ? String(mirror.text || '') : String(item.text || ''),
-    mode: mirror ? String(mirror.mode || '') : String(item.mode || ''),
+    mode: favoriteModeOf(item),
   })
 }
 
@@ -685,13 +696,14 @@ function favoritesWrite(path, body) {
     } else if (body.text !== undefined) {
       const text = String(body.text || '').trim()
       if (!text) return { status: 400, body: { error: '这一版的内容不能空着' } }
-      texts[provider] = { text, mode: String(body.mode || '') }
+      // 版本只存一句话：出图方式是整条的，不是这一版的。
+      texts[provider] = { text }
     }
     let next = withMirror(item, texts)
     if (body.title !== undefined) {
       const title = String(body.title || '').trim()
       if (!title) return { status: 400, body: { error: '名字不能空着' } }
-      if (items.some((row) => String(row.title || '') === title)) {
+      if (items.some((row) => row.id !== item.id && String(row.title || '') === title)) {
         return { status: 409, body: { error: '已经有同名的一条了' } }
       }
       next = Object.assign({}, next, { title })
@@ -708,7 +720,7 @@ function favoritesWrite(path, body) {
   if (at >= 0) {
     const item = items[at]
     const before = favoriteTextOf(item, provider)
-    const texts = Object.assign({}, favoriteTexts(item), { [provider]: { text, mode: String(body.mode || '') } })
+    const texts = Object.assign({}, favoriteTexts(item), { [provider]: { text } })
     items[at] = withMirror(item, texts)
     const reply = favoritesReply(items)
     reply.body.merged = true
@@ -719,13 +731,16 @@ function favoritesWrite(path, body) {
   if (items.some((item) => Object.keys(favoriteTexts(item)).some((id) => favoriteTextOf(item, id) === text))) {
     return { status: 200, body: { items, limit: 10, duplicate: true } }
   }
-  if (items.length >= 10) {
+  // 上限按「条」算，而且按清单分别计：另一份清单满了不影响这份。
+  const mode = body.mode === 'text2image' ? 'text2image' : 'image2image'
+  const sameList = items.filter((item) => favoriteModeOf(item) === mode)
+  if (sameList.length >= 10) {
     return { status: 409, body: { error: '最多存 10 条，先删掉一条再存' } }
   }
   favoriteSeq += 1
   const created = withMirror(
-    { id: 'p-' + favoriteSeq, title },
-    { [provider]: { text, mode: String(body.mode || '') } },
+    { id: 'p-' + favoriteSeq, title, mode },
+    { [provider]: { text } },
   )
   items.unshift(created)
   return favoritesReply(items)
@@ -1392,8 +1407,8 @@ replies.favorites = {
   status: 200,
   body: {
     items: [
-      { id: 'f1', title: '海边日落', text: '背景换成海边日落' },
-      { id: 'f2', text: '早先存的一句旧话' },
+      { id: 'f1', title: '海边日落', mode: 'text2image', texts: { h3: { text: '背景换成海边日落' } } },
+      { id: 'f2', mode: 'text2image', texts: { h3: { text: '早先存的一句旧话' } } },
     ],
   },
 }
@@ -1501,14 +1516,18 @@ check(
   String(pickedInput && pickedInput.props.value),
 )
 
-// ---- ⑤ 管理常用提示词：左边是标题列表，选中哪条右边就编辑它
+// ---- ⑤ 管理常用提示词：顶部两份清单，左边是这一份的名字列表，右边编辑选中的那条
+//
+// 新结构：条目归在**一份清单**里（mode 是权威归属），两份清单各自计数上限；
+// 左栏一行 = 名字 + 一行两枚版本标签；右栏 = 名字（当标题）+ 版本页签 + 正文。
 replies.favorites = {
   status: 200,
   body: {
     items: [
-      { id: 'f1', title: '海边日落', text: '背景换成海边日落', mode: 'image2image' },
-      { id: 'f2', text: '早先存的一句旧话', mode: 'image2image' },
-      { id: 'f3', title: '窗台猫', text: '一只猫在窗台', mode: 'text2image' },
+      { id: 'f1', title: '海边日落', mode: 'text2image', texts: { h3: { text: '背景换成海边日落' } } },
+      { id: 'f2', title: '早先那句', mode: 'text2image', texts: { h3: { text: '早先存的一句旧话' } } },
+      { id: 'f3', title: '窗台猫', mode: 'text2image', texts: { h3: { text: '一只猫在窗台' } } },
+      { id: 'f4', title: '换背景', mode: 'image2image', texts: { h3: { text: '背景换成纯色' } } },
     ],
   },
 }
@@ -1526,10 +1545,11 @@ const favList = (node) => findAll(node, (item) => hasClass(item, 'mw-favlist'))[
 const favEditor = (node) => findAll(node, (item) => hasClass(item, 'mw-favedit'))[0]
 const favItems = (node) => findAll(node, (item) => hasClass(item, 'mw-favitems'))[0]
 const favHead = (node) => findAll(node, (item) => hasClass(item, 'mw-favhead'))[0]
-/** 「＋ 新增」这个动作入口：按读屏名字找，不按它长什么样找。 */
+const favShell = (node) => findAll(node, (item) => hasClass(item, 'mw-favshell'))[0]
+/** 「＋ 新增一条」这个动作入口：按读屏名字找，不按它长什么样找。 */
 const favAdd = (node) =>
   findAll(node, (item) => item.type === 'button' && item.props['aria-label'] === '新增一条常用提示词')[0]
-/** 左栏里的条目（一行一个：把手 + 名字），按屏幕上的先后。 */
+/** 左栏里的条目（一行一个：把手 + 名字 + 两枚版本标签），按屏幕上的先后。 */
 const favRows = (node) => findAll(node, (item) => hasClass(item, 'mw-favitem') && item.props['data-favkey'] !== undefined)
 /** 条目里那个可点的名字按钮——"选中这条"就是点它。 */
 const favItemNodes = (node) =>
@@ -1538,6 +1558,8 @@ const favNames = (node) => favItemNodes(node).map(textOf)
 const favItem = (node, name) => favItemNodes(node).find((item) => textOf(item) === name)
 /** 每条左侧的拖拽把手。 */
 const favHandles = (node) => findAll(node, (item) => item.type === 'button' && hasClass(item, 'mw-favdrag'))
+/** 一行两枚版本标签（H3 / Qwen 未设）。 */
+const favChips = (node) => findAll(node, (item) => hasClass(item, 'mw-favchip'))
 const favStatus = (node) => findAll(node, (item) => item.props.role === 'status' && hasClass(item, 'mw-sr'))[0]
 const favNameInput = (node) => findAll(node, (item) => item.type === 'input' && item.props.id === 'glow-fav-name')[0]
 const favTextInputFor = (node, provider) =>
@@ -1545,6 +1567,14 @@ const favTextInputFor = (node, provider) =>
 const favTextInput = (node) => favTextInputFor(node, 'h3')
 const favAction = (node, label) => findAll(node, (item) => item.type === 'button' && textOf(item) === label)[0]
 const favPosts = () => posts.filter((entry) => entry.url === '/api/glow/favorites').length
+/** 顶部两份清单页签（按 data-favmode 找，不按第几个找）。 */
+const favModeTab = (node, mode) =>
+  findAll(node, (item) => item.type === 'button' && item.props['data-favmode'] === mode)[0]
+/** 右栏的版本页签（h3 / qwen）。 */
+const favVersionTab = (node, provider) =>
+  findAll(node, (item) => item.type === 'button' && item.props['data-ver'] === provider)[0]
+const favLeaveDialog = (node) => dialogOf(node, 'glow-fav-leave-title')
+const favVersionDialog = (node) => dialogOf(node, 'glow-fav-version-title')
 
 /**
  * 客户端样式表里的一个 @media 块（按选择器找，不按它排在第几个）。
@@ -1611,13 +1641,13 @@ check(
   String(walked.indexOf(favList(manager))) + ' / ' + String(walked.indexOf(favNameInput(manager))),
 )
 check(
-  '宽屏是两栏：左边一列列表，右边占剩下的宽度',
-  /grid-template-columns:\s*minmax\(0,\s*190px\)\s+minmax\(0,\s*1fr\)/.test(cssBody('.mw-favsplit')),
+  '宽屏是两栏：左边一列列表（244px），右边占剩下的宽度',
+  /grid-template-columns:\s*minmax\(0,\s*244px\)\s+minmax\(0,\s*1fr\)/.test(cssBody('.mw-favsplit')),
   cssBody('.mw-favsplit'),
 )
 check(
   '窄屏（<640px）改成上下堆叠：列表在上、编辑在下',
-  /grid-template-columns:\s*1fr\s*;/.test(favNarrowCss) && !/190px/.test(favNarrowCss),
+  /grid-template-columns:\s*1fr\s*;/.test(favNarrowCss) && !/244px/.test(favNarrowCss),
   favNarrowCss,
 )
 check(
@@ -1628,49 +1658,185 @@ check(
   cssBody('.mw-favitem.current') + ' / ' + cssBody('.mw-favitem.current .mw-favlabel'),
 )
 
-// ---- 左栏只有标题；右栏跟着选中项换
+// ---- 顶部两份清单页签：条数与上限按 mode 分别算
 check(
-  '左栏一行一条，只有标题（没名字的显示「未命名」）',
-  favNames(tree).join('/') === '海边日落/未命名/窗台猫',
+  '顶部有两份清单页签：文生图 / 改图',
+  Boolean(favModeTab(manager, 'text2image')) && Boolean(favModeTab(manager, 'image2image')) &&
+    textOf(favModeTab(manager, 'text2image')).includes('文生图') &&
+    textOf(favModeTab(manager, 'image2image')).includes('改图'),
+  textOf(manager).slice(0, 160),
+)
+check(
+  '计数按清单分别算：文生图 3/10、改图 1/10（不是四份加在一起）',
+  textOf(favModeTab(manager, 'text2image')).includes('3/10') &&
+    textOf(favModeTab(manager, 'image2image')).includes('1/10'),
+  textOf(favModeTab(manager, 'text2image')) + ' / ' + textOf(favModeTab(manager, 'image2image')),
+)
+check(
+  '页签的读屏名字带上条数与上限',
+  favModeTab(manager, 'text2image').props['aria-label'] === '文生图，3 条，上限 10 条' &&
+    favModeTab(manager, 'image2image').props['aria-label'] === '改图，1 条，上限 10 条',
+  String(favModeTab(manager, 'text2image').props['aria-label']) + ' / ' +
+    String(favModeTab(manager, 'image2image').props['aria-label']),
+)
+check(
+  '打开时落在这场戏那份清单（写一句话出图 → 文生图）',
+  favModeTab(manager, 'text2image').props['aria-selected'] === true &&
+    favModeTab(manager, 'image2image').props['aria-selected'] === false,
+  String(favModeTab(manager, 'text2image').props['aria-selected']) + ' / ' +
+    String(favModeTab(manager, 'image2image').props['aria-selected']),
+)
+check(
+  '两份清单是一组标准的 tablist（读屏知道这是页签）',
+  findAll(manager, (item) => item.props.role === 'tablist' && item.props['aria-label'] === '按出图模式分两份清单').length === 1,
+  textOf(manager).slice(0, 120),
+)
+
+// ---- 左栏只有名字；右栏跟着选中项换
+check(
+  '左栏一行一条，只有名字',
+  favNames(tree).join('/') === '海边日落/早先那句/窗台猫',
   favNames(tree).join('/'),
 )
 const leftText = textOf(favList(tree))
 check(
-  '左栏不显示内容，只有标题',
+  '左栏不显示正文，只有名字',
   !leftText.includes('背景换成') && !leftText.includes('早先存的一句旧话') &&
     !leftText.includes('一只猫在窗台'),
   leftText,
 )
 check(
+  '名字只占一行（超出省略）并把全文放在 title 里',
+  favItem(tree, '海边日落').props.title === '海边日落' &&
+    /white-space:\s*nowrap/.test(cssBody('.mw-favrowtitle')) &&
+    /text-overflow:\s*ellipsis/.test(cssBody('.mw-favrowtitle')),
+  cssBody('.mw-favrowtitle'),
+)
+check(
+  '每条下面一行两枚版本标签：写了的那版实心、没写的写「未设」（6 枚 = 3 条 × 2 版）',
+  favChips(favList(manager)).length === 6 &&
+    favChips(favRows(manager)[0]).length === 2 &&
+    favChips(favList(manager)).filter((chip) => hasClass(chip, 'on')).length === 3 &&
+    favChips(favRows(manager)[0]).map(textOf).join('/') === 'H3/Qwen 未设',
+  String(favChips(favList(manager)).length) + ' 枚 / 第一条 ' +
+    favChips(favRows(manager)[0]).map(textOf).join('/'),
+)
+check(
+  '行高统一：条目有固定的最小高度',
+  /min-block-size:\s*58px/.test(cssBody('.mw-favitem')),
+  cssBody('.mw-favitem'),
+)
+check(
   '打开时默认选中第一条，aria-current 在它身上',
   favItem(tree, '海边日落').props['aria-current'] === 'true' &&
-    favItem(tree, '未命名').props['aria-current'] === undefined,
+    favItem(tree, '早先那句').props['aria-current'] === undefined,
   String(favItem(tree, '海边日落').props['aria-current']),
 )
 check(
-  '下拉的顺序和左栏一致（旧条目显示「未命名」）',
-  favoriteOptionText(tree) === '选一条常用提示词…/海边日落/未命名/窗台猫',
+  '列表只占一次 Tab：列表里只有一个元素能 Tab 进来',
+  findAll(favItems(tree), (item) => item.props.tabIndex !== undefined && item.props.tabIndex !== -1).length === 1,
+  findAll(favItems(tree), (item) => item.props.tabIndex !== undefined && item.props.tabIndex !== -1)
+    .map(classOf).join('/'),
+)
+check(
+  '工作台下拉的顺序和左栏一致（只列文生图这份清单）',
+  favoriteOptionText(tree) === '选一条常用提示词…/海边日落/早先那句/窗台猫',
   favoriteOptionText(tree),
 )
 check(
-  '右栏显示的是选中那条：名字 + 内容',
+  '右栏显示的是选中那条：名字 + 正文',
   favNameInput(tree).props.value === '海边日落' &&
     favTextInput(tree).props.value === '背景换成海边日落',
   String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
 )
+check(
+  '名字输入直接当标题：40 字上限 + 实时计数',
+  favNameInput(tree).props.maxLength === 40 &&
+    textOf(favEditor(tree)).includes('4/40'),
+  textOf(favEditor(tree)).slice(0, 120),
+)
+check(
+  '右栏有版本页签（H3-Image / Qwen-Image-2.1），写了的那版标字数、没写的标「未设」',
+  Boolean(favVersionTab(manager, 'h3')) && Boolean(favVersionTab(manager, 'qwen')) &&
+    textOf(favVersionTab(manager, 'h3')).includes('H3-Image') &&
+    textOf(favVersionTab(manager, 'h3')).includes('背景换成海边日落'.length + ' 字') &&
+    textOf(favVersionTab(manager, 'qwen')).includes('未设'),
+  textOf(favVersionTab(manager, 'h3')) + ' / ' + textOf(favVersionTab(manager, 'qwen')),
+)
+check(
+  '正文只显示当前那一版的框，没维护的那版还没切过去',
+  Boolean(favTextInputFor(tree, 'h3')) && !favTextInputFor(tree, 'qwen'),
+  String(Boolean(favTextInputFor(tree, 'h3'))) + ' / ' + String(Boolean(favTextInputFor(tree, 'qwen'))),
+)
+
+// ---- 切清单：只显示那一份的条目，切回来还在
+favModeTab(tree, 'image2image').props.onClick()
+tree = paint()
+check(
+  '切到改图清单：左栏只显示改图的条目',
+  favNames(tree).join('/') === '换背景',
+  favNames(tree).join('/'),
+)
+check(
+  '切到改图清单：右栏跟着换人',
+  favNameInput(tree).props.value === '换背景' &&
+    favTextInput(tree).props.value === '背景换成纯色',
+  String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
+)
+check(
+  '切清单不动数据：改图那份只有 1 条',
+  textOf(favModeTab(tree, 'image2image')).includes('1/10'),
+  textOf(favModeTab(tree, 'image2image')),
+)
+favModeTab(tree, 'text2image').props.onClick()
+tree = paint()
+check(
+  '切回文生图，三条都在、还选着第一条',
+  favNames(tree).join('/') === '海边日落/早先那句/窗台猫' &&
+    favItem(tree, '海边日落').props['aria-current'] === 'true',
+  favNames(tree).join('/'),
+)
+
+// ---- 切版本页签：换到没写的那一版，直接给空框（写就是补上）
+favVersionTab(tree, 'qwen').props.onClick()
+tree = paint()
+check(
+  '点 Qwen 版页签：这一版的框出现，并且是空的',
+  Boolean(favTextInputFor(tree, 'qwen')) &&
+    favTextInputFor(tree, 'qwen').props.value === '',
+  String(favTextInputFor(tree, 'qwen') && favTextInputFor(tree, 'qwen').props.value),
+)
+check(
+  '没维护的那一版用占位文案说清「写一段、点保存就是补上这一版」',
+  String(favTextInputFor(tree, 'qwen').props.placeholder).includes('写一段、点「保存修改」，就是给这条补上这一版'),
+  String(favTextInputFor(tree, 'qwen').props.placeholder),
+)
+check(
+  '没写的那一版没有「删除这一版」（写之前没有东西可删）',
+  !findAll(favEditor(tree), (item) => item.type === 'button' && textOf(item) === '删除这一版').length,
+  textOf(favEditor(tree)).slice(0, 200),
+)
+check(
+  '版本页签的选中态跟着换',
+  favVersionTab(tree, 'qwen').props['aria-selected'] === true &&
+    favVersionTab(tree, 'h3').props['aria-selected'] === false,
+  String(favVersionTab(tree, 'qwen').props['aria-selected']),
+)
+favVersionTab(tree, 'h3').props.onClick()
+tree = paint()
 
 // ---- 点第 2 条，右栏换成它的内容
-favItem(tree, '未命名').props.onClick()
+favItem(tree, '早先那句').props.onClick()
 tree = paint()
 check(
   '点第 2 条之后当前项跟着换',
-  favItem(tree, '未命名').props['aria-current'] === 'true' &&
+  favItem(tree, '早先那句').props['aria-current'] === 'true' &&
     favItem(tree, '海边日落').props['aria-current'] === undefined,
-  String(favItem(tree, '未命名').props['aria-current']),
+  String(favItem(tree, '早先那句').props['aria-current']),
 )
 check(
-  '右栏显示第 2 条的内容（它本来没名字）',
-  favTextInput(tree).props.value === '早先存的一句旧话' && favNameInput(tree).props.value === '',
+  '右栏显示第 2 条的内容',
+  favTextInput(tree).props.value === '早先存的一句旧话' && favNameInput(tree).props.value === '早先那句',
   String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
 )
 
@@ -1683,7 +1849,30 @@ const updatesBeforeText = updateCalls()
 favTextInput(tree).props.onChange({ target: { value: '背景换成黄昏的海边' } })
 tree = paint()
 check('只改了内容、还没点「保存修改」时不发请求', updateCalls() === updatesBeforeText, String(updateCalls() - updatesBeforeText))
+check(
+  '有未保存的改动时：版本页签上出现小圆点、底部状态行写清是哪一版',
+  Boolean(findAll(favVersionTab(tree, 'h3'), (item) => hasClass(item, 'mw-favdot'))[0]) &&
+    textOf(findAll(managerDialog(tree), (item) => hasClass(item, 'mw-favstatus'))[0]) === '有未保存的改动：H3 版',
+  textOf(findAll(managerDialog(tree), (item) => hasClass(item, 'mw-favstatus'))[0]),
+)
+// 忙态：保存发出去还没回来时，所有会再发请求的按钮都点不动（连点不会发两次）。
 favAction(tree, '保存修改').props.onClick()
+const busyTree = paint()
+check(
+  '保存进行中：新增、保存、删除、两份清单页签、版本页签都禁用',
+  favAdd(busyTree).props.disabled === true &&
+    favAction(busyTree, '保存修改').props.disabled === true &&
+    favAction(busyTree, '删除这条').props.disabled === true &&
+    favModeTab(busyTree, 'image2image').props.disabled === true &&
+    favVersionTab(busyTree, 'qwen').props.disabled === true,
+  [
+    String(favAdd(busyTree).props.disabled),
+    String(favAction(busyTree, '保存修改').props.disabled),
+    String(favAction(busyTree, '删除这条').props.disabled),
+    String(favModeTab(busyTree, 'image2image').props.disabled),
+    String(favVersionTab(busyTree, 'qwen').props.disabled),
+  ].join('/'),
+)
 await settle()
 tree = paint()
 const contentPost = lastUpdatePost()
@@ -1695,21 +1884,23 @@ check(
   JSON.stringify(contentPost && contentPost.body),
 )
 check(
-  '改内容之后左栏标题不变、顺序不变、也没多出一条',
-  favNames(tree).join('/') === '海边日落/未命名/窗台猫',
+  '改内容之后左栏名字不变、顺序不变、也没多出一条',
+  favNames(tree).join('/') === '海边日落/早先那句/窗台猫',
   favNames(tree).join('/'),
 )
 check(
-  '改内容之后右栏显示新内容',
-  favTextInput(tree).props.value === '背景换成黄昏的海边',
-  String(favTextInput(tree).props.value),
+  '改内容之后右栏显示新内容，状态行写「已保存」',
+  favTextInput(tree).props.value === '背景换成黄昏的海边' &&
+    textOf(findAll(managerDialog(tree), (item) => hasClass(item, 'mw-favstatus'))[0]).includes('已保存'),
+  String(favTextInput(tree).props.value) + ' / ' +
+    textOf(findAll(managerDialog(tree), (item) => hasClass(item, 'mw-favstatus'))[0]),
 )
 
 // ---- 改名字：也是 /favorites/update，id 不变，所以顺序和座次都不动
-favItem(tree, '未命名').props.onClick()
+favItem(tree, '早先那句').props.onClick()
 tree = paint()
 const updatesBeforeRename = updateCalls()
-favNameInput(tree).props.onChange({ target: { value: '早先那句' } })
+favNameInput(tree).props.onChange({ target: { value: '早先的话' } })
 tree = paint()
 favAction(tree, '保存修改').props.onClick()
 await settle()
@@ -1718,18 +1909,18 @@ const renamePost = lastUpdatePost()
 check(
   '改名字发的是 update：只带 id 和新名字，不重发文案',
   updateCalls() === updatesBeforeRename + 1 &&
-    Boolean(renamePost) && renamePost.body.id === 'f2' && renamePost.body.title === '早先那句' &&
+    Boolean(renamePost) && renamePost.body.id === 'f2' && renamePost.body.title === '早先的话' &&
     renamePost.body.text === undefined,
   JSON.stringify(renamePost && renamePost.body),
 )
 check(
-  '重命名之后左栏标题变了',
-  favNames(tree).join('/') === '海边日落/早先那句/窗台猫',
+  '重命名之后左栏名字变了',
+  favNames(tree).join('/') === '海边日落/早先的话/窗台猫',
   favNames(tree).join('/'),
 )
 check(
-  '重命名之后右栏的标题和名字框都是新名字',
-  textOf(favEditor(tree)).includes('早先那句') && favNameInput(tree).props.value === '早先那句',
+  '重命名之后右栏的名字框就是新名字',
+  favNameInput(tree).props.value === '早先的话',
   String(favNameInput(tree).props.value),
 )
 
@@ -1755,11 +1946,30 @@ check(
 )
 check(
   '改名不会把这条顶到队首：左栏位置不变',
-  favNames(tree).join('/') === '海边日落/早先那句/窗边猫',
+  favNames(tree).join('/') === '海边日落/早先的话/窗边猫',
   favNames(tree).join('/'),
 )
 
-// ---- 排序：左栏底部一对按钮，作用于选中项
+// ---- 改名撞了同名：服务端 409 的原话原样显示在右栏提示区
+favNameInput(tree).props.onChange({ target: { value: '海边日落' } })
+tree = paint()
+favAction(tree, '保存修改').props.onClick()
+await settle()
+tree = paint()
+check(
+  '改名撞同名时把服务端的 409 原话原样显示出来（不吞掉）',
+  textOf(favEditor(tree)).includes('已经有同名的一条了'),
+  textOf(favEditor(tree)).slice(0, 240),
+)
+favNameInput(tree).props.onChange({ target: { value: '窗边猫' } })
+tree = paint()
+check(
+  '把名字改回去之后提示区不再显示那句错误',
+  !textOf(favEditor(tree)).includes('已经有同名的一条了'),
+  textOf(favEditor(tree)).slice(0, 200),
+)
+
+// ---- 排序：左栏底部一对按钮，作用于选中项（只在当前这份清单里挪）
 favItem(tree, '海边日落').props.onClick()
 tree = paint()
 check(
@@ -1778,7 +1988,7 @@ favAction(tree, '上移').props.onClick()
 tree = paint()
 check(
   '选中的是最后一条，点「上移」把它往前挪了一位',
-  favNames(tree).join('/') === '海边日落/窗边猫/早先那句',
+  favNames(tree).join('/') === '海边日落/窗边猫/早先的话',
   favNames(tree).join('/'),
 )
 const storedOrder = (() => {
@@ -1790,30 +2000,35 @@ const storedOrder = (() => {
   }
 })()
 check(
-  '顺序写进了本机存储（三条各占一个座次）',
-  storedOrder.length === 3,
+  '顺序写进了本机存储（四条各占一个座次，含另一份清单的那条）',
+  storedOrder.length === 4,
+  JSON.stringify(storedOrder),
+)
+check(
+  '在文生图里挪动，改图那条的座次没被动到',
+  storedOrder.indexOf('f4') === 3,
   JSON.stringify(storedOrder),
 )
 check(
   '下拉的顺序立刻跟着变',
-  favoriteOptionText(tree) === '选一条常用提示词…/海边日落/窗边猫/早先那句',
+  favoriteOptionText(tree) === '选一条常用提示词…/海边日落/窗边猫/早先的话',
   favoriteOptionText(tree),
 )
 favAction(tree, '下移').props.onClick()
 tree = paint()
 check(
   '「下移」也生效',
-  favNames(tree).join('/') === '海边日落/早先那句/窗边猫',
+  favNames(tree).join('/') === '海边日落/早先的话/窗边猫',
   favNames(tree).join('/'),
 )
 
-// ---- 新增：左栏多一条「新的一条（还没保存）」，右栏写它的名字和内容
+// ---- 新增：右栏直接写，左栏不摆一行假的「新的一条」
 const addBefore = favPosts()
 favAdd(tree).props.onClick()
 tree = paint()
 check(
-  '点「＋ 新增」左栏立刻多出一条还没保存的',
-  textOf(favList(tree)).includes('新的一条（还没保存）'),
+  '点「＋ 新增一条」左栏不出现假的「新的一条（还没保存）」',
+  !textOf(favList(tree)).includes('新的一条（还没保存）'),
   textOf(favList(tree)),
 )
 check(
@@ -1842,17 +2057,24 @@ await settle()
 tree = paint()
 const addPost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
 check(
-  '新增发的是名字 + 内容',
-  Boolean(addPost) && addPost.body.title === '海边夜色' && addPost.body.text === '背景换成夜里的海边',
+  '新增发的是名字 + 内容，并且带上 mode（= 当前页签那份清单）',
+  Boolean(addPost) && addPost.body.title === '海边夜色' &&
+    addPost.body.text === '背景换成夜里的海边' &&
+    addPost.body.mode === 'text2image' && addPost.body.provider === 'h3',
   JSON.stringify(addPost && addPost.body),
 )
 check(
-  '新增之后左栏追加了这条并选中它',
-  favNames(tree).join('/') === '海边夜色/海边日落/早先那句/窗边猫' &&
+  '新增之后左栏多了这条并选中它',
+  favNames(tree).join('/') === '海边夜色/海边日落/早先的话/窗边猫' &&
     favItem(tree, '海边夜色').props['aria-current'] === 'true',
   favNames(tree).join('/'),
 )
-check('新增之后计数跟着涨', textOf(tree).includes('（4/10）'), textOf(tree).slice(0, 200))
+check(
+  '新增之后这份清单的计数跟着涨（4/10），另一份不变',
+  textOf(favModeTab(tree, 'text2image')).includes('4/10') &&
+    textOf(favModeTab(tree, 'image2image')).includes('1/10'),
+  textOf(favModeTab(tree, 'text2image')) + ' / ' + textOf(favModeTab(tree, 'image2image')),
+)
 check(
   '新增之后右栏编辑的就是这条新的',
   favNameInput(tree).props.value === '海边夜色' &&
@@ -1860,28 +2082,102 @@ check(
   String(favNameInput(tree).props.value),
 )
 
-// ---- 有改动没保存就切走：直接丢掉，但必须说一句
+// ---- 有改动没保存就切走：先拦下确认，默认焦点在「留下继续改」
 favTextInput(tree).props.onChange({ target: { value: '临时改的，不保存' } })
 tree = paint()
 const postsBeforeSwitch = favPosts()
 favItem(tree, '海边日落').props.onClick()
 tree = paint()
+const leaveDlg = favLeaveDialog(tree)
+const leaveButtons = leaveDlg ? findAll(leaveDlg, (node) => node.type === 'button') : []
 check(
-  '有没保存的改动时切走，会明说改动丢掉了',
-  textOf(favEditor(tree)).includes('改动还没保存，切走就丢掉了'),
-  textOf(favEditor(tree)).slice(0, 240),
+  '有没保存的改动时切条目先拦下确认',
+  Boolean(leaveDlg) && textOf(leaveDlg).includes('这条有改动还没保存'),
+  textOf(leaveDlg),
 )
 check(
-  '切走确实换了人：右栏是另一条的名字和内容',
-  favTextInput(tree).props.value === '背景换成黄昏的海边' &&
+  '确认框两个按钮：「留下继续改」在前（带默认焦点）、「不保存，换过去」在后',
+  leaveButtons.length === 2 && textOf(leaveButtons[0]) === '留下继续改' &&
+    Boolean(leaveButtons[0].props.ref) && textOf(leaveButtons[1]) === '不保存，换过去',
+  leaveButtons.map(textOf).join('/'),
+)
+check(
+  '还没答之前没有换人',
+  favItem(tree, '海边夜色').props['aria-current'] === 'true',
+  String(favItem(tree, '海边夜色').props['aria-current']),
+)
+if (leaveButtons[0]) leaveButtons[0].props.onClick()
+tree = paint()
+check(
+  '点「留下继续改」还停在原来那条，草稿还在',
+  favItem(tree, '海边夜色').props['aria-current'] === 'true' &&
+    favTextInput(tree).props.value === '临时改的，不保存',
+  String(favTextInput(tree).props.value),
+)
+check('点「留下继续改」没有发请求', favPosts() === postsBeforeSwitch, String(favPosts() - postsBeforeSwitch))
+
+favItem(tree, '海边日落').props.onClick()
+tree = paint()
+const leaveGo = findAll(favLeaveDialog(tree), (node) => node.type === 'button' && textOf(node) === '不保存，换过去')[0]
+if (leaveGo) leaveGo.props.onClick()
+tree = paint()
+check(
+  '点「不保存，换过去」才真的切过去',
+  favItem(tree, '海边日落').props['aria-current'] === 'true' &&
     favNameInput(tree).props.value === '海边日落',
-  String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
+  String(favNameInput(tree).props.value),
 )
 check('切走时那份没保存的改动没有被悄悄发出去', favPosts() === postsBeforeSwitch, String(favPosts() - postsBeforeSwitch))
 
+// ---- 切清单也要先拦下（草稿不跟着别人走）
+favTextInput(tree).props.onChange({ target: { value: '再加一句' } })
+tree = paint()
+favModeTab(tree, 'image2image').props.onClick()
+tree = paint()
+const leaveMode = favLeaveDialog(tree)
+check(
+  '切清单也要先拦下，并且说清是「换到另一份清单」',
+  Boolean(leaveMode) && textOf(leaveMode).includes('换到另一份清单之前先保存') &&
+    textOf(leaveMode).includes('不保存，换清单'),
+  textOf(leaveMode),
+)
+const stayMode = findAll(leaveMode || {}, (node) => node.type === 'button' && textOf(node) === '留下继续改')[0]
+if (stayMode) stayMode.props.onClick()
+tree = paint()
+check(
+  '留在原清单：页签还是文生图',
+  favModeTab(tree, 'text2image').props['aria-selected'] === true,
+  String(favModeTab(tree, 'text2image').props['aria-selected']),
+)
+
+// ---- Esc 也先拦下，不是直接关掉
+favShell(tree).props.onKeyDown({ key: 'Escape', preventDefault() {} })
+tree = paint()
+check(
+  '按 Esc 先弹确认（「不保存，关掉」），不是直接关掉',
+  Boolean(favLeaveDialog(tree)) && textOf(favLeaveDialog(tree)).includes('不保存，关掉'),
+  textOf(favLeaveDialog(tree)),
+)
+const stayEsc = findAll(favLeaveDialog(tree), (node) => node.type === 'button' && textOf(node) === '留下继续改')[0]
+if (stayEsc) stayEsc.props.onClick()
+tree = paint()
+check('点「留下继续改」之后管理面板还开着', Boolean(managerDialog(tree)))
+check(
+  'Esc / 返回手势也走原生 cancel 事件（不支持 closedby 的浏览器同样被拦住）',
+  /addEventListener\('cancel'/.test(source) && /onCancel: \(\) => \{/.test(source),
+  'cancel 监听在 Modal 上',
+)
+
+// 把这份草稿丢掉，回到干净状态：再点一次别的条目并选「不保存」。
+favItem(tree, '窗边猫').props.onClick()
+tree = paint()
+const leaveGo2 = findAll(favLeaveDialog(tree), (node) => node.type === 'button' && textOf(node) === '不保存，换过去')[0]
+if (leaveGo2) leaveGo2.props.onClick()
+tree = paint()
+
 // ---- 删除：仍然先问一句，写明删的是哪一条，而且只删选中那条
 const removesBeforeDelete = removeCalls()
-favItem(tree, '早先那句').props.onClick()
+favItem(tree, '早先的话').props.onClick()
 tree = paint()
 favAction(tree, '删除这条').props.onClick()
 await settle()
@@ -1892,7 +2188,7 @@ const favoriteDialogButtons = favoriteDialog ? findAll(favoriteDialog, (node) =>
 const favoriteDialogTitle = favoriteDialog ? findAll(favoriteDialog, (node) => node.type === 'h1')[0] : undefined
 check(
   '删除先弹二次确认，写明删的是哪一条',
-  textOf(favoriteDialog).includes('删掉「早先那句」以后'),
+  textOf(favoriteDialog).includes('删掉「早先的话」以后'),
   textOf(favoriteDialog),
 )
 check(
@@ -1901,9 +2197,10 @@ check(
   textOf(favoriteDialogTitle),
 )
 check(
-  '两个按钮是「不删了」和「删掉」，安全的那个在前',
+  '两个按钮是「不删了」和「删掉」，安全的那个在前且带默认焦点',
   favoriteDialogButtons.length === 2 &&
     textOf(favoriteDialogButtons[0]) === '不删了' &&
+    Boolean(favoriteDialogButtons[0].props.ref) &&
     textOf(favoriteDialogButtons[1]) === '删掉',
   favoriteDialogButtons.map(textOf).join('/'),
 )
@@ -1911,7 +2208,7 @@ if (favoriteDialogButtons[0]) favoriteDialogButtons[0].props.onClick()
 await settle()
 tree = paint()
 check('点「不删了」仍然没有删', removeCalls() === removesBeforeDelete, String(removeCalls() - removesBeforeDelete))
-check('点「不删了」对话框关掉', !textOf(tree).includes('删掉「早先那句」以后'))
+check('点「不删了」对话框关掉', !textOf(tree).includes('删掉「早先的话」以后'))
 check('点「不删了」左栏还是四条', favNames(tree).length === 4, favNames(tree).join('/'))
 
 favAction(tree, '删除这条').props.onClick()
@@ -1935,12 +2232,12 @@ check(
   favNames(tree).join('/'),
 )
 check(
-  '删掉之后右栏换到下一条，不停在已经不存在的条目上',
-  !textOf(favEditor(tree)).includes('早先那句') &&
+  '删掉之后右栏换到这份清单里的下一条，不停在已经不存在的条目上',
+  !textOf(favEditor(tree)).includes('早先的话') &&
     String(favTextInput(tree) && favTextInput(tree).props.value) !== '早先存的一句旧话',
   String(favTextInput(tree) && favTextInput(tree).props.value),
 )
-check('删掉的那条不在下拉里了', !favoriteOptionText(tree).includes('早先那句'), favoriteOptionText(tree))
+check('删掉的那条不在下拉里了', !favoriteOptionText(tree).includes('早先的话'), favoriteOptionText(tree))
 
 // ---- 关闭：下拉的顺序跟着左栏走；重挂载也还在（本机偏好）
 press(tree, '关闭')
@@ -1960,7 +2257,7 @@ check(
   favoriteOptionText(tree),
 )
 
-// ---- 空态：一条都没有时，左栏写清下一步怎么做
+// ---- 空态：这份清单一格都没有时，左栏只留一句话、右栏给主按钮
 replies.favorites = { status: 200, body: { items: [], limit: 10 } }
 localStore.clear()
 tree = await mountText()
@@ -1968,27 +2265,65 @@ press(tree, '管理常用提示词')
 await settle()
 tree = paint()
 check(
-  '一条都没有时左栏写清怎么办',
-  textOf(favList(tree)).includes('还没有常用提示词，点上面「＋ 新增」存一条'),
+  '一条都没有时左栏只留一句「这份清单还是空的」',
+  textOf(favList(tree)).includes('这份清单还是空的'),
   textOf(favList(tree)),
 )
 check(
+  '一条都没有时右栏给主按钮「＋ 新增一条」',
+  Boolean(favAction(favEditor(tree), '＋ 新增一条')),
+  textOf(favEditor(tree)),
+)
+check(
   '一条都没有时右栏不假装有东西可改',
-  !favNameInput(tree) && textOf(favEditor(tree)).includes('新增'),
+  !favNameInput(tree),
   textOf(favEditor(tree)),
 )
 
-// ---- ⑥ 「＋ 新增」换了表现形式：它是动作，不是列表里的一行
+// ---- 上限：一份清单满 10 条时，新增禁用并写清原因；另一份清单不受影响
+const tenItems = Array.from({ length: 10 }, (_, index) => ({
+  id: 'ten-' + (index + 1),
+  title: '第 ' + (index + 1) + ' 条',
+  mode: 'text2image',
+  texts: { h3: { text: '第 ' + (index + 1) + ' 条的话' } },
+}))
+replies.favorites = { status: 200, body: { items: tenItems, limit: 10 } }
+localStore.clear()
+tree = await mountText()
+check(
+  '这份清单满了：工作台的保存按钮写清「先删一条」',
+  textOf(tree).includes('这份清单已存满 10 条，先删一条'),
+  textOf(tree).slice(0, 400),
+)
+press(tree, '管理常用提示词')
+await settle()
+tree = paint()
+check(
+  '这份清单满了：页签写 10/10，新增按钮禁用并说明原因',
+  textOf(favModeTab(tree, 'text2image')).includes('10/10') &&
+    favAdd(tree).props.disabled === true &&
+    String(favAdd(tree).props.title).includes('已经满 10 条'),
+  textOf(favModeTab(tree, 'text2image')) + ' / ' + String(favAdd(tree).props.title),
+)
+favModeTab(tree, 'image2image').props.onClick()
+tree = paint()
+check(
+  '上限按清单分：切到改图那份，新增照样能点',
+  favAdd(tree).props.disabled === false,
+  String(favAdd(tree).props.disabled),
+)
+
+// ---- ⑥ 「＋ 新增一条」换了表现形式：它是动作，不是列表里的一行
 //
 // 用户原话：「这个『新增一条』样式跟下面的实际条目太相似了，根本不明显」。
-// 所以它挪进左栏标题行，做成描边胶囊按钮；和条目既不同位置、也不同样式。
+// 所以它单独占左栏最上面一整行，做成描边虚线按钮；和条目既不同位置、也不同样式。
 replies.favorites = {
   status: 200,
   body: {
     items: [
-      { id: 'f1', title: '海边日落', text: '背景换成海边日落', mode: 'image2image' },
-      { id: 'f2', title: '窗台猫', text: '一只猫在窗台', mode: 'text2image' },
-      { id: 'f3', title: '换背景', text: '背景换成纯色', mode: 'image2image' },
+      { id: 'f1', title: '海边日落', mode: 'text2image', texts: { h3: { text: '背景换成海边日落' } } },
+      { id: 'f2', title: '窗台猫', mode: 'text2image', texts: { h3: { text: '一只猫在窗台' } } },
+      { id: 'f3', title: '换背景', mode: 'text2image', texts: { h3: { text: '背景换成纯色' } } },
     ],
     limit: 10,
   },
@@ -2002,28 +2337,28 @@ const addEntry = favAdd(tree)
 const addInHead = favHead(tree) ? findAll(favHead(tree), (item) => item === addEntry).length : 0
 const addInList = favItems(tree) ? findAll(favItems(tree), (item) => item === addEntry).length : 0
 check(
-  '「＋ 新增」在左栏标题行里，不在列表里（不占一行）',
+  '「＋ 新增一条」是左栏自己的动作行，不在列表里（不占一行）',
   Boolean(addEntry) && addInHead === 1 && addInList === 0,
-  '标题行 ' + String(addInHead) + ' / 列表 ' + String(addInList),
+  '动作行 ' + String(addInHead) + ' / 列表 ' + String(addInList),
 )
 const favAddCss = cssBody('.mw-favadd')
 const favItemCss = cssBody('.mw-favitem')
 check(
-  '「＋ 新增」有自己的一套样式（描边胶囊 + 品牌色），不和条目同款',
+  '「＋ 新增一条」有自己的一套样式（整行虚线按钮 + 品牌色），不和条目同款',
   favAddCss.length > 0 && favAddCss !== favItemCss &&
-    /border-radius:\s*999px/.test(favAddCss) &&
-    /border:\s*1px solid var\(--dsw-alias-brand-primary\)/.test(favAddCss) &&
+    /width:\s*100%/.test(favAddCss) &&
+    /border:\s*1px dashed var\(--dsw-alias-brand-primary\)/.test(favAddCss) &&
     /background:\s*color-mix/.test(favAddCss) &&
     !hasClass(addEntry, 'mw-favitem'),
   favAddCss,
 )
 check(
-  '「＋ 新增」的读屏名字是「新增一条常用提示词」',
+  '「＋ 新增一条」的读屏名字是「新增一条常用提示词」',
   Boolean(addEntry) && addEntry.props['aria-label'] === '新增一条常用提示词',
   String(addEntry && addEntry.props['aria-label']),
 )
 check(
-  '「＋ 新增」看得见是一个动作：图标 ＋ 加文字',
+  '「＋ 新增一条」看得见是一个动作：图标 ＋ 加文字',
   textOf(addEntry).includes('新增') && textOf(addEntry).includes('＋'),
   textOf(addEntry),
 )
@@ -2127,6 +2462,13 @@ check(
   'moveBefore / before 都在源码里',
 )
 check(
+  '拖动中可以按 Esc 取消：回到原位并播报「已取消」',
+  /function onFavoriteDragKey/.test(source) &&
+    /event\.key !== 'Escape'/.test(source) &&
+    /setFavoriteMoveNotice\('已取消'\)/.test(source),
+  'onFavoriteDragKey / 已取消',
+)
+check(
   '少动效的偏好下跳过滑动',
   /@media \(prefers-reduced-motion: reduce\) \{\s*\.mw-favitem \{ transition: none; \}/.test(source),
   cssBody('.mw-favitem'),
@@ -2215,6 +2557,34 @@ check(
   Boolean(favAction(tree, '上移')) && Boolean(favAction(tree, '下移')),
   textOf(favList(tree)).slice(0, 120),
 )
+check(
+  '整个列表只占一次 Tab：把手不进 Tab 顺序，只有选中那条的名字能 Tab 进来',
+  favHandles(tree).every((item) => item.props.tabIndex === -1) &&
+    favItemNodes(tree).filter((item) => item.props.tabIndex === 0).length === 1,
+  favHandles(tree).map((item) => String(item.props.tabIndex)).join('/'),
+)
+check(
+  '播报区在列表外，而且只有一处（不给列表本身挂 aria-live）',
+  findAll(managerDialog(tree), (item) => item.props.role === 'status').length === 1 &&
+    !findAll(favItems(tree), (item) => item.props['aria-live'] !== undefined).length,
+  String(findAll(managerDialog(tree), (item) => item.props.role === 'status').length),
+)
+
+// 键盘：裸 ↑↓ 在列表里换条目（列表只占一次 Tab）；Alt+↓ 把这条往后挪一位。
+const listBox = favItems(tree)
+const beforeArrow = favNames(tree).join('/')
+listBox.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+tree = paint()
+check(
+  '↑↓ 在列表里换条目（不用先 Tab 到每一条）',
+  favNames(tree).join('/') === beforeArrow &&
+    favItemNodes(tree).filter((item) => item.props['aria-current'] === 'true').length === 1 &&
+    favItem(tree, '海边日落').props['aria-current'] === undefined,
+  favItemNodes(tree).map((item) => String(item.props['aria-current'])).join('/'),
+)
+// 换回第一条，继续测「挪一位」。
+favItems(tree).props.onKeyDown({ key: 'Home', preventDefault() {} })
+tree = paint()
 
 // 键盘：Alt+↓ 把这条往后挪一位；裸方向键留给读屏的浏览模式，不许抢。
 const firstHandle = favHandles(tree)[0]
@@ -2250,13 +2620,25 @@ check(
   favNames(tree).join('/') + ' / ' + storedFavoriteKeys(),
 )
 
-// 最后再确认一次：换掉样子之后，「＋ 新增」点下去照样能新增。
+// 最后再确认一次：换掉样子之后，「＋ 新增一条」点下去右栏照样进入新增。
 favAdd(tree).props.onClick()
 tree = paint()
 check(
-  '点「＋ 新增」仍然能新增一条',
-  textOf(favList(tree)).includes('新的一条（还没保存）'),
-  textOf(favList(tree)),
+  '点「＋ 新增一条」照样能进入新增（右栏是空的编辑区 + 「保存这条」）',
+  Boolean(favNameInput(tree)) && favNameInput(tree).props.value === '' &&
+    Boolean(favAction(tree, '保存这条')) &&
+    !textOf(favList(tree)).includes('新的一条（还没保存）'),
+  textOf(favEditor(tree)).slice(0, 160),
+)
+
+// 打开浮层时焦点落在第一条条目上（不是右上角的「关闭」）：这条约定写在
+// FAV_OPEN_FOCUS 里，真正的 focus 调用挂在这个选择器上。
+check(
+  '打开浮层时焦点落在第一条条目上，而不是关闭按钮',
+  (module.__test || {}).FAV_OPEN_FOCUS === '.mw-favitem.current .mw-favlabel' &&
+    new RegExp('querySelector\\(FAV_OPEN_FOCUS\\)').test(source) &&
+    !/autoFocus/.test(source.slice(source.indexOf('glow-fav-manage-title'), source.indexOf('glow-fav-manage-title') + 400)),
+  String((module.__test || {}).FAV_OPEN_FOCUS),
 )
 
 // ------------------------------- 缺陷 E：重做要把那张图一起填回来
@@ -5646,38 +6028,46 @@ replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
 SETTINGS.body.settings.imageProvider = 'h3'
 JOBS.body = { active: [], recent: [] }
 
-// ---------------- 常用提示词：同一个标题下，每个服务各存一版（texts）
+// ---------------- 常用提示词：一条两版文案（texts）+ 一份清单（mode）
 //
-// 用户要的是「一条词条里两套文案」：同一个标题，H3 一份、Qwen 一份，下拉按当前
-// 服务取对应那份；保存只存成当前服务那一版，同标题再存一次就并成第二版。
-// 每条都写明「把行为改回去哪条会红」。
+// 一条词条里两套文案：同一个标题，H3 一份、Qwen 一份，下拉按当前服务取对应那份；
+// 保存只存成当前服务那一版，同标题再存一次就并成第二版。整条归在**一份清单**
+// （文生图 / 改图），下拉与管理工作台都按 mode 过滤。
 
 const TWO_VERSION = {
   id: 'v1',
   title: '海边日落',
+  mode: 'text2image',
   texts: {
-    h3: { text: 'H3 版：海边日落，保持原来的光线', mode: 'image2image' },
-    qwen: { text: 'Qwen 版：海边日落，短一点', mode: 'text2image' },
+    h3: { text: 'H3 版：海边日落，保持原来的光线' },
+    qwen: { text: 'Qwen 版：海边日落，短一点' },
   },
   text: 'H3 版：海边日落，保持原来的光线',
-  mode: 'image2image',
 }
 const ONLY_H3 = {
   id: 'v2',
   title: '只有 H3 的一条',
-  texts: { h3: { text: '只写了 H3 的那句', mode: 'image2image' } },
+  mode: 'text2image',
+  texts: { h3: { text: '只写了 H3 的那句' } },
   text: '只写了 H3 的那句',
-  mode: 'image2image',
 }
 const ONLY_QWEN = {
   id: 'v3',
   title: '只有 Qwen 的一条',
-  texts: { qwen: { text: '只写了 Qwen 的那句', mode: 'text2image' } },
+  mode: 'text2image',
+  texts: { qwen: { text: '只写了 Qwen 的那句' } },
   text: '',
-  mode: '',
 }
 /** 升级前的老条目：只有一句原话，没有 texts。 */
-const OLD_SHAPE = { id: 'v4', title: '升级前的老条目', text: '老条目只有一句原话', mode: 'image2image' }
+const OLD_SHAPE = { id: 'v4', title: '升级前的老条目', text: '老条目只有一句原话', mode: 'text2image' }
+/** 改图那份清单里的一条：文生图的下拉不该看见它。 */
+const EDIT_ONLY = {
+  id: 'v5',
+  title: '改图的一条',
+  mode: 'image2image',
+  texts: { h3: { text: '改图用的那句' } },
+  text: '改图用的那句',
+}
 
 /** 换一份常用提示词；写接口会就地改这一份，所以每个场景都拿新的深拷贝。 */
 function setFavoritesFixture(items) {
@@ -5712,10 +6102,39 @@ check(
   favShape.favoriteVersionList({}).map((each) => each.id).join('/') === 'h3/qwen',
   favShape.favoriteVersionList({}).map((each) => each.id).join('/'),
 )
+check(
+  '条目的 mode 是权威归属：缺 mode 的老数据读作「改图」，文生图的不受影响',
+  favShape.favoriteModeOf({ mode: 'text2image' }) === 'text2image' &&
+    favShape.favoriteModeOf({}) === 'image2image' &&
+    favShape.favoriteModeOf({ texts: { h3: { text: '一句', mode: 'text2image' } } }) === 'image2image',
+  JSON.stringify([
+    favShape.favoriteModeOf({ mode: 'text2image' }),
+    favShape.favoriteModeOf({}),
+    favShape.favoriteModeOf({ texts: { h3: { text: '一句', mode: 'text2image' } } }),
+  ]),
+)
+check(
+  '场景决定清单：写一句话出图 → 文生图，拿一张图精修 → 改图',
+  favShape.favoriteModeForScene('text') === 'text2image' &&
+    favShape.favoriteModeForScene('retouch') === 'image2image',
+  String(favShape.favoriteModeForScene('text')) + ' / ' + String(favShape.favoriteModeForScene('retouch')),
+)
+check(
+  '条数按清单分别算：3 条里只有 1 条是改图',
+  favShape.favoriteModeCount(
+    [{ mode: 'text2image' }, { mode: 'text2image' }, { mode: 'image2image' }],
+    'text2image',
+  ) === 2 &&
+    favShape.favoriteModeCount(
+      [{ mode: 'text2image' }, { mode: 'text2image' }, { mode: 'image2image' }],
+      'image2image',
+    ) === 1,
+  'ok',
+)
 
-// ---- ① 下拉只列「当前服务写了那一版」的条目；挑中填的也是那一版
+// ---- ① 下拉只列「这份清单 + 当前服务写了那一版」的条目；挑中填的也是那一版
 SETTINGS.body.settings.imageProvider = 'h3'
-setFavoritesFixture([TWO_VERSION, ONLY_H3, ONLY_QWEN, OLD_SHAPE])
+setFavoritesFixture([TWO_VERSION, ONLY_H3, ONLY_QWEN, OLD_SHAPE, EDIT_ONLY])
 localStore.clear()
 tree = await mountText()
 check(
@@ -5724,11 +6143,16 @@ check(
   favoriteOptionText(tree),
 )
 check(
+  '下拉只列文生图这份清单：改图那条不出现（工作台下拉按模式过滤）',
+  !favoriteOptionText(tree).includes('改图的一条'),
+  favoriteOptionText(tree),
+)
+check(
   '升级前的老条目照样在两个服务的下拉里（两版同文）',
   favoriteOptionText(tree).includes('升级前的老条目'),
   favoriteOptionText(tree),
 )
-check('两条分明都在列表里（计数按条算，不按版本算）', textOf(tree).includes('（4/10）'), textOf(tree).slice(0, 200))
+check('这份清单的计数按条算（4 条文生图；改图那条不算）', textOf(tree).includes('（4/10）'), textOf(tree).slice(0, 200))
 check(
   '保存区写清这段存成哪一版',
   textOf(tree).includes('这段只存成 H3-Image 的版本'),
@@ -5773,7 +6197,7 @@ await settle()
 tree = paint()
 check(
   '当前服务一条都没有时给空态文案（不是空白、不报错）',
-  textOf(tree).includes('还没有 Qwen-Image-2.1 版') && textOf(tree).includes('补一份'),
+  textOf(tree).includes('还没有 Qwen-Image-2.1 版'),
   textOf(tree).slice(0, 400),
 )
 check('空态里没有那个空下拉', !favSelectOf(tree), String(Boolean(favSelectOf(tree))))
@@ -5783,7 +6207,7 @@ check(
   textOf(tree).slice(0, 300),
 )
 
-// ---- ④ 保存：带 provider；同标题第二次保存并成第二版，不多出一条
+// ---- ④ 保存：带 provider + mode；同标题第二次保存并成第二版，不多出一条
 setFavoritesFixture([])
 localStore.clear()
 tree = await mountText()
@@ -5795,9 +6219,9 @@ await settle()
 tree = paint()
 const firstSavePost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
 check(
-  '保存时带 provider（H3 下存的就是 h3 那一版）',
+  '保存时带 provider（H3 下存的就是 h3 那一版）和 mode（= 文生图这份清单）',
   Boolean(firstSavePost) && firstSavePost.body.provider === 'h3' &&
-    firstSavePost.body.text === 'H3 写的一句',
+    firstSavePost.body.text === 'H3 写的一句' && firstSavePost.body.mode === 'text2image',
   JSON.stringify(firstSavePost && firstSavePost.body),
 )
 check('第一条存下去之后是 1 条', textOf(tree).includes('（1/10）'), textOf(tree).slice(0, 200))
@@ -5823,28 +6247,35 @@ check(
   textOf(tree).slice(0, 400),
 )
 
-// ---- ⑤ 管理面板：一条两行版本，各自可改可删；删到最后一版就不让删
+// ---- ⑤ 管理面板：版本页签、改某一版、删某一版（带确认）、最后一版不让删
 press(tree, '管理常用提示词')
 await settle()
 tree = paint()
 const versionRow = favRows(tree)[0]
 check(
-  '左栏每条带两枚版本徽标（H3 / Qwen 都在写着的状态）',
+  '左栏这条的两枚版本标签都是「写着」的状态',
   Boolean(versionRow) && String(textOf(versionRow)).includes('H3') &&
     String(textOf(versionRow)).includes('Qwen') && !String(textOf(versionRow)).includes('未设'),
   String(versionRow && textOf(versionRow)),
 )
-const versionValues = () =>
-  String((favTextInputFor(tree, 'h3') || { props: {} }).props.value) + ' | ' +
-  String((favTextInputFor(tree, 'qwen') || { props: {} }).props.value)
 check(
-  '右栏两行版本：H3 一行、Qwen 一行，各自是自己的文案',
-  versionValues() === 'H3 写的一句 | Qwen 写的一句',
-  versionValues(),
+  '右栏两个版本页签都在：写了的那版标字数，没写的标「未设」',
+  Boolean(favVersionTab(tree, 'h3')) && Boolean(favVersionTab(tree, 'qwen')) &&
+    textOf(favVersionTab(tree, 'h3')).includes('H3 写的一句'.length + ' 字') &&
+    textOf(favVersionTab(tree, 'qwen')).includes('Qwen 写的一句'.length + ' 字'),
+  textOf(favVersionTab(tree, 'h3')) + ' / ' + textOf(favVersionTab(tree, 'qwen')),
+)
+favVersionTab(tree, 'qwen').props.onClick()
+tree = paint()
+check(
+  '切到 Qwen 版：框里是 Qwen 那一版的原话',
+  String((favTextInputFor(tree, 'qwen') || { props: {} }).props.value) === 'Qwen 写的一句',
+  String((favTextInputFor(tree, 'qwen') || { props: {} }).props.value),
 )
 const updatesAll = () => posts.filter((entry) => entry.url === '/api/glow/favorites/update')
-const qwenTextInput = favTextInputFor(tree, 'qwen')
-if (qwenTextInput) qwenTextInput.props.onChange({ target: { value: 'Qwen 版改过的' } })
+if (favTextInputFor(tree, 'qwen')) {
+  favTextInputFor(tree, 'qwen').props.onChange({ target: { value: 'Qwen 版改过的' } })
+}
 tree = paint()
 favAction(tree, '保存修改').props.onClick()
 await settle()
@@ -5856,31 +6287,84 @@ check(
     versionPost.body.text === 'Qwen 版改过的' && versionPost.body.title === undefined,
   JSON.stringify(versionPost && versionPost.body),
 )
+favVersionTab(tree, 'h3').props.onClick()
+tree = paint()
 check(
   '改完 H3 那一版一个字没动（两版互不牵连）',
-  versionValues() === 'H3 写的一句 | Qwen 版改过的',
-  versionValues(),
+  String((favTextInputFor(tree, 'h3') || { props: {} }).props.value) === 'H3 写的一句',
+  String((favTextInputFor(tree, 'h3') || { props: {} }).props.value),
+)
+favVersionTab(tree, 'qwen').props.onClick()
+tree = paint()
+check(
+  '改完右栏还停在 Qwen 版，框里是新内容',
+  String((favTextInputFor(tree, 'qwen') || { props: {} }).props.value) === 'Qwen 版改过的',
+  String((favTextInputFor(tree, 'qwen') || { props: {} }).props.value),
 )
 
+// 「删除这一版」：小字链接，点下去先确认，默认焦点在「不删了」。
 const versionEntryKey = String(favRows(tree)[0].props['data-favkey'])
 const delQwen = findAll(
   favEditor(tree),
   (node) => node.type === 'button' && node.props['aria-label'] === '删掉这一条的 Qwen-Image-2.1 版',
 )[0]
-check('写过的版本有「删除这一版」', Boolean(delQwen), textOf(favEditor(tree)).slice(0, 200))
+check(
+  '写过的版本有「删除这一版」，而且和正文在一起（小字链接）',
+  Boolean(delQwen) && textOf(delQwen) === '删除这一版' && hasClass(delQwen, 'mw-favlink'),
+  textOf(favEditor(tree)).slice(0, 200),
+)
+const updatesBeforeVersionDelete = updatesAll().length
 if (delQwen) delQwen.props.onClick()
+await settle()
+tree = paint()
+const versionDialog = favVersionDialog(tree)
+const versionDialogButtons = versionDialog ? findAll(versionDialog, (node) => node.type === 'button') : []
+check(
+  '删这一版先弹确认：写明只删这一版、另一版和名字都不动',
+  textOf(versionDialog).includes('只删这一版的文案，另一版和这条的名字都不动'),
+  textOf(versionDialog),
+)
+check(
+  '确认框两个按钮：「不删了」在前（带默认焦点）、「删掉这一版」在后',
+  versionDialogButtons.length === 2 &&
+    textOf(versionDialogButtons[0]) === '不删了' &&
+    Boolean(versionDialogButtons[0].props.ref) &&
+    textOf(versionDialogButtons[1]) === '删掉这一版',
+  versionDialogButtons.map(textOf).join('/'),
+)
+check('还没确认时没有发删除请求', updatesAll().length === updatesBeforeVersionDelete, String(updatesAll().length - updatesBeforeVersionDelete))
+if (versionDialogButtons[0]) versionDialogButtons[0].props.onClick()
+await settle()
+tree = paint()
+check(
+  '点「不删了」没有删，两版都还在',
+  updatesAll().length === updatesBeforeVersionDelete &&
+    String(textOf(favRows(tree)[0])).includes('Qwen'),
+  String(textOf(favRows(tree)[0])),
+)
+favVersionTab(tree, 'qwen').props.onClick()
+tree = paint()
+const delQwenAgain = findAll(
+  favEditor(tree),
+  (node) => node.type === 'button' && node.props['aria-label'] === '删掉这一条的 Qwen-Image-2.1 版',
+)[0]
+if (delQwenAgain) delQwenAgain.props.onClick()
+await settle()
+tree = paint()
+const confirmVersion = findAll(favVersionDialog(tree), (node) => node.type === 'button' && textOf(node) === '删掉这一版')[0]
+if (confirmVersion) confirmVersion.props.onClick()
 await settle()
 tree = paint()
 const removeVersionPost = updatesAll().pop()
 check(
-  '删某一版发的是 update + provider + remove',
+  '点「删掉这一版」才发 update + provider + remove',
   Boolean(removeVersionPost) && removeVersionPost.body.provider === 'qwen' &&
     removeVersionPost.body.remove === true && removeVersionPost.body.id === versionEntryKey,
   JSON.stringify(removeVersionPost && removeVersionPost.body),
 )
 check(
-  '删掉之后那一行变成「未设」，H3 那版还留着',
-  textOf(favEditor(tree)).includes('未设') &&
+  '删掉之后右栏换回 H3 版，Qwen 页签写「未设」',
+  favVersionTab(tree, 'qwen').props['data-empty'] === 'true' &&
     String((favTextInputFor(tree, 'h3') || { props: {} }).props.value) === 'H3 写的一句',
   textOf(favEditor(tree)).slice(0, 240),
 )
@@ -5893,7 +6377,11 @@ check(
   Boolean(delH3) && delH3.props.disabled === true,
   JSON.stringify(delH3 && delH3.props.disabled),
 )
-check('删掉的那一版在左栏徽标上随之变成「未设」', String(textOf(favRows(tree)[0])).includes('未设'), String(textOf(favRows(tree)[0])))
+check(
+  '删掉的那一版在左栏标签上随之变成「未设」',
+  String(textOf(favRows(tree)[0])).includes('未设'),
+  String(textOf(favRows(tree)[0])),
+)
 
 press(tree, '关闭')
 await settle()
@@ -5904,7 +6392,7 @@ check(
   textOf(tree).slice(0, 400),
 )
 
-// ---- ⑥ 挑来的那一版自带出图方式：再存一次时沿用它的 mode，不按面板场景猜
+// ---- ⑥ 新建时带的 mode = 当前页签那份清单（不是挑来那版的老归属）
 SETTINGS.body.settings.imageProvider = 'h3'
 setFavoritesFixture([TWO_VERSION])
 localStore.clear()
@@ -5918,12 +6406,43 @@ await settle()
 tree = paint()
 const modePost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
 check(
-  '从下拉挑来的图生图版本，存回去还是 image2image（不是面板的 text2image）',
-  Boolean(modePost) && modePost.body.mode === 'image2image' && modePost.body.provider === 'h3',
+  '从文生图这份清单存回去：请求里的 mode 是 text2image',
+  Boolean(modePost) && modePost.body.mode === 'text2image' && modePost.body.provider === 'h3',
   JSON.stringify(modePost && modePost.body),
 )
 
-// ---- ⑦ 没有那一版时：写「未设」+「补一份」，点开才出现输入框；补完两版都在
+// 改图场景下新建，mode 就是 image2image（两份清单各自独立）。
+setFavoritesFixture([])
+localStore.clear()
+setFavoritesFixture([])
+tree = await mountRetouch()
+press(tree, '管理常用提示词')
+await settle()
+tree = paint()
+check(
+  '从精修这边打开，管理面板落在「改图」这份清单',
+  favModeTab(tree, 'image2image').props['aria-selected'] === true &&
+    favModeTab(tree, 'text2image').props['aria-selected'] === false,
+  String(favModeTab(tree, 'image2image').props['aria-selected']),
+)
+favAction(favEditor(tree), '＋ 新增一条').props.onClick()
+tree = paint()
+favNameInput(tree).props.onChange({ target: { value: '改图的一条' } })
+tree = paint()
+favTextInput(tree).props.onChange({ target: { value: '把背景换成纯色' } })
+tree = paint()
+favAction(tree, '保存这条').props.onClick()
+await settle()
+tree = paint()
+const editModePost = posts.filter((entry) => entry.url === '/api/glow/favorites').pop()
+check(
+  '改图这份清单里新建：请求里的 mode 是 image2image',
+  Boolean(editModePost) && editModePost.body.mode === 'image2image' &&
+    editModePost.body.title === '改图的一条',
+  JSON.stringify(editModePost && editModePost.body),
+)
+
+// ---- ⑦ 没有那一版时：同一个空框写下去就是补上（不再有「补一份」按钮）
 SETTINGS.body.settings.imageProvider = 'h3'
 setFavoritesFixture([ONLY_H3])
 localStore.clear()
@@ -5931,24 +6450,24 @@ tree = await mountText()
 press(tree, '管理常用提示词')
 await settle()
 tree = paint()
-const qwenBlock = () =>
-  findAll(favEditor(tree), (node) => node.props['data-favver-edit'] === 'qwen')[0]
-check(
-  '没有的那一版写「未设」，不摆一个不知道要不要写的空框',
-  Boolean(qwenBlock()) && String(textOf(qwenBlock())).includes('未设') &&
-    !favTextInputFor(tree, 'qwen'),
-  String(qwenBlock() && textOf(qwenBlock())),
-)
-const fillBtn = findAll(
-  favEditor(tree),
-  (node) => node.type === 'button' && node.props['aria-label'] === '给这一条补一份 Qwen-Image-2.1 版',
-)[0]
-check('「未设」旁边有「补一份」', Boolean(fillBtn), textOf(favEditor(tree)).slice(0, 220))
-if (fillBtn) fillBtn.props.onClick()
+favVersionTab(tree, 'qwen').props.onClick()
 tree = paint()
 check(
-  '点了「补一份」才出现输入的地方',
-  Boolean(favTextInputFor(tree, 'qwen')),
+  '没写的那一版页签写「未设」',
+  String(textOf(favVersionTab(tree, 'qwen'))).includes('未设'),
+  textOf(favVersionTab(tree, 'qwen')),
+)
+check(
+  '没写的那一版也直接给一个空框（不用先点「补一份」）',
+  Boolean(favTextInputFor(tree, 'qwen')) &&
+    String(favTextInputFor(tree, 'qwen').props.value) === '' &&
+    String(favTextInputFor(tree, 'qwen').props.placeholder).includes('写一段、点「保存修改」，就是给这条补上这一版'),
+  String(favTextInputFor(tree, 'qwen') && favTextInputFor(tree, 'qwen').props.placeholder),
+)
+check(
+  '「补一份」这个按钮已经删掉',
+  !findAll(favEditor(tree), (node) => node.type === 'button' && textOf(node) === '补一份').length &&
+    !textOf(favEditor(tree)).includes('补一份'),
   textOf(favEditor(tree)).slice(0, 220),
 )
 const updatesBeforeFill = updatesAll().length
@@ -5963,12 +6482,18 @@ const fillPost = updatesAll().pop()
 check(
   '补的那一版发的是 update（provider=qwen），H3 那一版不跟着变',
   updatesAll().length === updatesBeforeFill + 1 && Boolean(fillPost) &&
-    fillPost.body.provider === 'qwen' && fillPost.body.text === '补上的 Qwen 版' &&
-    String((favTextInputFor(tree, 'h3') || { props: {} }).props.value) === '只写了 H3 的那句',
+    fillPost.body.provider === 'qwen' && fillPost.body.text === '补上的 Qwen 版',
   JSON.stringify(fillPost && fillPost.body),
 )
+favVersionTab(tree, 'h3').props.onClick()
+tree = paint()
 check(
-  '补完左栏两枚徽标都变成「写着」的状态',
+  '补完之后 H3 版的原话一个字没动',
+  String((favTextInputFor(tree, 'h3') || { props: {} }).props.value) === '只写了 H3 的那句',
+  String((favTextInputFor(tree, 'h3') || { props: {} }).props.value),
+)
+check(
+  '补完左栏两枚标签都变成「写着」的状态',
   Boolean(favRows(tree)[0]) && !String(textOf(favRows(tree)[0])).includes('未设'),
   String(favRows(tree)[0] && textOf(favRows(tree)[0])),
 )

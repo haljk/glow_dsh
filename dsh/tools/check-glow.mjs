@@ -37,6 +37,12 @@ const {
   favoriteTextVersions,
   savedFavoriteShape,
   readImportedFavorite,
+  // 两份清单（文生图 / 改图）：取值、归属、说人话的标签，以及存一条时的宽松归一。
+  FAVORITE_MODES,
+  DEFAULT_FAVORITE_MODE,
+  favoriteModeLabel,
+  favoriteEntryMode,
+  readFavoriteDraft,
 } = __test
 
 let failed = 0
@@ -429,13 +435,27 @@ equal('设置的键就是白名单，顺序也固定', Object.keys(EXPORTED.sett
 equal('设置的值原样写出', EXPORTED.settings.imageBaseUrl, 'http://100.99.63.62:9742')
 equal('导出不再写 LLM 三项', LLM_SETTING_KEYS.some((key) => key in EXPORTED.settings), false)
 equal(
-  '常用提示词每条是名字 + 两套文案 + 镜像 + 模式',
+  '常用提示词每条是名字 + 清单 + 两套文案 + 镜像',
   Object.keys(EXPORTED.favorites[0]),
-  ['title', 'texts', 'text', 'mode'],
+  ['title', 'mode', 'texts', 'text'],
 )
 ok('导出的常用提示词不带本机 id', EXPORTED.favorites.every((item) => !('id' in item)), JSON.stringify(EXPORTED.favorites))
 equal('导出的常用提示词条数不变', EXPORTED.favorites.length, 2)
 equal('导出的第一条原话没被改写', EXPORTED.favorites[0].text, '背景换成海边日落')
+equal(
+  '导出带条目级的清单归属',
+  EXPORTED.favorites.map((item) => item.mode),
+  ['image2image', 'text2image'],
+)
+equal(
+  '导出时两套文案的 mode 都是条目 mode 的镜像',
+  EXPORTED.favorites.map((item) => Object.values(item.texts).map((version) => version.mode)),
+  // 老形状（只有扁平 text）进来的条目两套版本同文，两版镜像都等于条目 mode。
+  [
+    ['image2image', 'image2image'],
+    ['text2image', 'text2image'],
+  ],
+)
 
 // 没有名字的旧条目也要能出门：文件里那条规矩是「每条都有名字」，
 // 导出时用原话开头当名字，原话本身一个字不动。
@@ -445,7 +465,15 @@ const legacyExport = buildConfigExport({
   at: EXPORT_AT,
 })
 equal('没有名字的旧条目用原话开头当名字', legacyExport.favorites[0].title, '很早以前存的一句')
-equal('旧条目没带模式时补成文生图', legacyExport.favorites[0].mode, 'text2image')
+equal('旧条目里那个扁平的 mode 就是清单归属', legacyExport.favorites[0].mode, 'text2image')
+// 迁移口径：连 mode 都没有的老条目（更早的版本）一律归改图——用户确认过，
+// 文生图那份清单一上来越空越好，别把改图的词搬进去。
+const noModeExport = buildConfigExport({
+  settings: CONFIG_SETTINGS,
+  favorites: [{ id: 'p-old-2', text: '连 mode 都没有的一句' }],
+  at: EXPORT_AT,
+})
+equal('连 mode 都没有的老条目导出时归改图', noModeExport.favorites[0].mode, 'image2image')
 
 // ------------------------------------------------------ 导出 → 导入 原样回来
 
@@ -459,6 +487,21 @@ equal(
 )
 equal('导入回来的条数写进响应', ROUND_TRIP.favorites.count, 2)
 equal('没有超上限时截断数是 0', ROUND_TRIP.favorites.truncated, 0)
+// 往返之后条目的清单归属必须还在，且每一版的镜像都等于条目 mode——导入端要是
+// 又按版本上的 mode 去猜，这一条会红。
+equal(
+  '导出→导入往返：条目的清单归属保住了',
+  ROUND_TRIP.items.map((item) => item.mode),
+  ['image2image', 'text2image'],
+)
+equal(
+  '导出→导入往返：每一版的 mode 都等于条目 mode',
+  ROUND_TRIP.items.map((item) => Object.values(item.texts).map((version) => version.mode)),
+  [
+    ['image2image', 'image2image'],
+    ['text2image', 'text2image'],
+  ],
+)
 ok(
   '导入端自己生成 id，不再用文件里的',
   ROUND_TRIP.items.every((item) => item.id && !CONFIG_FAVORITES.some((fav) => fav.id === item.id)),
@@ -710,6 +753,7 @@ equal('设置项里超范围的等待时间按夹取写回', applyConfigImport(
 
 // ------------------------------------------------------------ 超条数与去重
 
+// 上限按清单分桶：13 条文生图只留 10 条，改图那一桶一条不动。
 const MANY = {
   ...EXPORTED,
   favorites: Array.from({ length: 13 }, (_, index) => ({
@@ -724,22 +768,52 @@ equal('截断数量写在响应里', CAPPED.favorites.truncated, 3)
 equal('按顺序保留前面的条目', CAPPED.items.map((item) => item.title), MANY.favorites.slice(0, 10).map((item) => item.title))
 ok('被截断的条目真的没写进去', !CAPPED.items.some((item) => item.title === '第11条'), JSON.stringify(CAPPED.items.map((item) => item.title)))
 
+// 两份清单各 10 条：文生图 12 条 + 改图 12 条 → 各留 10 条，共 20 条，丢掉 4 条。
+// 这条能反向验证「上限按 mode 分桶」：只要哪天又改回「总共 10 条」，数字立刻不对。
+const PER_MODE = {
+  ...EXPORTED,
+  favorites: [
+    ...Array.from({ length: 12 }, (_, index) => ({ title: `文${index + 1}`, text: `文生图的第${index + 1}句`, mode: 'text2image' })),
+    ...Array.from({ length: 12 }, (_, index) => ({ title: `改${index + 1}`, text: `改图的第${index + 1}句`, mode: 'image2image' })),
+  ],
+}
+const PER_MODE_IMPORT = applyConfigImport(PER_MODE, { local: CONFIG_SETTINGS })
+equal('上限按清单分别计：两份清单各留 10 条', PER_MODE_IMPORT.favorites.count, 20)
+equal('按清单分桶后各丢掉 2 条', PER_MODE_IMPORT.favorites.truncated, 4)
+equal(
+  '每个桶都保住文件里的先后顺序（文生图在前）',
+  PER_MODE_IMPORT.items.map((item) => item.title),
+  [
+    ...Array.from({ length: 10 }, (_, index) => `文${index + 1}`),
+    ...Array.from({ length: 10 }, (_, index) => `改${index + 1}`),
+  ],
+)
+equal(
+  '每条读回来都知道自己在哪份清单',
+  PER_MODE_IMPORT.items.map((item) => item.mode),
+  [...Array.from({ length: 10 }, () => 'text2image'), ...Array.from({ length: 10 }, () => 'image2image')],
+)
+
+// 去重也按清单分开算：同一句话可以说「文生图这么写、改图这么写」，
+// 那是两份清单里的两条，不是重复。
 const DEDUPED = applyConfigImport(
   {
     ...EXPORTED,
     favorites: [
       { title: '第一次', text: '同一句话', mode: 'text2image' },
-      { title: '第二次', text: '同一句话', mode: 'image2image' },
+      { title: '第二次', text: '同一句话', mode: 'text2image' },
       { title: '另一句', text: '另一句话', mode: 'text2image' },
+      { title: '改图也这么写', text: '同一句话', mode: 'image2image' },
     ],
   },
   { local: CONFIG_SETTINGS },
 )
-equal('同一句原话只留一条（和面板的去重规则一致）', DEDUPED.items.length, 2)
+equal('同一份清单里同一句原话只留一条', DEDUPED.items.length, 3)
 equal('去重保留的是先出现的那条', DEDUPED.items[0].title, '第一次')
+equal('另一份清单里的同一句不算重复', DEDUPED.items[2].title, '改图也这么写')
 equal('去重吃掉的不算进截断数', DEDUPED.favorites.truncated, 0)
 
-// 先截断、后校验（契约 §5）：只校验真的会进来的前 10 条。一份攒了 13 条的文件，
+// 先截断、后校验（契约 §5）：只校验真的会进来的那些。一份攒了 13 条文生图的文件，
 // 第 11 条写得不对不该把整份文件退回去——那 3 条本来就要丢掉。
 /** 导入一份文件会得到什么；被拒时给出状态码与那句话。 */
 function importOutcome(payload) {
@@ -753,9 +827,9 @@ function importOutcome(payload) {
 const THIRTEEN = (badIndex) =>
   Array.from({ length: 13 }, (_, index) => ({
     title: `第${index + 1}条`,
-    text: `第${index + 1}条原话`,
-    // 第 11 条（下标 10）故意写错：它本来就进不来。
-    ...(index === badIndex ? { mode: 'video' } : { mode: 'text2image' }),
+    // 第 11 条（下标 10）故意写坏：它本来就进不来，所以不该把整份文件退回去。
+    text: index === badIndex ? '字'.repeat(2001) : `第${index + 1}条原话`,
+    mode: 'text2image',
   }))
 
 const eleventhBad = importOutcome({ ...EXPORTED, favorites: THIRTEEN(10) })
@@ -776,7 +850,18 @@ ok(
 const sixthBad = importOutcome({ ...EXPORTED, favorites: THIRTEEN(5) })
 equal('前 10 条里有非法条目时仍然拒绝', sixthBad.status, 400)
 ok('并点名是第 6 条常用提示词', sixthBad.message.includes('第 6 条常用提示词'), sixthBad.message)
-ok('说明 mode 只能是那两个值', sixthBad.message.includes('text2image'), sixthBad.message)
+ok('说明提示词最多 2000 个字', sixthBad.message.includes('提示词最多 2000 个字'), sixthBad.message)
+
+// 写坏的 mode 也一样：它在**留下来**的位置上就必须拒，且点名是文件里的第几条。
+const BAD_MODE_HEADS = Array.from({ length: 13 }, (_, index) => ({
+  title: `第${index + 1}条`,
+  text: `第${index + 1}条原话`,
+  mode: index === 5 ? 'video' : 'text2image',
+}))
+const badModeInside = importOutcome({ ...EXPORTED, favorites: BAD_MODE_HEADS })
+equal('留下来的条目里 mode 写错时拒绝', badModeInside.status, 400)
+ok('并点名是文件里的第 6 条', badModeInside.message.includes('第 6 条常用提示词'), badModeInside.message)
+ok('说明 mode 只能是那两个值', badModeInside.message.includes('text2image') && badModeInside.message.includes('image2image'), badModeInside.message)
 
 // ------------------------------------- 一条词条里两个内容版本（H3 / Qwen 各一份）
 /*
@@ -806,45 +891,76 @@ equal(
 )
 equal('老条目的镜像 text 就是那一句', LEGACY_SHAPED.text, '老扁平的这一句')
 equal('老条目的镜像 mode 也跟着', LEGACY_SHAPED.mode, 'image2image')
-equal('写出来的键顺序是 id/title/texts/text/mode/createdAt', Object.keys(LEGACY_SHAPED), [
+equal('写出来的键顺序是 id/title/mode/texts/text/createdAt', Object.keys(LEGACY_SHAPED), [
   'id',
   'title',
+  'mode',
   'texts',
   'text',
-  'mode',
   'createdAt',
 ])
 
-// 两套都在，各自带 mode：同一个标题下可以一份文生图、一份图生图。
+// 连 mode 都没有的（更早的版本）：读回来一律归改图。用户确认过这条迁移口径：
+// 文生图那份清单一上来越空越好，老数据不进那份清单。
+const NO_MODE_SHAPED = savedFavoriteShape({ id: 'p-mig', title: '没有清单归属', text: '老的一句', createdAt: 9 })
+equal('老数据（没有 mode）读回来是改图', NO_MODE_SHAPED.mode, 'image2image')
+equal(
+  '老数据（没有 mode）两版镜像也跟着归改图',
+  NO_MODE_SHAPED.texts,
+  {
+    h3: { text: '老的一句', mode: 'image2image' },
+    qwen: { text: '老的一句', mode: 'image2image' },
+  },
+)
+const NO_MODE_TEXTS = savedFavoriteShape({
+  id: 'p-mig-2',
+  title: '只有 texts 没有清单归属',
+  texts: { h3: { text: '这一句' }, qwen: { text: '那一句' } },
+})
+equal('只有 texts 的老条目（没有 mode）同样归改图', NO_MODE_TEXTS.mode, 'image2image')
+equal(
+  '只有 texts 的老条目两版镜像也归改图',
+  [NO_MODE_TEXTS.texts.h3.mode, NO_MODE_TEXTS.texts.qwen.mode],
+  ['image2image', 'image2image'],
+)
+// 写坏的 mode 也一样：只有那两个值是值，别的一律按改图，不许猜成文生图。
+equal('mode 写坏时按改图读（不猜成文生图）', savedFavoriteShape({ id: 'p-x', mode: 'video', text: '一句' }).mode, 'image2image')
+
+// 两套都在。**版本上原来的 mode 一律忽略**：条目属于哪份清单由条目说了算，
+// 两版镜像永远等于条目 mode（同一个标题下两版各写各的清单这一版已经没有了）。
 const BOTH_SHAPED = savedFavoriteShape({
   id: 'p-both',
   title: '两套都在',
-  texts: { qwen: { text: 'Qwen 那版', mode: 'image2image' }, h3: { text: 'H3 那版', mode: 'text2image' } },
+  mode: 'text2image',
+  texts: { qwen: { text: 'Qwen 那版', mode: 'image2image' }, h3: { text: 'H3 那版', mode: 'image2image' } },
   createdAt: 8,
 })
-equal('两套版本各自带着自己的 mode', BOTH_SHAPED.texts, {
+equal('两版镜像都等于条目 mode（版本自己的 mode 不算数）', BOTH_SHAPED.texts, {
   h3: { text: 'H3 那版', mode: 'text2image' },
-  qwen: { text: 'Qwen 那版', mode: 'image2image' },
+  qwen: { text: 'Qwen 那版', mode: 'text2image' },
 })
-equal('镜像跟着 H3 那版走', [BOTH_SHAPED.text, BOTH_SHAPED.mode], ['H3 那版', 'text2image'])
+equal('镜像跟着 H3 那版走（归属取条目 mode）', [BOTH_SHAPED.text, BOTH_SHAPED.mode], ['H3 那版', 'text2image'])
 equal('两套版本的存储顺序是 h3 在前（文件里也这么写）', Object.keys(BOTH_SHAPED.texts), ['h3', 'qwen'])
 
-// 只有 Qwen 那版：镜像要跟着它，否则界面显示的那一句会是空的。
+// 只有 Qwen 那版：镜像的文案要跟着它，否则界面显示的那一句会是空的；
+// 但清单归属仍然取条目，不取版本。
 const QWEN_ONLY = savedFavoriteShape({
   id: 'p-q',
   title: '只有 Qwen',
+  mode: 'text2image',
   texts: { qwen: { text: '只有 Qwen 的这句', mode: 'image2image' } },
 })
-equal('只有 Qwen 版本时镜像取 Qwen 那份', [QWEN_ONLY.text, QWEN_ONLY.mode], ['只有 Qwen 的这句', 'image2image'])
+equal('只有 Qwen 版本时镜像文案取 Qwen 那份', [QWEN_ONLY.text, QWEN_ONLY.mode], ['只有 Qwen 的这句', 'text2image'])
 equal('只有 Qwen 版本时 texts 里也只留一个键', Object.keys(QWEN_ONLY.texts), ['qwen'])
 
 // 空版本被丢掉：那是「这一套没有文案」，不是「有一套空文案」。
 const EMPTY_H3 = savedFavoriteShape({
   id: 'p-e',
+  mode: 'image2image',
   texts: { h3: { text: '   ', mode: 'text2image' }, qwen: { text: 'Qwen 顶上来', mode: 'text2image' } },
 })
 equal('H3 那一版是空的就被丢掉，只剩 Qwen', Object.keys(EMPTY_H3.texts), ['qwen'])
-equal('丢掉空版本后镜像换成 Qwen 那份', EMPTY_H3.text, 'Qwen 顶上来')
+equal('丢掉空版本后镜像文案换成 Qwen 那份', [EMPTY_H3.text, EMPTY_H3.texts.qwen.mode], ['Qwen 顶上来', 'image2image'])
 
 // 一个版本都不剩：整条丢掉，和以前丢掉空 text 是同一条规矩。
 equal('一个可用版本都没有时不写出这一条', savedFavoriteShape({ id: 'p-none', texts: {} }), null)
@@ -857,7 +973,18 @@ equal('texts 不是对象时按老的扁平 text 算', BROKEN_TEXTS.text, '写�
 equal('texts 不是对象时两套版本都填同一句', Object.keys(BROKEN_TEXTS.texts), ['h3', 'qwen'])
 const UNKNOWN_KEY = favoriteTextVersions({ texts: { h3: { text: '认得的' }, 'dall-e': { text: '不认得的' } } })
 equal('读磁盘时只认 h3 / qwen，多余的键丢掉', Object.keys(UNKNOWN_KEY), ['h3'])
-equal('版本里 mode 不认识时归一文生图', favoriteTextVersions({ texts: { h3: { text: '一句', mode: 'video' } } }).h3.mode, 'text2image')
+// 版本上那个 mode 是历史遗留的兼容镜像：任何读逻辑都不许再按它判断归属。
+equal('版本上带的 mode 不再被读进来', favoriteTextVersions({ texts: { h3: { text: '一句', mode: 'video' } } }).h3.mode, undefined)
+
+// 存一条（POST）时请求里的 mode 是宽松的：只认两个值，缺省或写错都按改图。
+equal('存一条时不写 mode 按改图', readFavoriteDraft({ title: '一句', text: '一句' }).mode, 'image2image')
+equal('存一条时 mode 写错也按改图', readFavoriteDraft({ title: '一句', text: '一句', mode: 'video' }).mode, 'image2image')
+equal('存一条时 mode 是文生图就按文生图', readFavoriteDraft({ title: '一句', text: '一句', mode: 'text2image' }).mode, 'text2image')
+equal('两份清单只有那两个值', FAVORITE_MODES, ['text2image', 'image2image'])
+equal('缺省清单是改图', DEFAULT_FAVORITE_MODE, 'image2image')
+equal('清单标签说人话', [favoriteModeLabel('text2image'), favoriteModeLabel('image2image')], ['文生图', '改图'])
+equal('归属读法：文生图就是文生图', favoriteEntryMode({ mode: 'text2image' }), 'text2image')
+equal('归属读法：没有 mode、写坏了都是改图', [favoriteEntryMode({}), favoriteEntryMode({ mode: 'video' })], ['image2image', 'image2image'])
 
 // 导出的每条必须同时带 texts 与镜像：安卓只认扁平三键，镜像保证它读到 H3 那版。
 const TWO_VERSION_EXPORT = buildConfigExport({
@@ -866,20 +993,21 @@ const TWO_VERSION_EXPORT = buildConfigExport({
     {
       id: 'p-local',
       title: '两套都在',
+      mode: 'image2image',
       texts: { h3: { text: 'H3 那版', mode: 'text2image' }, qwen: { text: 'Qwen 那版', mode: 'image2image' } },
     },
   ],
   at: EXPORT_AT,
 })
-equal('导出带 texts', TWO_VERSION_EXPORT.favorites[0].texts, {
-  h3: { text: 'H3 那版', mode: 'text2image' },
+equal('导出带 texts，两版 mode 是条目 mode 的镜像', TWO_VERSION_EXPORT.favorites[0].texts, {
+  h3: { text: 'H3 那版', mode: 'image2image' },
   qwen: { text: 'Qwen 那版', mode: 'image2image' },
 })
 equal('导出的镜像 text 是 H3 那版', TWO_VERSION_EXPORT.favorites[0].text, 'H3 那版')
-equal('导出的镜像 mode 也是 H3 那版的', TWO_VERSION_EXPORT.favorites[0].mode, 'text2image')
-equal('只有 Qwen 版本的条目导出时镜像取 Qwen', buildConfigExport({
+equal('导出带条目级的清单归属', TWO_VERSION_EXPORT.favorites[0].mode, 'image2image')
+equal('只有 Qwen 版本的条目导出时镜像文案取 Qwen', buildConfigExport({
   settings: CONFIG_SETTINGS,
-  favorites: [{ title: '只有 Qwen', texts: { qwen: { text: 'Qwen 那份', mode: 'image2image' } } }],
+  favorites: [{ title: '只有 Qwen', mode: 'text2image', texts: { qwen: { text: 'Qwen 那份', mode: 'image2image' } } }],
   at: EXPORT_AT,
 }).favorites[0].text, 'Qwen 那份')
 
@@ -893,27 +1021,52 @@ equal(
   },
 )
 
-// 导入：新文件优先读 texts，两套版本各自的 mode 都要留住。
+// 导入：新文件优先读 texts，条目 mode 决定归属，两版镜像都归一到条目 mode。
 const TEXTS_IMPORT = applyConfigImport(
   {
     ...EXPORTED,
     favorites: [
       {
         title: '两套都在',
+        mode: 'image2image',
         texts: { h3: { text: 'H3 那版', mode: 'text2image' }, qwen: { text: 'Qwen 那版', mode: 'image2image' } },
       },
-      { title: '只有 Qwen', texts: { qwen: { text: 'Qwen 那份', mode: 'image2image' } } },
+      { title: '只有 Qwen', mode: 'text2image', texts: { qwen: { text: 'Qwen 那份', mode: 'image2image' } } },
     ],
   },
   { local: CONFIG_SETTINGS, at: 1764771900000 },
 )
-equal('导入按 texts 读，两套版本各自 mode 都留住', TEXTS_IMPORT.items[0].texts, {
-  h3: { text: 'H3 那版', mode: 'text2image' },
+equal('导入按 texts 读，两版镜像都归一到条目 mode', TEXTS_IMPORT.items[0].texts, {
+  h3: { text: 'H3 那版', mode: 'image2image' },
   qwen: { text: 'Qwen 那版', mode: 'image2image' },
 })
-equal('导入后的镜像跟着 H3 那版', [TEXTS_IMPORT.items[0].text, TEXTS_IMPORT.items[0].mode], ['H3 那版', 'text2image'])
-equal('导入只有 Qwen 版本的条目', TEXTS_IMPORT.items[1].texts, { qwen: { text: 'Qwen 那份', mode: 'image2image' } })
-equal('只有 Qwen 版本时镜像跟着 Qwen', TEXTS_IMPORT.items[1].text, 'Qwen 那份')
+equal('导入保住条目的清单归属', [TEXTS_IMPORT.items[0].mode, TEXTS_IMPORT.items[1].mode], ['image2image', 'text2image'])
+equal('导入后的镜像文案跟着 H3 那版', [TEXTS_IMPORT.items[0].text, TEXTS_IMPORT.items[0].mode], ['H3 那版', 'image2image'])
+equal('导入只有 Qwen 版本的条目', TEXTS_IMPORT.items[1].texts, { qwen: { text: 'Qwen 那份', mode: 'text2image' } })
+equal('只有 Qwen 版本时镜像文案跟着 Qwen', TEXTS_IMPORT.items[1].text, 'Qwen 那份')
+
+// 导入：条目上没有 mode、但版本上带着（分两份清单之前的老文件）→ 按那个值归。
+// 两个都没有（更老的文件）→ 改图。这一组钉的是「不许一律当改图」和「不许一律
+// 当文生图」两头的错法。
+const VERSION_MODE_IMPORT = applyConfigImport(
+  {
+    ...EXPORTED,
+    favorites: [
+      { title: '版本上说是文生图', texts: { h3: { text: '文生图那句', mode: 'text2image' } } },
+      { title: '版本上说是改图', texts: { qwen: { text: '改图那句', mode: 'image2image' } } },
+      { title: '哪儿都没说', texts: { h3: { text: '没说的那句' } } },
+    ],
+  },
+  { local: CONFIG_SETTINGS, at: 1764771900000 },
+)
+equal('没有条目 mode 时按版本上的 mode 归清单', VERSION_MODE_IMPORT.items[0].mode, 'text2image')
+equal('版本上的 mode 是改图就归改图', VERSION_MODE_IMPORT.items[1].mode, 'image2image')
+equal('哪儿都没有 mode 时归改图', VERSION_MODE_IMPORT.items[2].mode, 'image2image')
+equal(
+  '按版本 mode 归一之后，两版镜像都等于这个清单',
+  VERSION_MODE_IMPORT.items[0].texts,
+  { h3: { text: '文生图那句', mode: 'text2image' } },
+)
 
 // 导入：老文件（只有扁平 text/mode）两套版本填同一句。
 const FLAT_IMPORT = applyConfigImport(
@@ -925,6 +1078,32 @@ equal('老文件导入后两套版本同文', FLAT_IMPORT.items[0].texts, {
   qwen: { text: '老文件这一句', mode: 'image2image' },
 })
 equal('老文件导入后的镜像', [FLAT_IMPORT.items[0].text, FLAT_IMPORT.items[0].mode], ['老文件这一句', 'image2image'])
+// 连 mode 都没有的老文件：归改图，不进文生图那份清单。
+const NO_MODE_FLAT = applyConfigImport(
+  { ...EXPORTED, favorites: [{ title: '更老的', text: '连 mode 都没有' }] },
+  { local: CONFIG_SETTINGS, at: 1764771900000 },
+)
+equal('老文件没有 mode 时归改图', NO_MODE_FLAT.items[0].mode, 'image2image')
+// 同一标题在两份清单里各一条：导入之后仍然是两条，互不合并，各占各的名额。
+const SAME_TITLE_TWO_LISTS = applyConfigImport(
+  {
+    ...EXPORTED,
+    favorites: [
+      { title: '夜色', text: '文生图说法', mode: 'text2image' },
+      { title: '夜色', text: '改图说法', mode: 'image2image' },
+    ],
+  },
+  { local: CONFIG_SETTINGS, at: 1764771900000 },
+)
+equal('同名两条分别落在两份清单里，不合并', SAME_TITLE_TWO_LISTS.items.length, 2)
+equal(
+  '同名两条各自知道自己属于哪份清单',
+  SAME_TITLE_TWO_LISTS.items.map((item) => [item.title, item.mode]),
+  [
+    ['夜色', 'text2image'],
+    ['夜色', 'image2image'],
+  ],
+)
 
 // 导入拒收：texts 里出现第三个键、某版本文案为空、texts 不是对象、一个版本都没有。
 const unknownVersionKey = importRefusal({

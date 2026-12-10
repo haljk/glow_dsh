@@ -403,7 +403,7 @@ const FAVORITES = path.join(out, 'favorites.json')
 fs.writeFileSync(
   FAVORITES,
   JSON.stringify(
-    { version: 1, items: [{ id: 'p-1', text: '黄昏的窗台', mode: 'text2image', createdAt: Date.now() }] },
+    { version: 2, items: [{ id: 'p-1', text: '黄昏的窗台', mode: 'text2image', createdAt: Date.now() }] },
     null,
     2,
   ),
@@ -593,13 +593,20 @@ check(
 )
 
 // ============================================ 5) 常用提示词要有名字
+//
+// 一份清单的时代结束了：现在按出图模式分成两份（文生图 text2image / 改图
+// image2image），各自独立、各 10 条上限；一条词条属于且只属于一份清单，同名的
+// 两条可以各在一份清单里存着，互不合并。老数据没有条目级的 mode，一律归改图。
+//
+// 这一节全部走 HTTP：老数据怎么读回来、两份清单的名额怎么分别算、同一句怎么去重、
+// 被拒绝时一个字都不写。
 
-// The file an older build wrote: no `title` anywhere. Reading it must not
-// invent one, and a save must not drop the entry either.
+// 一份更早的版本写下的文件：没有 `title`，也没有条目级的 `mode`（那时候只有一份
+// 清单，扁平 text 就够用了）。
 fs.writeFileSync(
   FAVORITES,
   JSON.stringify(
-    { version: 1, items: [{ id: 'old-1', text: '旧的一条', mode: 'text2image', createdAt: 1 }] },
+    { version: 1, items: [{ id: 'old-1', text: '旧的一条', createdAt: 1 }] },
     null,
     2,
   ),
@@ -616,6 +623,10 @@ function favoriteItems() {
   }
 }
 const byText = (list, text) => list.find((item) => item.text === text) || null
+const byTitle = (list, title, mode) =>
+  list.find((item) => item.title === title && (mode === undefined || item.mode === mode)) || null
+const listOf = (mode) => favoriteItems().filter((item) => item.mode === mode)
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 const rawBeforeGet = favoritesRaw()
 response = await call('/favorites')
@@ -623,8 +634,21 @@ const oldRead = Array.isArray(response.json?.items) ? response.json.items : []
 check('旧条目照常读出', oldRead.length === 1 && oldRead[0].id === 'old-1', JSON.stringify(oldRead))
 check(
   '旧条目原样带 text 和 mode',
-  oldRead[0]?.text === '旧的一条' && oldRead[0]?.mode === 'text2image',
+  oldRead[0]?.text === '旧的一条' && oldRead[0]?.mode === 'image2image',
   JSON.stringify(oldRead[0]),
+)
+check(
+  '老数据没有 mode 时读回来是改图（文生图那份清单不会被凭空塞满）',
+  oldRead.every((item) => item.mode === 'image2image'),
+  JSON.stringify(oldRead.map((item) => [item.id, item.mode])),
+)
+check(
+  '老数据的两版镜像也归到改图',
+  sameJson(oldRead[0]?.texts, {
+    h3: { text: '旧的一条', mode: 'image2image' },
+    qwen: { text: '旧的一条', mode: 'image2image' },
+  }),
+  JSON.stringify(oldRead[0]?.texts),
 )
 check('旧条目没有被编出一个标题', Boolean(oldRead[0]) && !('title' in oldRead[0]), JSON.stringify(oldRead[0]))
 check('读收藏不改写文件', favoritesRaw() === rawBeforeGet, 'favorites.json 被读操作改写了')
@@ -655,9 +679,20 @@ check('返回的条目有标题', savedEntry?.title === TITLE, JSON.stringify(sa
 check('返回的条目有 mode', savedEntry?.mode === 'text2image', JSON.stringify(savedEntry))
 const onDisk = byText(favoriteItems(), PROMPT)
 check(
-  '文件里的条目正好是 id/title/texts/text/mode/createdAt',
+  '文件里的条目正好是 id/title/mode/texts/text/createdAt',
   Boolean(onDisk) && Object.keys(onDisk).sort().join(',') === 'createdAt,id,mode,text,texts,title',
   JSON.stringify(onDisk),
+)
+check(
+  '条目级的 mode 写在文件里（这是清单归属的权威）',
+  onDisk?.mode === 'text2image' && sameJson(Object.keys(onDisk?.texts || {}), ['h3']),
+  JSON.stringify(onDisk),
+)
+check(
+  '版本上的 mode 是条目 mode 的镜像（永远相等）',
+  onDisk?.texts?.h3?.mode === 'text2image' &&
+    byText(favoriteItems(), '旧的一条')?.texts?.h3?.mode === 'image2image',
+  JSON.stringify([onDisk?.texts, byText(favoriteItems(), '旧的一条')?.texts]),
 )
 const oldOnDisk = byText(favoriteItems(), '旧的一条')
 check('旧条目在文件里仍然没有标题', Boolean(oldOnDisk) && !('title' in oldOnDisk), JSON.stringify(oldOnDisk))
@@ -669,7 +704,7 @@ check('旧条目还和新条目一起读出', Boolean(byText(reread, '旧的一�
 
 const countBeforeDuplicate = favoriteItems().length
 response = await call('/favorites', { title: '另一个名字', text: PROMPT, mode: 'text2image' })
-check('同一句再存一次返回 duplicate', response.json?.duplicate === true, response.text)
+check('同一份清单里同一句再存一次返回 duplicate', response.json?.duplicate === true, response.text)
 check(
   '重复的提示词没有新增条目',
   favoriteItems().length === countBeforeDuplicate,
@@ -679,7 +714,7 @@ check('重复时原来的标题没被改掉', byText(favoriteItems(), PROMPT)?.t
 
 // A saved prompt from before names existed has no title; typing that same
 // wording again with a name is how the user gives it one.
-response = await call('/favorites', { title: '补个名字', text: '旧的一条', mode: 'text2image' })
+response = await call('/favorites', { title: '补个名字', text: '旧的一条' })
 check('给没有标题的旧条目补名字', response.json?.renamed === true, response.text)
 check('补名字后文件里有了标题', byText(favoriteItems(), '旧的一条')?.title === '补个名字', JSON.stringify(favoriteItems()))
 check('补名字没有新增条目', favoriteItems().length === countBeforeDuplicate, `${countBeforeDuplicate} → ${favoriteItems().length}`)
@@ -701,50 +736,155 @@ check(
   `${response.status} ${response.text}`,
 )
 
-// 上限现在 10 条：一路存到第 10 条，第 11 条才该被拒。
-for (let index = 5; index <= 10; index += 1) {
-  response = await call('/favorites', { title: `第${index}条`, text: `第${index}条常用`, mode: 'text2image' })
-  check(`第 ${index} 条也能存下`, response.status === 200, `${response.status} ${response.text}`)
+// 同一句话在两份清单里各存一条：不合并、各自占各的名额。
+response = await call('/favorites', { title: '同一句两份清单', text: PROMPT, mode: 'image2image' })
+check('同一句在另一份清单里是另一条', response.status === 200 && !response.json?.merged && !response.json?.duplicate, response.text)
+check(
+  '两份清单里各有一条同文条目',
+  favoriteItems().filter((item) => item.text === PROMPT).length === 2,
+  JSON.stringify(favoriteItems().filter((item) => item.text === PROMPT).map((item) => [item.title, item.mode])),
+)
+
+// 同一个标题在两份清单里各存一条：合并键是「标题 + 清单」，所以这是两条，
+// 各自占各的名额，互不合并。
+response = await call('/favorites', { title: '双份同名', text: '文生图里的这句', mode: 'text2image' })
+check('第一份清单里新建了一条', response.status === 200 && !response.json?.merged, response.text)
+response = await call('/favorites', { title: '双份同名', text: '改图里的这句', mode: 'image2image' })
+check('同一标题在另一份清单里是新建，不是并进那一条', response.status === 200 && !response.json?.merged, response.text)
+check(
+  '两条同名条目分别落在两份清单里（互不合并）',
+  favoriteItems().filter((item) => item.title === '双份同名').length === 2 &&
+    sameJson(
+      favoriteItems()
+        .filter((item) => item.title === '双份同名')
+        .map((item) => item.mode)
+        .sort(),
+      ['image2image', 'text2image'],
+    ),
+  JSON.stringify(favoriteItems().filter((item) => item.title === '双份同名').map((item) => [item.title, item.mode])),
+)
+response = await call('/favorites', { title: '双份同名', text: '文生图里的这句改过', mode: 'text2image' })
+check(
+  '同一份清单里同标题再存仍然并进那一条',
+  response.json?.merged === true && favoriteItems().filter((item) => item.title === '双份同名').length === 2,
+  `${response.status} ${response.text}`,
+)
+check(
+  '并进去只换掉了文生图那份的文案，改图那份一个字没动',
+  byTitle(favoriteItems(), '双份同名', 'text2image')?.texts?.h3?.text === '文生图里的这句改过' &&
+    byTitle(favoriteItems(), '双份同名', 'image2image')?.texts?.h3?.text === '改图里的这句',
+  JSON.stringify(favoriteItems().filter((item) => item.title === '双份同名')),
+)
+
+// 上限按清单分别计：一路把文生图那份存到 10 条，第 11 条才该被拒；
+// 此时改图那份还剩着名额，照样能存。
+let text2imageNow = listOf('text2image').length
+for (let index = text2imageNow; index < 10; index += 1) {
+  response = await call('/favorites', { title: `文生图第${index + 1}条`, text: `文生图第${index + 1}条常用`, mode: 'text2image' })
+  check(`文生图第 ${index + 1} 条也能存下`, response.status === 200, `${response.status} ${response.text}`)
 }
-check('十条都在', favoriteItems().length === 10, String(favoriteItems().length))
+check('文生图那份正好 10 条', listOf('text2image').length === 10, String(listOf('text2image').length))
 
 const rawWhenFull = favoritesRaw()
-response = await call('/favorites', { title: '第十一条', text: '第十一条常用', mode: 'text2image' })
-check('存满 10 条后再存被拒绝', response.status === 409, `${response.status} ${response.text}`)
-check('存满时说明先删一条', String(response.json?.error || '').includes('先删掉一条'), response.text)
+response = await call('/favorites', { title: '文生图第十一条', text: '文生图第十一条常用', mode: 'text2image' })
+check('文生图存满 10 条后再存被拒绝', response.status === 409, `${response.status} ${response.text}`)
+check(
+  '报错说清是「文生图」这份清单满了',
+  String(response.json?.error || '').includes('文生图这份最多存 10 条') &&
+    String(response.json?.error || '').includes('先删一条'),
+  response.text,
+)
 check('被拒绝的第十一条没有写进文件', favoritesRaw() === rawWhenFull, 'favorites.json 被改写了')
+response = await call('/favorites', { title: '改图还能存', text: '改图还能存的一句', mode: 'image2image' })
+check(
+  '文生图满了不影响改图那份（上限按清单分别计）',
+  response.status === 200 && byText(favoriteItems(), '改图还能存的一句')?.mode === 'image2image',
+  `${response.status} ${response.text}`,
+)
 
-// ---------------------- 5.2) 一条词条里两个内容版本（H3 一份、Qwen 一份）
+// 反过来再验一次：改图满 10 条时，往文生图还能存第 1 条。用一份合成的
+// favorites.json 造出「改图 10 条、文生图 0 条」，不靠前面攒出来的状态。
+fs.writeFileSync(
+  FAVORITES,
+  JSON.stringify(
+    {
+      version: 2,
+      items: Array.from({ length: 10 }, (_, index) => ({
+        id: `many-${index + 1}`,
+        title: `改图第${index + 1}条`,
+        mode: 'image2image',
+        texts: { h3: { text: `改图第${index + 1}句`, mode: 'image2image' } },
+        createdAt: 100 + index,
+      })),
+    },
+    null,
+    2,
+  ),
+  'utf8',
+)
+check('合成文件里改图 10 条、文生图 0 条', listOf('image2image').length === 10 && listOf('text2image').length === 0, `${listOf('image2image').length}/${listOf('text2image').length}`)
+const rawWhenImageFull = favoritesRaw()
+response = await call('/favorites', { title: '改图第十一条', text: '改图第十一条常用', mode: 'image2image' })
+check('改图存满 10 条后再存被拒绝', response.status === 409, `${response.status} ${response.text}`)
+check(
+  '报错说清是「改图」这份清单满了',
+  String(response.json?.error || '').includes('改图这份最多存 10 条'),
+  response.text,
+)
+check('被拒绝的那条没有写进文件', favoritesRaw() === rawWhenImageFull, 'favorites.json 被改写了')
+response = await call('/favorites', { title: '文生图第一条', text: '文生图第一条常用', mode: 'text2image' })
+check(
+  '改图满 10 条时，往文生图还能存第 1 条',
+  response.status === 200 && byText(favoriteItems(), '文生图第一条常用')?.mode === 'text2image',
+  `${response.status} ${response.text}`,
+)
+check(
+  '存完之后两份清单各是 10 条和 1 条',
+  listOf('image2image').length === 10 && listOf('text2image').length === 1,
+  `${listOf('image2image').length}/${listOf('text2image').length}`,
+)
+
+// ---------------------- 5.2) 一条词条里两个内容版本（H3 一份、Qwen 一份）+ 改标题
 /*
- * 用户确认的模型：同一个标题下，H3 一份文案、Qwen 一份文案，各自可以有、可以
- * 没有，各自带自己的 mode；`text`/`mode` 只是给安卓和旧客户端的镜像（取 H3 那版，
- * 没有 H3 才取 Qwen）。
+ * 用户确认的模型：一条词条属于且只属于**一份清单**（文生图 / 改图），条内维护
+ * H3 一份、Qwen 一份文案，各自可以有、可以没有。`texts[id].mode` 与扁平的
+ * `text`/`mode` 都只是给安卓和旧客户端的兼容镜像——版本上的 mode 永远是条目
+ * mode 的镜像，任何读逻辑都不许再按它判断归属。
  *
- * 这一节全部走 HTTP：老数据怎么读回来、第二次保存怎么并进同一条、改/删某一版，
- * 以及被拒绝时一个字都不写。用一份合成的 favorites.json 造出各种老形状，跑完
- * 再把这一节开始时的那 10 条放回去，后面几节依赖的名单不受影响。
+ * 这一节全部走 HTTP：老数据怎么读回来、第二次保存怎么并进同一条、改/删某一版、
+ * 改标题撞车怎么拒，以及被拒绝时一个字都不写。用一份合成的 favorites.json 造出
+ * 各种老形状（包括「版本上带 mode、条目上没有」的老文件）。
  */
-const TEN_BEFORE_TEXTS = favoritesRaw()
 const providerBeforeTexts = (await call('/settings')).json?.settings?.imageProvider || 'h3'
-const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const textsOf = (item) => (item && item.texts) || {}
 
 const MIXED_FILE = {
-  version: 1,
+  version: 2,
   items: [
-    // 老词条：只有扁平 text/mode（这个字段是分两套服务之前唯一的存法）
+    // 老词条：只有扁平 text/mode（分两份清单之前唯一的存法）
     { id: 'old-flat', title: '老扁平的', text: '老扁平的这一句', mode: 'image2image', createdAt: 11 },
-    // 新词条：两套都在，各自 mode（同一个标题下一份文生图、一份图生图是允许的）
+    // 更老：连扁平 mode 都没有 → 归改图
+    { id: 'old-no-mode', title: '连 mode 都没有', text: '更老的一句', createdAt: 10 },
+    // 条目带 mode，版本上那两个 mode 是历史遗留（互相还打架）→ 一律按条目
     {
       id: 'two-both',
       title: '两套都在',
-      texts: { qwen: { text: 'Qwen 那版', mode: 'image2image' }, h3: { text: 'H3 那版', mode: 'text2image' } },
+      mode: 'text2image',
+      texts: { qwen: { text: 'Qwen 那版', mode: 'image2image' }, h3: { text: 'H3 那版', mode: 'image2image' } },
       createdAt: 12,
     },
-    // 只有 Qwen 那版：镜像必须跟着它，否则界面上那句是空的
+    // 条目上没有 mode、版本上带着（分两份清单那一版写的文件）→ 按版本上的归
+    {
+      id: 'version-mode',
+      title: '版本上说是文生图',
+      texts: { h3: { text: '版本上带过来的那句', mode: 'text2image' } },
+      createdAt: 19,
+    },
+    // 只有 Qwen 那版：镜像文案必须跟着它，否则界面上那句是空的
     {
       id: 'only-qwen',
       title: '只有 Qwen',
+      mode: 'image2image',
       texts: { qwen: { text: '只有 Qwen 的这句', mode: 'image2image' } },
       createdAt: 13,
     },
@@ -752,7 +892,8 @@ const MIXED_FILE = {
     {
       id: 'empty-h3',
       title: 'H3 是空的',
-      texts: { h3: { text: '   ', mode: 'text2image' }, qwen: { text: 'Qwen 顶上来', mode: 'text2image' } },
+      mode: 'text2image',
+      texts: { h3: { text: '   ', mode: 'text2image' }, qwen: { text: 'Qwen 顶上来', mode: 'image2image' } },
       createdAt: 14,
     },
     // 一个可用版本都没有：整条丢掉（和以前丢空 text 是同一条规矩）
@@ -770,11 +911,12 @@ const MIXED_FILE = {
     {
       id: 'unknown-key',
       title: '多了未知键',
+      mode: 'image2image',
       texts: { h3: { text: '认得的' }, 'dall-e': { text: '不认得的' } },
       createdAt: 17,
     },
-    // 没有名字的老条目：补名字那一组要用它
-    { id: 'untitled', text: '没有名字的一句', mode: 'text2image', createdAt: 18 },
+    // 没有名字的老条目：补名字那一组要用它（也没有 mode → 改图）
+    { id: 'untitled', text: '没有名字的一句', createdAt: 18 },
   ],
 }
 fs.writeFileSync(FAVORITES, JSON.stringify(MIXED_FILE, null, 2), 'utf8')
@@ -802,10 +944,15 @@ check(
   JSON.stringify(entryOf('old-flat')),
 )
 check(
-  '两套版本各自带着自己的 mode',
+  '连 mode 都没有的老条目读回来归改图',
+  entryOf('old-no-mode')?.mode === 'image2image' && entryOf('old-no-mode')?.text === '更老的一句',
+  JSON.stringify(entryOf('old-no-mode')),
+)
+check(
+  '两版镜像都等于条目 mode（版本上打架的 mode 一律忽略）',
   sameJson(textsOf(entryOf('two-both')), {
     h3: { text: 'H3 那版', mode: 'text2image' },
-    qwen: { text: 'Qwen 那版', mode: 'image2image' },
+    qwen: { text: 'Qwen 那版', mode: 'text2image' },
   }),
   JSON.stringify(entryOf('two-both')),
 )
@@ -815,9 +962,15 @@ check(
   JSON.stringify(Object.keys(textsOf(entryOf('two-both')))),
 )
 check(
-  '镜像永远取 H3 那版',
+  '镜像文案永远取 H3 那版',
   entryOf('two-both')?.text === 'H3 那版' && entryOf('two-both')?.mode === 'text2image',
   JSON.stringify(entryOf('two-both')),
+)
+check(
+  '读盘时条目上没有 mode 就归改图（版本上的 mode 不许拿来判归属）',
+  entryOf('version-mode')?.mode === 'image2image' &&
+    entryOf('version-mode')?.texts?.h3?.mode === 'image2image',
+  JSON.stringify(entryOf('version-mode')),
 )
 check(
   '只有 Qwen 版本时 texts 里只有一个键',
@@ -825,13 +978,15 @@ check(
   JSON.stringify(Object.keys(textsOf(entryOf('only-qwen')))),
 )
 check(
-  '只有 Qwen 版本时镜像取 Qwen 那份',
+  '只有 Qwen 版本时镜像文案取 Qwen 那份',
   entryOf('only-qwen')?.text === '只有 Qwen 的这句' && entryOf('only-qwen')?.mode === 'image2image',
   JSON.stringify(entryOf('only-qwen')),
 )
 check(
   '空版本被丢掉，Qwen 那份顶上来',
-  sameJson(Object.keys(textsOf(entryOf('empty-h3'))), ['qwen']) && entryOf('empty-h3')?.text === 'Qwen 顶上来',
+  sameJson(Object.keys(textsOf(entryOf('empty-h3'))), ['qwen']) &&
+    entryOf('empty-h3')?.text === 'Qwen 顶上来' &&
+    entryOf('empty-h3')?.mode === 'text2image',
   JSON.stringify(entryOf('empty-h3')),
 )
 check(
@@ -846,7 +1001,7 @@ check(
   JSON.stringify(Object.keys(textsOf(entryOf('unknown-key')))),
 )
 check(
-  '每条读回来都带 texts / text / mode 三样',
+  '每条读回来都带 mode / texts / text 三样',
   mixed.every(
     (item) =>
       item.texts && typeof item.texts === 'object' && typeof item.text === 'string' &&
@@ -854,9 +1009,14 @@ check(
   ),
   JSON.stringify(mixed.map((item) => Object.keys(item))),
 )
+check(
+  '每一版的 mode 都等于自己条目的 mode',
+  mixed.every((item) => Object.values(item.texts).every((version) => version.mode === item.mode)),
+  JSON.stringify(mixed.map((item) => [item.id, item.mode, Object.values(item.texts).map((v) => v.mode)])),
+)
 check('读一次不改写文件', favoritesRaw() === mixedRaw, 'favorites.json 被读操作改写了')
 
-// ---- 新增：同标题第二次保存 = 该标题下另一套服务的版本，条目数不变
+// ---- 同标题第二次保存 = 同一份清单里这条词条的另一套服务版本，条目数不变
 // 数的是「读得出来的条目」，不是磁盘上的原始条数：上面那份合成文件里有一条
 // 一个版本都没有的老数据，它本来就不算一条。
 const countBeforeFirst = mixed.length
@@ -868,23 +1028,23 @@ check(
   JSON.stringify(byText(favoriteItems(), 'H3 初版')),
 )
 
-response = await call('/favorites', { title: '双版本', text: 'Qwen 初版', mode: 'image2image', provider: 'qwen' })
+response = await call('/favorites', { title: '双版本', text: 'Qwen 初版', mode: 'text2image', provider: 'qwen' })
 const dual = (Array.isArray(response.json?.items) ? response.json.items : []).find((item) => item.title === '双版本') || null
-check('同一个标题再存一次并进同一条（merged）', response.json?.merged === true, response.text)
+check('同一份清单里同标题再存一次并进同一条（merged）', response.json?.merged === true, response.text)
 check(
-  '条目数只多了一条（上限按标题算，不按版本算）',
+  '条目数只多了一条（上限按条算，不按版本算）',
   favoriteItems().length === countBeforeFirst + 1,
   `${countBeforeFirst} → ${favoriteItems().length}`,
 )
 check(
-  '两个版本各自在自己的键下，各自带 mode',
+  '两个版本各自在自己的键下，镜像 mode 都等于条目 mode',
   sameJson(textsOf(dual), {
     h3: { text: 'H3 初版', mode: 'text2image' },
-    qwen: { text: 'Qwen 初版', mode: 'image2image' },
+    qwen: { text: 'Qwen 初版', mode: 'text2image' },
   }),
   JSON.stringify(dual),
 )
-check('并进来之后镜像仍是 H3 那版', dual?.text === 'H3 初版' && dual?.mode === 'text2image', JSON.stringify(dual))
+check('并进来之后镜像文案仍是 H3 那版', dual?.text === 'H3 初版' && dual?.mode === 'text2image', JSON.stringify(dual))
 
 response = await call('/favorites', { title: '双版本', text: 'H3 改过', mode: 'text2image', provider: 'h3' })
 const dualAfterOverwrite = favoriteItems().find((item) => item.title === '双版本') || null
@@ -892,7 +1052,7 @@ check('同标题同服务再存仍然是 merged', response.json?.merged === true
 check('该版本文案被覆盖', dualAfterOverwrite?.texts?.h3?.text === 'H3 改过', JSON.stringify(dualAfterOverwrite))
 check(
   '另一套服务的文案一个字没动',
-  dualAfterOverwrite?.texts?.qwen?.text === 'Qwen 初版' && dualAfterOverwrite?.texts?.qwen?.mode === 'image2image',
+  dualAfterOverwrite?.texts?.qwen?.text === 'Qwen 初版' && dualAfterOverwrite?.texts?.qwen?.mode === 'text2image',
   JSON.stringify(dualAfterOverwrite),
 )
 check(
@@ -935,27 +1095,27 @@ check(
 )
 check('被拒绝的保存没有写盘', favoritesRaw() === rawBeforeBadProvider, 'favorites.json 被改写了')
 
-// ---- 新增：同一套服务下同一句话（不同标题）沿用 duplicate / 补名字
+// ---- 新增：同一份清单里同一句话（不同标题）沿用 duplicate / 补名字
 const countBeforeDupe = favoriteItems().length
-response = await call('/favorites', { title: '另一个名字', text: 'Qwen 初版', mode: 'image2image', provider: 'qwen' })
-check('同一服务下同一句再存返回 duplicate', response.json?.duplicate === true, response.text)
+response = await call('/favorites', { title: '另一个名字', text: 'Qwen 初版', mode: 'text2image', provider: 'qwen' })
+check('同一份清单里同一句再存返回 duplicate', response.json?.duplicate === true, response.text)
 check('重复时没有新增条目', favoriteItems().length === countBeforeDupe, `${countBeforeDupe} → ${favoriteItems().length}`)
 check(
   '重复时原来那条的两个版本都没动',
   sameJson(textsOf(favoriteItems().find((item) => item.title === '双版本')), {
     h3: { text: 'H3 改过', mode: 'text2image' },
-    qwen: { text: 'Qwen 初版', mode: 'image2image' },
+    qwen: { text: 'Qwen 初版', mode: 'text2image' },
   }),
   JSON.stringify(favoriteItems().find((item) => item.title === '双版本')),
 )
 
-response = await call('/favorites', { title: '补个名字', text: '没有名字的一句', mode: 'text2image', provider: 'h3' })
-check('给没有标题的老条目补名字', response.json?.renamed === true, response.text)
+response = await call('/favorites', { title: '补个名字', text: '没有名字的一句' })
+check('给没有标题的老条目补名字（不带 mode 也认得出它）', response.json?.renamed === true, response.text)
 check(
   '补名字只补名字，两套文案原样不动',
   sameJson(textsOf(favoriteItems().find((item) => item.text === '没有名字的一句')), {
-    h3: { text: '没有名字的一句', mode: 'text2image' },
-    qwen: { text: '没有名字的一句', mode: 'text2image' },
+    h3: { text: '没有名字的一句', mode: 'image2image' },
+    qwen: { text: '没有名字的一句', mode: 'image2image' },
   }),
   JSON.stringify(favoriteItems().find((item) => item.text === '没有名字的一句')),
 )
@@ -978,12 +1138,26 @@ check(
 )
 check('写盘之后没有留下临时文件', !fs.existsSync(`${FAVORITES}.scratch`), '留下了 favorites.json.scratch')
 
-response = await call('/favorites/update', { id: dualId, provider: 'qwen', mode: 'text2image' })
-const afterModeUpdate = favoriteItems().find((item) => item.id === dualId) || null
+// 不支持跨清单移动：body 里带 mode 也不看。只给 mode 时说清「没说改什么」，
+// 文案和归属一个字都不动。
+const rawBeforeModeUpdate = favoritesRaw()
+response = await call('/favorites/update', { id: dualId, provider: 'qwen', mode: 'image2image' })
+check('只给 mode 时 400（这一版不搬清单）', response.status === 400, `${response.status} ${response.text}`)
 check(
-  '只给 mode 时只改模式，文案不动',
-  afterModeUpdate?.texts?.qwen?.mode === 'text2image' && afterModeUpdate?.texts?.qwen?.text === 'Qwen 改过',
-  JSON.stringify(afterModeUpdate),
+  '并说明要改的是文案或标题',
+  String(response.json?.error || '').includes('没说要改哪一版'),
+  response.text,
+)
+check('被拒的那次没写盘', favoritesRaw() === rawBeforeModeUpdate, 'favorites.json 被改写了')
+// 带 mode 一起改文案：mode 被忽略，条目归属和两版镜像都不动。
+response = await call('/favorites/update', { id: dualId, provider: 'qwen', text: 'Qwen 改过', mode: 'image2image' })
+const afterTextWithMode = favoriteItems().find((item) => item.id === dualId) || null
+check(
+  '改文案时 body 里的 mode 被忽略，条目归属不变',
+  afterTextWithMode?.mode === 'text2image' &&
+    afterTextWithMode?.texts?.qwen?.mode === 'text2image' &&
+    afterTextWithMode?.texts?.qwen?.text === 'Qwen 改过',
+  JSON.stringify(afterTextWithMode),
 )
 
 // 给只有 H3 版本的那条补上 Qwen 版
@@ -1014,6 +1188,42 @@ check(
   favoriteItems().filter((item) => item.id === dualId).length === 1 && favoriteItems().filter((item) => item.title === '改过的标题').length === 1,
   JSON.stringify(favoriteItems().map((item) => item.title)),
 )
+
+// ---- 改标题撞车：同一份清单里不许重名
+//
+// 数据缺口补在这里：名字是用户在主界面上认出这条词条的唯一线索，两条同名就是
+// 两条都认不出来。撞车要 409、要点出撞了哪条，而且文件一个字都不许变。
+const renameTarget = favoriteItems().find((item) => item.title === '跟设置走 H3') || null
+const rawBeforeClash = favoritesRaw()
+response = await call('/favorites/update', { id: renameTarget?.id, title: '两套都在' })
+check('改名撞同一份清单里的另一条时 409', response.status === 409, `${response.status} ${response.text}`)
+check(
+  '报错点出撞了哪条、在哪份清单',
+  String(response.json?.error || '').includes('文生图这份清单里已经有一条叫「两套都在」的'),
+  response.text,
+)
+check('被拒绝的改名一个字都没落盘', favoritesRaw() === rawBeforeClash, 'favorites.json 被改写了')
+check(
+  '撞车之后原来那条名字没变',
+  favoriteItems().find((item) => item.id === renameTarget?.id)?.title === '跟设置走 H3',
+  JSON.stringify(favoriteItems().find((item) => item.id === renameTarget?.id)),
+)
+// 同名在**另一份**清单里不算撞车：文生图里叫「夜色」不影响改图里也叫「夜色」。
+response = await call('/favorites/update', { id: renameTarget?.id, title: '老扁平的' })
+check(
+  '改成另一份清单里已有的名字不算撞车',
+  response.status === 200 &&
+    favoriteItems().find((item) => item.id === renameTarget?.id)?.title === '老扁平的' &&
+    favoriteItems().find((item) => item.id === renameTarget?.id)?.mode === 'text2image',
+  `${response.status} ${response.text}`,
+)
+check(
+  '另一份清单里那条同名条目还在（没被顺手改掉）',
+  Boolean(byTitle(favoriteItems(), '老扁平的', 'image2image')),
+  JSON.stringify(favoriteItems().filter((item) => item.title === '老扁平的')),
+)
+response = await call('/favorites/update', { id: renameTarget?.id, title: '跟设置走 H3' })
+check('改回原名也成功（自己和自己不算撞车）', response.status === 200, `${response.status} ${response.text}`)
 
 // 删掉某一版
 response = await call('/favorites/update', { id: dualId, provider: 'qwen', remove: true })
@@ -1068,8 +1278,85 @@ check('写盘失败时旧文件一个字没变', favoritesRaw() === rawBeforeAto
 fs.rmSync(`${FAVORITES}.scratch`, { recursive: true, force: true })
 check('清掉占位目录后没有留下临时文件', !fs.existsSync(`${FAVORITES}.scratch`), '留下了 favorites.json.scratch')
 
-// 收尾：把这一节开始时的那 10 条放回去，后面的导出/导入接着用。
-fs.writeFileSync(FAVORITES, TEN_BEFORE_TEXTS, 'utf8')
+// ---- 2.4.0 之前写的文件：那层上的 mode 是「出图方式」的镜像，不是清单归属。
+// 用户明确要求老数据全部归改图，所以按**文件自己的版本号**判断，不去猜那个 mode。
+const LEGACY_FILE = {
+  version: 1,
+  items: [
+    { id: 'legacy-t2i', title: '老文件里写着文生图', mode: 'text2image', text: '老文件里的一句', createdAt: 1 },
+    { id: 'legacy-i2i', title: '老文件里写着改图', mode: 'image2image', text: '老文件里的另一句', createdAt: 2 },
+    {
+      id: 'legacy-texts',
+      title: '老文件里两版都在',
+      mode: 'text2image',
+      texts: { h3: { text: 'H3 那版', mode: 'text2image' }, qwen: { text: 'Qwen 那版', mode: 'image2image' } },
+      createdAt: 3,
+    },
+  ],
+}
+fs.writeFileSync(FAVORITES, JSON.stringify(LEGACY_FILE, null, 2), 'utf8')
+const legacyFileRaw = favoritesRaw()
+response = await call('/favorites')
+// 迁移只发生在读的那一侧：这里要的是**接口读回来的形状**，不是磁盘上的原文。
+const legacyItems = Array.isArray(response.json?.items) ? response.json.items : []
+check(
+  '没有清单版本号的旧文件：条目上写着文生图也一律归改图',
+  legacyItems.length === 3 && legacyItems.every((item) => item.mode === 'image2image'),
+  JSON.stringify(legacyItems.map((item) => [item.id, item.mode])),
+)
+check(
+  '旧文件读进来时每版镜像也跟着条目归改图',
+  legacyItems.every((item) => Object.values(textsOf(item)).every((version) => version.mode === 'image2image')),
+  JSON.stringify(legacyItems.map((item) => [item.id, Object.values(textsOf(item)).map((version) => version.mode)])),
+)
+check('读旧文件不改写它（还是原来的字节）', favoritesRaw() === legacyFileRaw, 'favorites.json 被读操作改写了')
+// 将来某个版本写出更高版本号的文件：按「已经懂清单」读，别把它分好的两份压平。
+fs.writeFileSync(
+  FAVORITES,
+  JSON.stringify(
+    {
+      version: 3,
+      items: [{ id: 'future-1', title: '将来的文件', mode: 'text2image', texts: { h3: { text: '将来的那句', mode: 'text2image' } }, createdAt: 5 }],
+    },
+    null,
+    2,
+  ),
+  'utf8',
+)
+response = await call('/favorites')
+check(
+  '文件版本号比当前新时按清单读（不当作老文件压平成改图）',
+  Array.isArray(response.json?.items) && response.json.items[0]?.mode === 'text2image',
+  `${response.status} ${response.text}`,
+)
+fs.writeFileSync(FAVORITES, JSON.stringify(LEGACY_FILE, null, 2), 'utf8')
+response = await call('/favorites', { title: '迁移之后新建的文生图', text: '迁移之后新建的一句', mode: 'text2image' })
+const migratedFile = JSON.parse(favoritesRaw())
+check('写一次之后文件带上清单版本号 2', migratedFile.version === 2, String(migratedFile.version))
+check(
+  '迁移之后新建的条目照旧能落进文生图（老数据归改图不等于以后不能分）',
+  byText(favoriteItems(), '迁移之后新建的一句')?.mode === 'text2image',
+  `${response.status} ${response.text}`,
+)
+check(
+  '老条目写盘之后仍然留在改图',
+  favoriteItems().filter((item) => String(item.id).startsWith('legacy-')).every((item) => item.mode === 'image2image'),
+  JSON.stringify(favoriteItems().map((item) => [item.id, item.mode])),
+)
+// 收尾：换一份合成的 10 条（文生图那份正好满 10 条）放回去，后面的导出 / 导入
+// 两节接着用。合成而不是保留上一节的结果，是为了让导出的条数断言不依赖上面
+// 攒出来的状态。
+const TEN_ON_DISK = {
+  version: 2,
+  items: Array.from({ length: 10 }, (_, index) => ({
+    id: `t2i-${index + 1}`,
+    title: `第${index + 1}条`,
+    mode: 'text2image',
+    texts: { h3: { text: `第${index + 1}条常用`, mode: 'text2image' } },
+    createdAt: 200 + index,
+  })),
+}
+fs.writeFileSync(FAVORITES, JSON.stringify(TEN_ON_DISK, null, 2), 'utf8')
 response = await call('/settings', { imageProvider: providerBeforeTexts })
 check('退出这一节时出图服务回到原样', response.json?.settings?.imageProvider === providerBeforeTexts, response.text)
 check('退出这一节时又回到 10 条常用提示词', favoriteItems().length === 10, String(favoriteItems().length))
@@ -1079,7 +1366,7 @@ response = await call('/favorites', { title: '第5条', text: '满了也能并�
 check('10 条满了以后同标题再存仍然 merged', response.json?.merged === true, `${response.status} ${response.text}`)
 check('满了并版本也没有变成 11 条', favoriteItems().length === 10, String(favoriteItems().length))
 check(
-  '第 5 条那一版被换掉，仍然只有一条（上限按标题算）',
+  '第 5 条那一版被换掉，仍然只有一条（上限按条算）',
   sameJson(textsOf(favoriteItems().find((item) => item.title === '第5条')), {
     h3: { text: '满了也能并进这一条', mode: 'text2image' },
   }),
@@ -2069,34 +2356,38 @@ check(
   response.text,
 )
 
-// ---- 新文件带 texts：两套文案各自读回各自的 mode，镜像跟着 H3 那版
+// ---- 新文件带 texts：条目归哪份清单看条目 mode；没有条目 mode 时借版本的
+//（分两份清单之前那一版写的文件只有版本上这一处能读到归属），两版镜像一律
+// 归一到条目 mode。
 response = await call('/config/import', {
   ...IMPORT_FILE,
   favorites: [
     {
       title: '两套都在',
+      mode: 'image2image',
       texts: {
         h3: { text: 'H3 那版', mode: 'text2image' },
         qwen: { text: 'Qwen 那版', mode: 'image2image' },
       },
     },
     { title: '只有 Qwen', texts: { qwen: { text: 'Qwen 那份', mode: 'image2image' } } },
+    { title: '版本上说是文生图', texts: { h3: { text: '版本带过来的那句', mode: 'text2image' } } },
   ],
 })
 check('带 texts 的文件照样导入成功', response.status === 200, `${response.status} ${response.text}`)
 const textsOnDisk = favoriteItemsOnDisk()
 check(
-  '导入时按 texts 读，两套版本各自 mode 都留住',
+  '导入按条目 mode 归清单，两版镜像都归一到它',
   JSON.stringify(textsOnDisk[0]?.texts) ===
     JSON.stringify({
-      h3: { text: 'H3 那版', mode: 'text2image' },
+      h3: { text: 'H3 那版', mode: 'image2image' },
       qwen: { text: 'Qwen 那版', mode: 'image2image' },
     }),
   JSON.stringify(textsOnDisk[0]?.texts),
 )
 check(
-  '带 texts 的条目镜像跟着 H3 那版',
-  textsOnDisk[0]?.text === 'H3 那版' && textsOnDisk[0]?.mode === 'text2image',
+  '带 texts 的条目镜像文案跟着 H3 那版、mode 跟着条目',
+  textsOnDisk[0]?.text === 'H3 那版' && textsOnDisk[0]?.mode === 'image2image',
   JSON.stringify(textsOnDisk[0]),
 )
 check(
@@ -2104,6 +2395,11 @@ check(
   JSON.stringify(Object.keys(textsOnDisk[1]?.texts || {})) === JSON.stringify(['qwen']) &&
     textsOnDisk[1]?.text === 'Qwen 那份' && textsOnDisk[1]?.mode === 'image2image',
   JSON.stringify(textsOnDisk[1]),
+)
+check(
+  '没有条目 mode 时按版本上的 mode 归清单（老文件不丢归属）',
+  textsOnDisk[2]?.mode === 'text2image' && textsOnDisk[2]?.texts?.h3?.mode === 'text2image',
+  JSON.stringify(textsOnDisk[2]),
 )
 
 // ---- 1.x 导出的旧文件：多三个写提示词的键，仍然能导入，值被忽略
