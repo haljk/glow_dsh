@@ -506,7 +506,7 @@ class GlowViewModel(
 
     fun submitBlockedReason(): String? = when {
         scenario == Scenario.TEXT && !useTemplate && prompt.isBlank() -> "先写一句描述"
-        scenario == Scenario.RETOUCH && refs.isEmpty() -> "先选一张图；只想用文字描述，请切到「写一句话出图」"
+        scenario == Scenario.RETOUCH && refs.isEmpty() -> "还差一张图"
         scenario == Scenario.RETOUCH && prompt.isBlank() -> "写一句想让这张图怎么变"
         else -> null
     }

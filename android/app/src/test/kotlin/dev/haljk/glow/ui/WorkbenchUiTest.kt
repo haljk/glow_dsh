@@ -120,7 +120,9 @@ class WorkbenchUiTest {
         compose.onNodeWithText("① 要修改的这张图").assertIsDisplayed()
         compose.onNodeWithText("先选一张图").assertIsDisplayed()
         compose.onNodeWithText("② 想让这张图怎么变").assertIsDisplayed()
-        compose.onNodeWithText("先选一张图；只想用文字描述，请切到「写一句话出图」").assertIsDisplayed()
+        // The bottom bar clips this line at one row, so it says the one thing it can: what is
+        // missing. The way to the other scene is what the workbench's own switch is for.
+        compose.onNodeWithText("还差一张图").assertIsDisplayed()
         compose.onNodeWithText("开始精修").assertIsDisplayed()
     }
 
@@ -182,16 +184,18 @@ class WorkbenchUiTest {
         val vm = launch()
 
         compose.onNodeWithText("图像服务").assertIsDisplayed()
-        compose.onNodeWithText("H3-Image").assertExists()
-        compose.onNodeWithText("Qwen-Image-2.1").assertExists()
+        // One capsule per service, short name only: the full model name lives on the settings
+        // page, where the status row has room for it.
+        compose.onNodeWithText("H3").assertExists()
+        compose.onNodeWithText("Qwen").assertExists()
         // One sentence, not a feature list: the difference that shows up at submit time.
-        compose.onNodeWithText("一次最多 2 张，排队或直连都行。").assertExists()
+        compose.onNodeWithText("一次最多 2 张，队列或同步都行。").assertExists()
 
         compose.onNodeWithText("Qwen").performClick()
         compose.waitForIdle()
 
         assertEquals("written straight through", ImageProvider.QWEN, vm.settings.provider)
-        compose.onNodeWithText("一次只出 1 张，只走队列（Qwen 没有直连）。").assertExists()
+        compose.onNodeWithText("一次只出 1 张，只走队列（Qwen 没有同步）。").assertExists()
         assertEquals("one picture per request on Qwen", 1, vm.maxBatchCount())
     }
 
@@ -209,9 +213,16 @@ class WorkbenchUiTest {
         compose.setContent { GlowTheme { GlowApp(vm) } }
         compose.waitForIdle()
 
-        // The chip in the title bar and the strip under it say the same thing.
-        compose.onNodeWithText("生成中 已用 1 分 45 秒").assertExists()
+        // One progress line, not two: while the strip under the bar is up it carries the
+        // numbers, and the chip in the title bar only says what state the job is in.
+        compose.onNodeWithText("生成中").assertExists()
         compose.onNodeWithText("正在生成 · 已用 1 分 45 秒").assertExists()
+
+        // 后台 folds the strip away; the chip takes the numbers over rather than losing them.
+        compose.onNodeWithText("后台").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("正在生成 · 已用 1 分 45 秒").assertDoesNotExist()
+        compose.onNodeWithText("生成中 已用 1 分 45 秒").assertExists()
 
         compose.onNodeWithText("生成中 已用 1 分 45 秒").performClick()
         compose.waitForIdle()

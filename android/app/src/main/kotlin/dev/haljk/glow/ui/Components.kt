@@ -572,7 +572,6 @@ fun ProviderChips(
         PROVIDERS.forEach { entry ->
             ChoiceChip(
                 label = entry.short,
-                secondLine = entry.full,
                 selected = current == entry.id,
                 modifier = Modifier.weight(1f),
                 onClick = { onPick(entry.id) },
@@ -589,9 +588,9 @@ fun ProviderChips(
  */
 fun providerCapability(provider: String?): String =
     if (ImageProvider.normalise(provider) == ImageProvider.QWEN) {
-        "一次只出 1 张，只走队列（Qwen 没有直连）。"
+        "一次只出 1 张，只走队列（Qwen 没有同步）。"
     } else {
-        "一次最多 2 张，排队或直连都行。"
+        "一次最多 2 张，队列或同步都行。"
     }
 
 /**

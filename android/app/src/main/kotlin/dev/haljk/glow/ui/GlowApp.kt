@@ -58,7 +58,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -284,7 +283,10 @@ private fun WorkbenchScreen(
                             // 后台继续 collapses the bar, so a running job needs somewhere to live:
                             // this chip is that place, and it stays visible from any screen.
                             if (job?.isActive == true) {
-                                JobChip(job!!, onOpenJobs)
+                                // 后台 folds the strip away, and then the chip is the only place the
+                                // numbers can live. While the strip is up it carries them, so the
+                                // chip keeps to the state and the same progress is not printed twice.
+                                JobChip(job!!, showProgress = progressMinimized, onClick = onOpenJobs)
                             }
                             else {
                                 // 任务 used to be reachable only from the running chip, so the
@@ -581,18 +583,22 @@ private fun WorkbenchScreen(
                             // horizontal padding pulled both links 13dp inside the
                             // field above them, and the left one lost its alignment
                             // with the field's left edge too.
-                            Text(
-                                // The count is this shelf's, not every saved prompt: 10 is
-                                // the cap per list, so a 文生图 filler must not look full
-                                // because the 改图 shelf is.
-                                "存为常用（$shelfCount/${FavoriteStore.MAX}）",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { if (vm.requestSaveFavorite()) showFavoriteName = true }
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                            )
+                            // Template mode has no box of the user's own — the five cells
+                            // replaced it — so there is nothing here to name and keep.
+                            if (vm.scenario != Scenario.TEXT || !vm.useTemplate) {
+                                Text(
+                                    // The count is this shelf's, not every saved prompt: 10 is
+                                    // the cap per list, so a 文生图 filler must not look full
+                                    // because the 改图 shelf is.
+                                    "存为常用（$shelfCount/${FavoriteStore.MAX}）",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { if (vm.requestSaveFavorite()) showFavoriteName = true }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                )
+                            }
                             Text(
                                 "看会发送什么",
                                 style = MaterialTheme.typography.labelLarge,
@@ -679,7 +685,7 @@ private fun WorkbenchScreen(
                             color = MaterialTheme.colorScheme.surfaceVariant,
                         ) {
                             Text(
-                                "这里还是空的。第一次用，先点上面的「生成图片」。",
+                                "这里还是空的。第一次用，先点下面的「生成图片」。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(16.dp),
@@ -790,7 +796,13 @@ private fun WorkbenchScreen(
                 val asWritten = sent == typed || typed == "（还没写）"
                 Text(
                     if (asWritten) {
-                        "这就是发出去的全部内容：模板一个字都不加，「图1」也原样发。"
+                        // 精修 has a template around it that could be pointed at; 文生图 sent the
+                        // sentence alone, so the sentence is the whole explanation.
+                        if (vm.scenario == Scenario.RETOUCH) {
+                            "这就是发出去的全部内容：模板一个字都不加，「图1」也原样发。"
+                        } else {
+                            "发出去的就是这一句。"
+                        }
                     } else {
                         "紫色是你写的那句，其余是应用补的约束。"
                     },
@@ -939,7 +951,7 @@ internal fun FavoritesManagerContent(
             }
         }
         Text(
-            "长按左边的 ⠿ 拖动排序，或选中一条后用下面的上移 / 下移；排序只在这份清单里。每条可以有两个版本，两个服务各用各的那一份。",
+            "长按 ⠿ 拖动排序，或选中后用上移 / 下移。",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
@@ -1465,7 +1477,6 @@ private fun RefPicker(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text("要修改的这张", style = MaterialTheme.typography.titleSmall)
             Text(
                 if (slot.hasSize) "${slot.width}×${slot.height}" else "正在读取原图尺寸…",
                 style = MaterialTheme.typography.labelMedium,
@@ -1721,29 +1732,18 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
                         )
                     }
                 }
-                // A long archive is a scroll away from its own header, and the header is
-                // where the way out lives. Two floating buttons cover exactly that, and only
-                // when the list is long enough for them to be worth the space.
+                // A long archive is a scroll away from its own header. One floating button
+                // brings it back, and only when the list is long enough to be worth the space:
+                // leaving the archive is what the 全部 chip at the top already does, so a
+                // second button doing the same thing only made the corner noisier.
                 if (archivedOnly && list.size >= 8 && !selecting) {
-                    Column(
-                        Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    FloatingActionButton(
+                        onClick = { scope.launch { gridState.animateScrollToItem(0) } },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ) {
-                        FloatingActionButton(
-                            onClick = { scope.launch { gridState.animateScrollToItem(0) } },
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ) {
-                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "回到顶部")
-                        }
-                        FloatingActionButton(
-                            onClick = { archivedOnly = false },
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ) {
-                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "收起归档")
-                        }
+                        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "回到顶部")
                     }
                 }
             }
@@ -1787,7 +1787,17 @@ fun defaultDensity(): Density = Density.NORMAL
 
 /** Compact "still running" chip in the app bar; tapping it opens the 任务 screen. */
 @Composable
-private fun JobChip(snapshot: JobRegistry.Snapshot, onClick: () -> Unit) {
+private fun JobChip(
+    snapshot: JobRegistry.Snapshot,
+    /**
+     * Whether this chip is the one carrying the numbers.
+     *
+     * It is, once 后台 has folded the strip under the bar away. While that strip is up it says
+     * the percentage and the clock, and a second copy in the title bar is the same line twice.
+     */
+    showProgress: Boolean,
+    onClick: () -> Unit,
+) {
     // One line in the title bar, so it gets the short form: the queue position is 任务's
     // business, and the seconds stand in only when the service reports no percentage.
     val detail = progressDetail(
@@ -1796,6 +1806,8 @@ private fun JobChip(snapshot: JobRegistry.Snapshot, onClick: () -> Unit) {
         elapsedSeconds = elapsedSecondsOf(snapshot),
     )
     val label = when {
+        !showProgress ->
+            if (snapshot.stage == JobRegistry.Stage.QUEUED) "任务" else "生成中"
         snapshot.stage == JobRegistry.Stage.QUEUED ->
             if (snapshot.queuePosition > 0) "排队 ${snapshot.queuePosition}" else "排队中"
         detail.isNotEmpty() -> "生成中 $detail"
@@ -2276,12 +2288,6 @@ private fun FavoriteNameDialog(
         title = { Text("给它起个名字") },
         text = {
             Column {
-                Text(
-                    "常用提示词只显示名字，内容不再铺在列表里。最多 ${FavoriteStore.MAX_TITLE} 字。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
                 Text(
                     "这次存的是 ${providerLongLabel(provider)} 那一版；同名的条目如果已经有另一版，会一起留下来。",
                     style = MaterialTheme.typography.labelMedium,

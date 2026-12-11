@@ -334,7 +334,7 @@ class ConfigExchangeTest {
         val wrongProtocol = assertThrows(ConfigRejected::class.java) {
             ConfigExchange.parse(file(settings = """{"imageQwenBaseUrl":"ftp://10.0.0.9:9745"}"""))
         }
-        assertTrue(wrongProtocol.message!!, wrongProtocol.message!!.contains("Qwen-Image-2.1 队列地址"))
+        assertTrue(wrongProtocol.message!!, wrongProtocol.message!!.contains("Qwen 队列地址"))
         assertTrue(wrongProtocol.message!!, wrongProtocol.message!!.contains("http 或 https"))
     }
 
@@ -547,7 +547,9 @@ class ConfigExchangeTest {
             ConfigExchange.parse(file(settings = """{"imageBaseUrl":"ftp://192.168.1.2:9742"}"""))
         }
         assertTrue(wrongProtocol.message!!.contains("http 或 https"))
-        assertTrue("the key is named", wrongProtocol.message!!.contains("imageBaseUrl"))
+        // Named the way the settings screen names it, not by the key a reader would have to
+        // look up in the contract.
+        assertTrue("the setting is named in words", wrongProtocol.message!!.contains("队列地址"))
     }
 
     @Test

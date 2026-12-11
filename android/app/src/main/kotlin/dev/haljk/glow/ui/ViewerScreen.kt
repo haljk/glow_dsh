@@ -389,7 +389,7 @@ fun ViewerScreen(
                     item.isEdit && item.refFiles.isNotEmpty() -> "原图副本已经不在了，所以没法对比"
                     item.isEdit && !vm.settings.keepReferenceCopies ->
                         "「保留参考图副本」是关着的，这张的原图没有被存下来；打开它之后的新任务就能对比"
-                    item.isEdit -> "这张的原图副本没有存下来（可能是取回时授权过期），只能看结果"
+                    item.isEdit -> "这张的原图没留下来（多半是当时选图的权限失效了），只能看结果"
                     else -> "这是文生图结果，没有原图可对比"
                 },
                 color = onChrome.copy(alpha = 0.7f),

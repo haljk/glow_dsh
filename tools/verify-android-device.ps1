@@ -194,7 +194,8 @@ Step '工作台两个场景与主按钮' {
     Require-Texts $ui '工作台' @('写一句话出图', '拿一张图精修', '生成图片')
     Require-Texts $ui '工作台' @('按模板填')
     # 两套出图服务是 2.3.0 起的固定能力：工作台上要能看见这一行，以及两套服务的名字。
-    Require-Texts $ui '工作台的图像服务' @('图像服务', 'H3-Image', 'Qwen-Image-2.1')
+    # 胶囊上只写短名（H3 / Qwen）：型号全名留在设置页的状态行，工作台这一行不再重复一遍。
+    Require-Texts $ui '工作台的图像服务' @('图像服务', 'H3', 'Qwen')
 }
 
 Step '常用提示词两份清单与两重过滤（模拟器实测）' {
@@ -236,13 +237,13 @@ Step '常用提示词两份清单与两重过滤（模拟器实测）' {
     if (Find-Node $editUi '文生图一条') { throw '精修场景不该出现文生图清单里的条目' }
 
     # 三、同一份清单里再按服务过滤：切到 Qwen，只剩两版都有的那条。
-    Tap-Node (Find-Node $editUi 'Qwen-Image-2.1')
+    Tap-Node (Find-Node $editUi 'Qwen')
     Start-Sleep -Seconds 2
     $qwenUi = Get-Ui
     Require-Texts $qwenUi 'Qwen 下的常用提示词' @('改图两版')
     if (Find-Node $qwenUi '改图H3版') { throw 'Qwen 下不该出现只有 H3 版的条目' }
     Shot '01c-favorites-qwen'
-    Tap-Node (Find-Node $qwenUi 'H3-Image')
+    Tap-Node (Find-Node $qwenUi 'H3')
     Start-Sleep -Seconds 1
 
     # 四、管理浮层：两份清单页签各自报数，名单只列当前页签那一份。
@@ -271,20 +272,21 @@ Step '设置页：服务地址与配置导出 / 导入' {
     $settings = Get-Ui
     Require-Texts $settings '设置页' @('模型服务', '配置导出 / 导入', '导出配置文件', '从文件导入', '扫码配对')
     # 2.3.0 新增：出图服务二选一与 Qwen 队列地址都在设置里，且 Qwen 只走队列这件事要写在脸上。
-    Require-Texts $settings '设置页的图像服务' @('图像服务', 'H3-Image', 'Qwen-Image-2.1', 'Qwen 队列地址')
+    # 2.5 起设置页多了一张「电脑地址」卡（含「高级」），服务胶囊仍只写短名。
+    Require-Texts $settings '设置页的图像服务' @('图像服务', 'H3', 'Qwen', 'Qwen 队列地址', '电脑地址')
     Shot '02-settings'
 }
 
 Step '切到 Qwen 再切回 H3' {
     $settings = Get-Ui
-    Tap-Node (Find-Node $settings 'Qwen-Image-2.1')
+    Tap-Node (Find-Node $settings 'Qwen')
     Start-Sleep -Seconds 1
     $qwen = Get-Ui
-    Require-Texts $qwen '选中 Qwen 之后的设置页' @('一次只出 1 张，只走队列（Qwen 没有直连）。')
+    Require-Texts $qwen '选中 Qwen 之后的设置页' @('一次只出 1 张，只走队列（Qwen 没有同步）。')
     Shot '02b-qwen'
     # 导出与后续断言都按 H3 做，切回去，保证这一跑是确定的。
     $qwen = Get-Ui
-    Tap-Node (Find-Node $qwen 'H3-Image')
+    Tap-Node (Find-Node $qwen 'H3')
     Start-Sleep -Seconds 1
 }
 

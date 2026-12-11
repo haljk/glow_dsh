@@ -175,16 +175,27 @@ object ConfigExchange {
         val settings = Settings(
             imageApiMode = readMode(settingsNode),
             imageProvider = readProvider(settingsNode),
-            imageBaseUrl = readUrl(settingsNode, "imageBaseUrl", Settings.DEFAULT_IMAGE_URL),
             // The label is the one the user sees in the settings screen, so a rejected file can
-            // be fixed without knowing the key's name.
+            // be fixed without knowing the key's name. There is no default: a complaint that
+            // prints a key name is a complaint most users cannot act on.
+            imageBaseUrl = readUrl(
+                settingsNode,
+                "imageBaseUrl",
+                Settings.DEFAULT_IMAGE_URL,
+                label = "队列地址",
+            ),
             imageQwenBaseUrl = readUrl(
                 settingsNode,
                 "imageQwenBaseUrl",
                 Settings.DEFAULT_QWEN_URL,
-                label = "Qwen-Image-2.1 队列地址",
+                label = "Qwen 队列地址",
             ),
-            imageSyncBaseUrl = readUrl(settingsNode, "imageSyncBaseUrl", Settings.DEFAULT_SYNC_URL),
+            imageSyncBaseUrl = readUrl(
+                settingsNode,
+                "imageSyncBaseUrl",
+                Settings.DEFAULT_SYNC_URL,
+                label = "同步服务地址",
+            ),
 
             imageTimeoutSeconds = readMillis(settingsNode, "imageTimeoutMs", IMAGE_MS_MIN, IMAGE_MS_MAX, 1_800_000) / 1000,
 
@@ -380,9 +391,9 @@ object ConfigExchange {
         val raw = node.opt("imageApiMode")
         if (raw == null || raw == JSONObject.NULL) return Settings.MODE_QUEUE
         val value = raw as? String
-            ?: throw ConfigRejected("出图方式（imageApiMode）只能是 queue 或 sync（收到 ${describe(raw)}）")
+            ?: throw ConfigRejected("出图方式只能是「队列」或「同步」（收到 ${describe(raw)}）")
         if (value != Settings.MODE_QUEUE && value != Settings.MODE_SYNC) {
-            throw ConfigRejected("出图方式（imageApiMode）只能是 queue 或 sync（收到 \"$value\"）")
+            throw ConfigRejected("出图方式只能是「队列」或「同步」（收到 \"$value\"）")
         }
         return value
     }
@@ -406,20 +417,20 @@ object ConfigExchange {
         return value
     }
 
-    private fun readUrl(node: JSONObject, key: String, fallback: String, label: String = key): String {
+    private fun readUrl(node: JSONObject, key: String, fallback: String, label: String): String {
         val raw = node.opt(key)
         if (raw == null || raw == JSONObject.NULL) return fallback
         val value = (raw as? String)?.trim().orEmpty()
         if (value.isEmpty()) return fallback
         // Two different complaints: not an address at all, versus an address this end will
         // not talk to. Collapsing them would leave the user guessing which one it was.
-        if (!value.contains("://")) throw ConfigRejected("$label 服务地址不合法（收到 \"$value\"）")
+        if (!value.contains("://")) throw ConfigRejected("${label}不合法（收到 \"$value\"）")
         val scheme = value.substringBefore("://").lowercase(Locale.US)
         if (scheme != "http" && scheme != "https") {
-            throw ConfigRejected("$label 服务地址必须是 http 或 https（收到 \"$value\"）")
+            throw ConfigRejected("${label}必须是 http 或 https（收到 \"$value\"）")
         }
         val host = value.substringAfter("://").substringBefore("/").substringBefore("?")
-        if (host.isBlank()) throw ConfigRejected("$label 服务地址不合法（收到 \"$value\"）")
+        if (host.isBlank()) throw ConfigRejected("${label}不合法（收到 \"$value\"）")
         return value.trimEnd('/')
     }
 
