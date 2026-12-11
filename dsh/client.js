@@ -52,7 +52,7 @@ window.__ModuleLoader__.load({
       } catch {
         data = { error: text }
       }
-      if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status)
+      if (!res.ok) throw new Error(data.error || '服务没有回应（' + res.status + '），稍后再试')
       return data
     }
 
@@ -1013,9 +1013,6 @@ cursor: pointer; font: inherit; font-size: 13px;
 .mw-ref .thumb { position: relative; }
 .mw-ref img { width: 132px; height: 132px; object-fit: cover; border-radius: 16px;
   border: 1px solid var(--mw-hair); display: block; background: var(--dsw-alias-bg-layer-2); }
-.mw-refno { position: absolute; top: 6px; left: 6px; background: var(--dsw-alias-bg-overlay);
-  color: var(--dsw-alias-label-primary); border: 1px solid var(--mw-edge);
-  font-size: 12px; line-height: 1.2; padding: 2px 6px; border-radius: 10px; }
 .mw-refops { display: flex; gap: 4px; margin-top: 6px; justify-content: center; }
 .mw-refrole { width: 100%; margin-top: 6px; font-size: 12px; padding: 6px;
   border-radius: 10px; border: 1px solid var(--mw-edge);
@@ -1582,7 +1579,7 @@ cursor: pointer; font: inherit; font-size: 13px;
   .mw-cmpcap { padding-top: 2px; font-size: 11px; }
   .mw-vlabel { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-  .mw-vglyph { display: inline; }
+  .mw-vglyph { display: inline; font-size: 11px; }
 }
 
 /* 管理常用提示词在窄屏：一列，列表在上、编辑在下，仍然先选后改。
@@ -1644,11 +1641,6 @@ cursor: pointer; font: inherit; font-size: 13px;
 .gl-toast.ok { border-inline-start: 4px solid var(--dsw-alias-state-success-primary); }
 .gl-toast.unretrieved { border-inline-start: 4px solid var(--dsw-alias-state-warn-primary); }
 .gl-toast.failed { border-inline-start: 4px solid var(--dsw-alias-state-error-primary); }
-.gl-toast-mark { flex: none; width: 9px; height: 9px; border-radius: 50%; margin-top: 7px;
-  background: var(--dsw-alias-label-secondary); }
-.gl-toast.ok .gl-toast-mark { background: var(--dsw-alias-state-success-primary); }
-.gl-toast.unretrieved .gl-toast-mark { background: var(--dsw-alias-state-warn-primary); }
-.gl-toast.failed .gl-toast-mark { background: var(--dsw-alias-state-error-primary); }
 .gl-toast-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .gl-toast-title { font-size: 15px; font-weight: 600; word-break: break-word; }
 .gl-toast-text { font-size: 13.5px; color: var(--dsw-alias-label-secondary); word-break: break-word; }
@@ -2236,7 +2228,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                 ? Number(data.counts.archived)
                 : archivedCount
             if (reported !== archivedCount) setArchivedCount(reported)
-            // 不满一页就是最后一页；按钮跟着消失，而不是永远写着「还有 N 张」。
+            // 不满一页就是最后一页；按钮跟着消失，而不是永远写着「加载更多」。
             const ended = page.length < ARCHIVE_PAGE
             setArchivedDrained(ended)
             // 数量的变化走面板已有的那一个 polite 播报（toast）：再挂一个常驻
@@ -4475,7 +4467,7 @@ cursor: pointer; font: inherit; font-size: 13px;
         /** One stored copy, fetched back into the shape the reference list uses. */
         async function loadRefCopy(url) {
           const res = await fetch(url)
-          if (!res.ok) throw new Error('HTTP ' + res.status)
+          if (!res.ok) throw new Error('这张图读不出来（' + res.status + '），刷新一下再试')
           const blob = await res.blob()
           // The same ceiling a picked file has to pass: what comes back is going
           // to be sent again, and an oversized copy would only be refused an
@@ -4700,7 +4692,7 @@ cursor: pointer; font: inherit; font-size: 13px;
         async function useAsReference(item) {
           try {
             const res = await fetch(item.fileUrl)
-            if (!res.ok) throw new Error('HTTP ' + res.status)
+            if (!res.ok) throw new Error('这张图读不出来（' + res.status + '），刷新一下再试')
             const blob = await res.blob()
             const dataUrl = await readAsDataUrl(blob)
             // 精修只用一张图：换过来就是换掉手上那张。
@@ -4774,7 +4766,17 @@ cursor: pointer; font: inherit; font-size: 13px;
                   if (!settingsData) loadSettings()
                 },
               },
-              '⚙',
+              // 齿轮画成内联 SVG：字体里的齿轮字符在安卓/Windows 上字号与基线都不稳。
+              h(
+                'svg',
+                {
+                  width: 16, height: 16, viewBox: '0 0 24 24',
+                  fill: 'currentColor', 'aria-hidden': true,
+                },
+                h('path', {
+                  d: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
+                }),
+              ),
             ),
           ),
         )
@@ -4970,9 +4972,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                           'div',
                           { className: 'thumb' },
                           h(Img, { src: ref.dataUrl, alt: '要修改的这张图', fallback: '这张图读不出来' }),
-                          h('span', { className: 'mw-refno' }, '这张'),
                         ),
-                        h('div', { className: 'mw-hint', style: { textAlign: 'center' } }, '要修改的这张'),
                         h(
                           'div',
                           { className: 'mw-refops' },
@@ -5193,6 +5193,9 @@ cursor: pointer; font: inherit; font-size: 13px;
               '这段只存成 ' + providerLabel(provider) + ' 的版本；同标题下另一套服务可以另存一份。',
             ),
             h('div', { style: { height: 6 } }),
+            modeFull
+              ? h('div', { className: 'mw-hint' }, '这份清单已满 ' + favoriteLimit + ' 条，删一条才能再存')
+              : null,
             h(
               'button',
               {
@@ -5204,9 +5207,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                 title: current.trim() ? '把上面这句存起来，下次点一下就能填回来' : '先写一句再存',
                 onClick: () => saveFavorite(target),
               },
-              modeFull
-                ? '这份清单已存满 ' + favoriteLimit + ' 条，先删一条'
-                : '把上面这句存为常用',
+              '把上面这句存为常用',
             ),
           )
         }
@@ -5540,7 +5541,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               : h(
                   'div',
                   { className: 'mw-favemptypane' },
-                  h('strong', null, inMode.length === 0 ? '这份清单还没有提示词' : '从左边选一条开始改'),
+                  h('strong', null, inMode.length === 0 ? '这份清单还是空的' : '从左边选一条开始改'),
                   h(
                     'p',
                     null,
@@ -5548,17 +5549,6 @@ cursor: pointer; font: inherit; font-size: 13px;
                       ? '先写一条；它只会出现在这份清单里，不会跑到另一份清单。'
                       : '选中之后，这里显示它的名字、两版文案，以及哪一版还没维护。',
                   ),
-                  inMode.length === 0
-                    ? h(
-                        'button',
-                        {
-                          type: 'button', className: 'mw-btn primary',
-                          disabled: favoritesBusy || full,
-                          onClick: beginAddFavorite,
-                        },
-                        '＋ 新增一条',
-                      )
-                    : null,
                 ),
             canEdit && favoriteNotice
               ? h('div', { className: 'mw-warn mw-favnotice' }, favoriteNotice)
@@ -5662,7 +5652,6 @@ cursor: pointer; font: inherit; font-size: 13px;
               h('span', { className: 'fill' }, sizeLine),
               h('span', { className: 'px' }, sizeCap + ' ›'),
             ),
-            h('div', { className: 'mw-hint' }, '大约要等 ' + formatDuration(expected)),
             sizeCheck.valid ? null : h('div', { className: 'mw-warn' }, sizeCheck.msg),
             tooSlow
               ? h('div', { className: 'mw-warn' }, '这个组合超出单次允许时长，请减少图片数量或选低一档清晰度。')
@@ -5690,8 +5679,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                     ? h(
                         'div',
                         { className: 'mw-note' },
-                        '现在用的是自定义尺寸 ' + prettySize(customSize.trim()) +
-                          '。要改回固定档位，就到「输出尺寸」里重新选一次。',
+                        '现在用的是自定义尺寸 ' + prettySize(customSize.trim()),
                         h('div', { style: { marginTop: 6 } },
                           h('button', {
                             type: 'button', className: 'mw-btn tiny',
@@ -5903,7 +5891,9 @@ cursor: pointer; font: inherit; font-size: 13px;
                     : h(
                     'div',
                     { className: 'mw-field' },
-                    h('div', { className: 'mw-label' }, '直连出图时一次请求最多等多久（秒）'),
+                    draft.imageApiMode === 'sync'
+                      ? h('div', { className: 'mw-label' }, '直连出图时一次请求最多等多久（秒）')
+                      : null,
                     draft.imageApiMode === 'sync'
                       ? h('input', {
                           className: 'mw-in', type: 'number', min: 60, step: 60, disabled: settingsBusy,
@@ -6031,7 +6021,8 @@ cursor: pointer; font: inherit; font-size: 13px;
                       : h(
                           'div',
                           { className: 'mw-hint' },
-                          '导出得到一份 .json 文件，里面是上面这 6 项和常用提示词（导出端自己的保存目录不带走）。' +
+                          '导出得到一份 .json 文件，里面是上面这 ' + SETTING_KEYS.length +
+                            ' 项和常用提示词（导出端自己的保存目录不带走）。' +
                             '导入会把本机这一套整个换掉，不是合并。',
                         ),
                     // 这条错误是异步出现的（读完文件、或被服务端拒了），
@@ -6377,11 +6368,6 @@ cursor: pointer; font: inherit; font-size: 13px;
                 : recentOpen
                   ? recentBox
                   : null,
-              h(
-                'div',
-                { className: 'mw-hint', style: { marginBottom: 4 } },
-                '任务在后台跑，切到别的页面、刷新、最小化都不会中断；DSH 重启后也会接着等。',
-              ),
             )
           : null
 
@@ -6478,7 +6464,7 @@ cursor: pointer; font: inherit; font-size: 13px;
         /** A picture on disk, ready to be drawn; throws when it cannot be read. */
         async function fetchBitmap(url) {
           const res = await fetch(url)
-          if (!res.ok) throw new Error('HTTP ' + res.status)
+          if (!res.ok) throw new Error('这张图读不出来（' + res.status + '），刷新一下再试')
           const blob = await res.blob()
           const bitmap = await createImageBitmap(blob)
           if (!bitmap || !bitmap.width || !bitmap.height) {
@@ -6829,7 +6815,7 @@ cursor: pointer; font: inherit; font-size: 13px;
 
         // ---- 归档箱分页：已读到的条数 vs 全量条数。都写出来，因为页签上的数字
         // 只会说「一共多少」，不会说「屏幕上还有多少没显示」。
-        // 到底了之后以实际读到的为准：counts 比列表旧时，不该还写着「还有 40 张」。
+        // 到底了之后以实际读到的为准：counts 比列表旧时，不该还挂着「加载更多」。
         const archiveTotal = archivedDrained ? archivedItems.length : Math.max(archivedCount, archivedItems.length)
         const archiveRemaining = Math.max(0, archiveTotal - archivedItems.length)
         const archiveCountLine =
@@ -6851,7 +6837,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                       : '再读 ' + Math.min(ARCHIVE_PAGE, archiveRemaining) + ' 张归档',
                     onClick: () => loadMoreArchived(),
                   },
-                  archivedMoreBusy ? '读取中…' : '加载更多（还有 ' + archiveRemaining + ' 张）',
+                  archivedMoreBusy ? '读取中…' : '加载更多',
                 ),
               )
             : null
@@ -7401,19 +7387,19 @@ cursor: pointer; font: inherit; font-size: 13px;
                       ? h(
                           'div',
                           { className: 'mw-vcmpgroup', role: 'group', 'aria-label': '显示方式' },
-                          viewerLabelButton('并排对比', '▥', {
+                          viewerLabelButton('并排对比', '并排', {
                             className: 'mw-vbtn' + (comparing && compareLayout === 'side' ? ' on' : ''),
                             'aria-pressed': comparing && compareLayout === 'side',
                             title: '并排对比：原图和结果左右各一张（默认）',
                             onClick: onMode('compare', 'side'),
                           }),
-                          viewerLabelButton('滑动对比', '◐', {
+                          viewerLabelButton('滑动对比', '滑动', {
                             className: 'mw-vbtn' + (comparing && compareLayout === 'wipe' ? ' on' : ''),
                             'aria-pressed': comparing && compareLayout === 'wipe',
                             title: '滑动对比：原图盖在结果上，拖分界线看差别',
                             onClick: onMode('compare', 'wipe'),
                           }),
-                          viewerLabelButton('只看结果', '▢', {
+                          viewerLabelButton('只看结果', '单图', {
                             className: 'mw-vbtn' + (viewerMode === 'single' ? ' on' : ''),
                             'aria-pressed': viewerMode === 'single',
                             title: '只看结果：一张大图，可以按实际像素看',
@@ -7461,7 +7447,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                           resetZoom()
                         },
                       }),
-                      viewerLabelButton(viewed.archived ? '移出归档' : '归档', viewed.archived ? '移' : '归', {
+                      viewerLabelButton(viewed.archived ? '移出归档' : '归档', viewed.archived ? '移出' : '归档', {
                         className: 'mw-vbtn',
                         title: viewed.archived
                           ? '移回我的作品'
@@ -7482,7 +7468,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                           )
                         },
                       }),
-                      viewerLabelButton('删除', '删', {
+                      viewerLabelButton('删除', '删除', {
                         className: 'mw-vbtn danger',
                         title: '删除这张图（会先问一句）',
                         onClick: () => askDelete(viewed),
@@ -7609,15 +7595,6 @@ cursor: pointer; font: inherit; font-size: 13px;
             ),
             h('div', { className: 'mw-hint' }, '这一档会是 ' + sizeCap +
               '，大约要等 ' + formatDuration(expected) + '。'),
-          ),
-          h(
-            'div',
-            { className: 'mw-dlgfoot' },
-            h(
-              'button',
-              { type: 'button', className: 'mw-btn primary', onClick: () => setSizeOpen(false) },
-              '完成',
-            ),
           ),
         )
 
@@ -8169,7 +8146,6 @@ cursor: pointer; font: inherit; font-size: 13px;
             onMouseEnter: () => setHeld(true),
             onMouseLeave: () => setHeld(false),
           },
-          h('span', { className: 'gl-toast-mark', 'aria-hidden': 'true' }),
           h(
             'div',
             { className: 'gl-toast-body' },

@@ -1121,7 +1121,7 @@ function readBody(req) {
     req.on('data', (chunk) => {
       size += chunk.length
       if (size > MAX_BODY_BYTES) {
-        reject(new HttpError(413, '请求体过大（参考图合计上限 96 MB）'))
+        reject(new HttpError(413, '参考图太大了（合计别超过 96 MB），换小一点的图再试'))
         req.destroy()
         return
       }
@@ -1850,7 +1850,7 @@ export function apply(ctx, config) {
         try {
           return JSON.parse(text)
         } catch {
-          throw new HttpError(502, '图像服务返回了非 JSON 响应')
+          throw new HttpError(502, '图像服务返回的内容看不懂，检查设置里的地址对不对')
         }
       }
       if (res.status === 409 && attempt < 3 && deadline - Date.now() > 120000) {
@@ -1988,7 +1988,7 @@ export function apply(ctx, config) {
       try {
         parsed = JSON.parse(text)
       } catch {
-        throw new HttpError(502, `${label} 返回了非 JSON 响应`)
+        throw new HttpError(502, `${label} 返回的内容看不懂，检查设置里的地址对不对`)
       }
       if (!parsed || !parsed.id) throw new HttpError(502, `${label} 没有返回任务号，无法跟进`)
       return parsed
@@ -3672,7 +3672,7 @@ export function apply(ctx, config) {
 
     if (method === 'POST') {
       if (req.headers['x-glow'] !== '1') {
-        throw new HttpError(403, '缺少 x-glow 请求头（跨站请求被拒绝）')
+        throw new HttpError(403, '页面里的版本旧了，刷新一次再操作')
       }
       const origin = req.headers.origin
       if (origin) {

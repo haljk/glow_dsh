@@ -53,7 +53,7 @@
  *        假 DOM 没有布局，所以指针那一层的判定抽成纯函数（planFavoriteMove /
  *        dropIndexAt / favoriteDropToIndex）逐条验，播报文案也在里面。
  *  11. 归档箱读得完 — 归档超过一页（200 张）时，页签上的 N 张必须真的都读得到：
- *      第一页 200、底部「加载更多（还有 N 张）」、点一下「追加」而不是替换、
+ *      第一页 200、底部「加载更多」、点一下「追加」而不是替换、
  *      读的过程中按钮禁用并写「读取中…」、读到底按钮消失、「已显示 X / 共 N 张」
  *      跟着变，切页签与移出归档之后回到第一页重读（旧分页会和新条目错位）。
  *      以前宿主的归档列表是 `slice(0, limit)`：标签写 250、屏幕上只有 200，
@@ -987,6 +987,17 @@ function press(tree, label) {
   return true
 }
 
+/** Click the button whose aria-label is `label`; false when there is none. */
+function pressByLabel(tree, label) {
+  const button = findAll(
+    tree,
+    (node) => node.type === 'button' && node.props['aria-label'] === label,
+  )[0]
+  if (!button) return false
+  button.props.onClick()
+  return true
+}
+
 /** 输出尺寸 that the panel shows under the fields. */
 function sizeLineOf(tree) {
   const node = findAll(tree, (node) => node.props.className === 'mw-sizeline')[0]
@@ -1116,7 +1127,7 @@ check('修图结果没有被算成「跟随原图」', !sizeLineOf(tree).include
 replies.history = { status: 500, body: {} }
 tree = await mount()
 const historyFailText = textOf(tree)
-check('读不到历史时说明读不到', historyFailText.includes('读不到历史：HTTP 500'), historyFailText.slice(0, 160))
+check('读不到历史时说明读不到', historyFailText.includes('读不到历史：服务没有回应（500），稍后再试'), historyFailText.slice(0, 160))
 check('读不到历史时不再显示「还没有历史记录」', !historyFailText.includes('还没有历史记录。'))
 check('读不到历史时给了一个「重试」', findAll(tree, (node) => node.type === 'button' && textOf(node) === '重试').length === 1)
 
@@ -1129,7 +1140,7 @@ check('归档箱入口还在', press(tree, '归档箱（0）'))
 await settle()
 tree = paint()
 check('历史读不到时，归档照样能切过去并列出内容', findAll(tree, (node) => node.props.className === 'mw-card').length === 1, textOf(tree).slice(0, 160))
-check('切到归档箱后历史错误仍然在', textOf(tree).includes('读不到历史：HTTP 500'))
+check('切到归档箱后历史错误仍然在', textOf(tree).includes('读不到历史：服务没有回应（500），稍后再试'))
 const archiveTabHere = findAll(
   tree,
   (node) => node.type === 'button' && node.props.role === 'tab' && textOf(node) === '归档箱（0）',
@@ -1162,7 +1173,7 @@ replies.archived = { status: 200, body: { items: [] } }
 replies.favorites = { status: 500, body: {} }
 tree = await mount()
 const favoritesFailText = textOf(tree)
-check('读不到常用提示词时说明读不到', favoritesFailText.includes('读不到常用提示词：HTTP 500'), favoritesFailText.slice(0, 160))
+check('读不到常用提示词时说明读不到', favoritesFailText.includes('读不到常用提示词：服务没有回应（500），稍后再试'), favoritesFailText.slice(0, 160))
 check(
   '读不到常用提示词时不显示成「还没存过」',
   !favoritesFailText.includes('存下几句常写的'),
@@ -2270,8 +2281,9 @@ check(
   textOf(favList(tree)),
 )
 check(
-  '一条都没有时右栏给主按钮「＋ 新增一条」',
-  Boolean(favAction(favEditor(tree), '＋ 新增一条')),
+  '一条都没有时右栏只说明「这份清单还是空的」，不再重复一颗「＋ 新增一条」',
+  textOf(favEditor(tree)).includes('这份清单还是空的') &&
+    !favAction(favEditor(tree), '＋ 新增一条'),
   textOf(favEditor(tree)),
 )
 check(
@@ -2291,8 +2303,9 @@ replies.favorites = { status: 200, body: { items: tenItems, limit: 10 } }
 localStore.clear()
 tree = await mountText()
 check(
-  '这份清单满了：工作台的保存按钮写清「先删一条」',
-  textOf(tree).includes('这份清单已存满 10 条，先删一条'),
+  '这份清单满了：按钮仍是「把上面这句存为常用」，上面写明「删一条才能再存」',
+  textOf(tree).includes('把上面这句存为常用') &&
+    textOf(tree).includes('这份清单已满 10 条，删一条才能再存'),
   textOf(tree).slice(0, 400),
 )
 press(tree, '管理常用提示词')
@@ -4816,7 +4829,7 @@ check('切过去正好 3 张卡片', rowsOf(tree, 'mw-card').length === 3, Strin
  * 张时，标签写 250、屏幕上只有 200，剩下那 50 张没有任何入口。修法是两端一起
  * 分页：宿主认 offset，面板按页读、追加在已有卡片后面。
  *
- * 这一节把面板这一半钉住：第一页 200 张、按钮说「还有 50 张」、点一下追加而不是
+ * 这一节把面板这一半钉住：第一页 200 张、底下有「加载更多」、点一下追加而不是
  * 替换、读的过程中按钮禁用并写「读取中…」、读到底按钮消失、「已显示 X / 共 N 张」
  * 跟着变、切页签与移出归档之后都回到第一页重读。
  */
@@ -4861,8 +4874,8 @@ check(
   archiveCountLineText() === '已显示 200 / 共 250 张',
   archiveCountLineText(),
 )
-const moreButton = buttonByText(tree, '加载更多（还有 50 张）')
-check('底下给了一个「加载更多（还有 50 张）」', Boolean(moreButton), textOf(tree).slice(-200))
+const moreButton = buttonByText(tree, '加载更多')
+check('底下给了一个「加载更多」', Boolean(moreButton), textOf(tree).slice(-200))
 
 // 点下去，先看「读的过程中」那一眼：禁用 + 「读取中…」。
 const pageTwoFrom = requests.length
@@ -4939,7 +4952,7 @@ check(
 )
 check(
   '切回来之后「加载更多」又出现了（还能继续往下读）',
-  Boolean(buttonByText(tree, '加载更多（还有 50 张）')),
+  Boolean(buttonByText(tree, '加载更多')),
   textOf(tree).slice(-200),
 )
 
@@ -5000,7 +5013,7 @@ replies.favorites = { status: 200, body: { items: [] } }
 JOBS.body = { active: [], recent: [] }
 
 let cfgTree = await mount()
-check('顶栏有设置入口（齿轮）', press(cfgTree, '⚙'))
+check('顶栏有设置入口（齿轮）', pressByLabel(cfgTree, '设置'))
 cfgTree = paint()
 const settingsDialogNode = dialogOf(cfgTree, 'glow-settings-title')
 check('设置对话框打开了', Boolean(settingsDialogNode))
@@ -5761,7 +5774,7 @@ replies.history = { status: 200, body: { items: [], counts: { archived: 0 } } }
 
 // ---- ⑦ 设置页：能选服务、能填 Qwen 队列地址，选 Qwen 时「出图方式」不可选
 provTree = await mount()
-press(provTree, '⚙')
+pressByLabel(provTree, '设置')
 provTree = paint()
 const provDialog = dialogOf(provTree, 'glow-settings-title')
 check('设置对话框打开了（服务选择在里面）', Boolean(provDialog))
@@ -5956,8 +5969,8 @@ check(
   JSON.stringify(svcTextOf(cardsOf(provTree)[0])) === JSON.stringify(['H3']),
   JSON.stringify(svcTextOf(cardsOf(provTree)[0] || provTree)),
 )
-const moreArchive = buttonByText(provTree, '加载更多（还有 1 张）')
-check('第二页有「加载更多（还有 1 张）」', Boolean(moreArchive))
+const moreArchive = buttonByText(provTree, '加载更多')
+check('第二页有「加载更多」', Boolean(moreArchive))
 if (moreArchive) moreArchive.props.onClick()
 await settle()
 provTree = paint()
@@ -6427,7 +6440,7 @@ check(
     favModeTab(tree, 'text2image').props['aria-selected'] === false,
   String(favModeTab(tree, 'image2image').props['aria-selected']),
 )
-favAction(favEditor(tree), '＋ 新增一条').props.onClick()
+favAdd(tree).props.onClick()
 tree = paint()
 favNameInput(tree).props.onChange({ target: { value: '改图的一条' } })
 tree = paint()
