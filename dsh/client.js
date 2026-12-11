@@ -1579,7 +1579,8 @@ cursor: pointer; font: inherit; font-size: 13px;
   .mw-cmpcap { padding-top: 2px; font-size: 11px; }
   .mw-vlabel { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-  .mw-vglyph { display: inline; font-size: 11px; }
+  .mw-vglyph { display: inline; }
+  .mw-vglyph::before { font-size: 11px; }
 }
 
 /* 管理常用提示词在窄屏：一列，列表在上、编辑在下，仍然先选后改。
