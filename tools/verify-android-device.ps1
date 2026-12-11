@@ -97,6 +97,29 @@ function Require-Texts($doc, [string]$label, [string[]]$texts) {
     if ($missing.Count -gt 0) { throw "$label 缺少：$($missing -join '、')" }
 }
 
+function Require-TextsScrolling([string]$label, [string[]]$texts, [int]$swipes = 4) {
+    # uiautomator only reports nodes that are on screen, so a card below the fold reads as
+    # "missing" until the list is scrolled to it. Bound the swipes: a string that really is
+    # gone still fails, and quickly.
+    $missing = @($texts)
+    for ($i = 0; $i -le $swipes -and $missing.Count -gt 0; $i++) {
+        $doc = Get-Ui
+        $missing = @($missing | Where-Object { -not (Find-Node $doc $_) })
+        if ($missing.Count -gt 0) {
+            Adb shell input swipe 540 1900 540 800 300 | Out-Null
+            Start-Sleep -Milliseconds 800
+        }
+    }
+    if ($missing.Count -gt 0) { throw "$label 缺少：$($missing -join '、')" }
+}
+
+function Scroll-ToTop([int]$times = 3) {
+    for ($i = 0; $i -lt $times; $i++) {
+        Adb shell input swipe 540 700 540 1900 300 | Out-Null
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 function Shot([string]$name) {
     # Binary over `>` gets mangled by PowerShell text redirection; let the device write the
     # file and pull it instead.
@@ -270,11 +293,13 @@ Step '设置页：服务地址与配置导出 / 导入' {
     Tap-Node (Find-Desc $ui '设置')
     Start-Sleep -Seconds 1
     $settings = Get-Ui
-    Require-Texts $settings '设置页' @('模型服务', '配置导出 / 导入', '导出配置文件', '从文件导入', '扫码配对')
-    # 2.3.0 新增：出图服务二选一与 Qwen 队列地址都在设置里，且 Qwen 只走队列这件事要写在脸上。
-    # 2.5 起设置页多了一张「电脑地址」卡（含「高级」），服务胶囊仍只写短名。
-    Require-Texts $settings '设置页的图像服务' @('图像服务', 'H3', 'Qwen', 'Qwen 队列地址', '电脑地址')
+    # 2.5 起「电脑地址」卡提到「图像服务」之后，页面比一屏长：上半段直接断言，
+    # 下半段滚下去断言，再滚回顶部——下一步还要点服务胶囊。
+    Require-Texts $settings '设置页' @('模型服务', '图像服务', 'H3', 'Qwen', 'Qwen 队列地址')
     Shot '02-settings'
+    Require-TextsScrolling '设置页下半段' @('电脑地址', '配置导出 / 导入', '导出配置文件', '从文件导入', '扫码配对')
+    Scroll-ToTop
+    Start-Sleep -Seconds 1
 }
 
 Step '切到 Qwen 再切回 H3' {
