@@ -272,7 +272,7 @@ APK 内实测一致）；它随每条提交递增，以脚本打印的号为准�
 导出配置文件（断言 `imageProvider=h3`、`imageQwenBaseUrl`、`texts` 都在）→ 回到工作台并进入全部作品），
 存截图与报告到 `build/device-verify/`，有任何一步不过就以非零退出。**没跑过它，就不算验过**——
 JVM 单测看不见界面能不能点、文件能不能落地、分享面板会不会起来。
-2026-12-10 这一轮（常用提示词两份清单）实测 **9/9 通过**，APK `1.1.158-db4ec8b`，报告在 `build/device-verify/report.txt`。
+2026-12-11 这一轮（界面文案与设置页顺序）实测 **9/9 通过**，APK `1.1.163-92eb150`，报告在 `build/device-verify/report.txt`。
 
 在此之前，这套 AVD 明明在本机存在（`emulator -list-avds` 能看到它，android-36 镜像齐全），
 却一直没人启动它，于是多轮「已验证」其实只到 Robolectric 层；真机一跑就抓到两处只有设备才暴露的问题
