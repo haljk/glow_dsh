@@ -7032,6 +7032,31 @@ check(
   toastText(tree),
 )
 
+// Qwen 自己的队列地址留空也要说一句：客户端不先把默认地址补上，宿主收到空串会
+// 悄悄换成默认地址，界面却什么都不说（验收时抓到的同类静默改值）。
+const qwenAddrChip = buttonByText(dialogOf(tree, 'glow-settings-title') || tree, 'Qwen-Image-2.1')
+check('设置里能切到 Qwen', Boolean(qwenAddrChip))
+if (qwenAddrChip) qwenAddrChip.props.onClick()
+await settle()
+tree = paint()
+const qwenAddrDialog = dialogOf(tree, 'glow-settings-title') || tree
+const qwenAddrField = findAll(
+  qwenAddrDialog,
+  (node) => node.type === 'input' && node.props['aria-label'] === 'Qwen 队列地址',
+)[0]
+check('切到 Qwen 后能改它的队列地址', Boolean(qwenAddrField), textOf(qwenAddrDialog).slice(0, 200))
+if (qwenAddrField) qwenAddrField.props.onChange({ target: { value: '' } })
+tree = paint()
+const qwenAddrSave = buttonByText(dialogOf(tree, 'glow-settings-title') || tree, '保存并生效')
+if (qwenAddrSave) qwenAddrSave.props.onClick()
+await settle()
+tree = paint()
+check(
+  'Qwen 地址留空后保存：明说「Qwen 地址留空，已用默认地址」',
+  toastText(tree).includes('Qwen 地址留空') && toastText(tree).includes('默认地址'),
+  toastText(tree),
+)
+
 SETTINGS.body.settings.imageProvider = 'h3'
 setFavoritesFixture([])
 localStore.clear()

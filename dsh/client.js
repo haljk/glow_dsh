@@ -3530,7 +3530,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           const defaults = (settingsData && settingsData.defaults) || {}
           const body = {
             imageProvider: source.imageProvider === 'qwen' ? 'qwen' : 'h3',
-            imageQwenBaseUrl: source.imageQwenBaseUrl || '',
+            imageQwenBaseUrl: source.imageQwenBaseUrl || defaults.imageQwenBaseUrl || '',
             imageApiMode: source.imageApiMode === 'sync' ? 'sync' : 'queue',
             imageBaseUrl: source.imageBaseUrl || defaults.imageBaseUrl || '',
             imageSyncBaseUrl: source.imageSyncBaseUrl || defaults.imageSyncBaseUrl || '',
@@ -3606,19 +3606,23 @@ cursor: pointer; font: inherit; font-size: 13px;
         }
 
         /**
-         * 保存前先说清哪几项会被换成默认值。判据是「用户填的原文」与「真正发出去的值」
-         * 之间的差别——`settingsBody` 会把空的地址补成默认地址、把 0 秒补成 30 分钟。
+         * 保存前先说清哪几项会被换成默认值。判据是「用户填的原文」与「真正会生效的值」
+         * 之间的差别——`settingsBody` 会把空的地址补成默认地址，宿主再把等待时长夹到
+         * 1–120 分钟（空值按 30 分钟）。
          */
         function settingsClampNotes(raw) {
           const source = raw || {}
           const sent = settingsBody(source)
           const notes = []
-          const rawMs = Number(source.imageTimeoutMs)
-          const expectedMs = Math.min(7200000, Math.max(60000, Number.isFinite(rawMs) && rawMs > 0 ? rawMs : 1800000))
-          if (!Number.isFinite(rawMs) || rawMs <= 0) {
-            notes.push('直连等待留空，已按默认 ' + Math.round(expectedMs / 60000) + ' 分钟保存')
+          const rawText = String(source.imageTimeoutMs === undefined || source.imageTimeoutMs === null ? '' : source.imageTimeoutMs).trim()
+          const rawMs = Number(rawText)
+          // 与宿主同一条算式：发出去的值再夹到 1–120 分钟（空 / 0 在 settingsBody 里已经补成 30 分钟）。
+          const expectedMs = Math.min(7200000, Math.max(60000, Number.isFinite(rawMs) && rawMs !== 0 ? rawMs : 1800000))
+          const minutes = Math.max(1, Math.round(expectedMs / 60000))
+          if (!rawText || !Number.isFinite(rawMs) || rawMs === 0) {
+            notes.push('直连等待留空，已按默认 ' + minutes + ' 分钟保存')
           } else if (rawMs < 60000 || rawMs > 7200000) {
-            notes.push('直连等待只认 1–120 分钟，已按 ' + Math.round(expectedMs / 60000) + ' 分钟保存')
+            notes.push('直连等待只认 1–120 分钟，已按 ' + minutes + ' 分钟保存')
           }
           const addressNote = (label, key) => {
             if (!String(source[key] || '').trim() && String(sent[key] || '').trim()) {
