@@ -6524,6 +6524,292 @@ check(
   favoriteOptionText(tree),
 )
 
+// ============ 2.5.0：作品栏分页、查看结果、导出上限、最近记录展开
+//
+// 一次交付四样东西，都是为了同一个毛病：屏幕上的数字和真实的东西对不上。
+//   ① 我的作品只读 60 张、没有计数行、没有翻页——第 61 张起永远看不见；
+//   ② 任务记录的「查看结果」只在那 60 张里按名字找，老任务点了没反应；
+//   ③ 批量导出/全选最多读 4000 张，超出静默不导；
+//   ④ 「共 N 条」写着 40、列表只画 12 行，多出来的没有入口。
+// 每一条都配一个反向断言：把行为改回去，对应断言必须变红。
+
+/** 全屏画廊那层 dialog。 */
+function viewerOf(tree) {
+  return findAll(
+    tree,
+    (node) => node.type === 'dialog' && String(node.props.className || '').split(/\s+/).includes('mw-viewer'),
+  )[0]
+}
+
+/** 网格上方那行「已显示 X / 共 N 张」自己的字。 */
+function worksCountText() {
+  const node = rowsOf(tree, 'mw-archcount')[0]
+  return node ? textOf(node) : ''
+}
+
+// ---- ① 作品多于首屏：60 张 + 计数行 + 加载更多
+const WORKS_TOTAL = 250
+const worksMany = Array.from({ length: WORKS_TOTAL }, (_, index) => ({
+  name: 'work-' + index + '.png',
+  mode: 'text2image',
+  prompt: '作品分页的第 ' + (index + 1) + ' 张',
+  size: '1024x1024',
+  fileUrl: '/api/glow/file/work-' + index + '.png',
+  archived: false,
+}))
+replies.history = {
+  status: 200,
+  body: { items: worksMany, counts: { active: WORKS_TOTAL, archived: 0 } },
+}
+replies.archived = { status: 200, body: { items: [], counts: { active: WORKS_TOTAL, archived: 0 } } }
+JOBS.body = { active: [], recent: [] }
+tree = await mount()
+check(
+  '作品多于首屏时，第一屏仍是 60 张（打开面板不为全目录等）',
+  rowsOf(tree, 'mw-card').length === 60,
+  String(rowsOf(tree, 'mw-card').length),
+)
+check(
+  '作品栏写清「已显示 60 / 共 250 张」',
+  worksCountText() === '已显示 60 / 共 250 张',
+  worksCountText(),
+)
+const worksMore = buttonByText(tree, '加载更多')
+check('作品栏底下给了「加载更多」', Boolean(worksMore), textOf(tree).slice(-160))
+const worksPageFrom = requests.length
+if (worksMore) worksMore.props.onClick()
+tree = paint()
+const busyWorksMore = findAll(tree, (node) => node.type === 'button' && textOf(node) === '读取中…')[0]
+check(
+  '读下一页时按钮写「读取中…」并且点不动',
+  Boolean(busyWorksMore) && busyWorksMore.props.disabled === true,
+  String(busyWorksMore && busyWorksMore.props.disabled),
+)
+await settle()
+tree = paint()
+check(
+  '下一页问的是 offset=60（首屏读了多少条就往后跳多少条）',
+  requests.slice(worksPageFrom).some(
+    (url) => url.includes('/history?') && url.includes('archived=0') && /offset=60\b/.test(url),
+  ),
+  requests.slice(worksPageFrom).join(' '),
+)
+check(
+  '读回来是追加：250 张全都在',
+  rowsOf(tree, 'mw-card').length === 250,
+  String(rowsOf(tree, 'mw-card').length),
+)
+check(
+  '计数跟着走到「已显示 250 / 共 250 张」',
+  worksCountText() === '已显示 250 / 共 250 张',
+  worksCountText(),
+)
+check(
+  '读完之后「加载更多」消失',
+  !findAll(tree, (node) => node.type === 'button' && textOf(node) === '加载更多').length,
+  textOf(tree).slice(-160),
+)
+check(
+  '读完由面板那一条播报说出来',
+  toastText(tree).includes('作品都读完了'),
+  toastText(tree),
+)
+
+// 作品没超过一屏时不许出现「加载更多」，也不许把计数说成还有剩。
+replies.history = {
+  status: 200,
+  body: {
+    items: worksMany.slice(0, 3),
+    counts: { active: 3, archived: 0 },
+  },
+}
+tree = await mount()
+check(
+  '作品只有 3 张时写「已显示 3 / 共 3 张」',
+  worksCountText() === '已显示 3 / 共 3 张',
+  worksCountText(),
+)
+check(
+  '作品只有 3 张时没有「加载更多」',
+  !findAll(tree, (node) => node.type === 'button' && textOf(node) === '加载更多').length,
+  textOf(tree).slice(-160),
+)
+
+// 「本机留 N 条」的 N 跟着宿主走（/jobs 的 recordLimit），不是前端写死的 200。
+JOBS.body = { active: [], recent: finishedJobs(1), recordLimit: 180 }
+tree = await mount()
+check(
+  '「本机留 N 条」的 N 取宿主下发的 recordLimit',
+  textOf(sectionOf(tree, '最近记录')).includes('本机留 180 条'),
+  textOf(sectionOf(tree, '最近记录')),
+)
+
+// 归档/删除/新结果之后回到第一页重读：列表变了还接着用旧偏移量就会漏张。
+replies.history = {
+  status: 200,
+  body: { items: worksMany, counts: { active: WORKS_TOTAL, archived: 0 } },
+}
+JOBS.body = { active: [], recent: [] }
+tree = await mount()
+buttonByText(tree, '加载更多').props.onClick()
+await settle()
+tree = paint()
+check('重读之前先读到底（250 张）', rowsOf(tree, 'mw-card').length === 250, String(rowsOf(tree, 'mw-card').length))
+press(tree, '归档')
+await settle()
+await settle()
+tree = paint()
+check(
+  '归档之后回到第一页重读（60 张）',
+  rowsOf(tree, 'mw-card').length === 60,
+  String(rowsOf(tree, 'mw-card').length),
+)
+check(
+  '回到第一页后计数也回到「已显示 60 / 共 250 张」',
+  worksCountText() === '已显示 60 / 共 250 张',
+  worksCountText(),
+)
+
+// ---- ② 查看结果：排在首屏之外、或已归档的图也要打得开
+replies.history = {
+  status: 200,
+  body: { items: worksMany, counts: { active: WORKS_TOTAL, archived: 0 } },
+}
+JOBS.body = {
+  active: [],
+  recent: [
+    {
+      id: 'done-deep',
+      status: 'done',
+      note: '很久以前画的那张',
+      finishedAt: 1700000000000,
+      items: [{ name: 'work-200.png' }],
+    },
+  ],
+}
+tree = await mount()
+press(tree, '最近记录')
+tree = paint()
+const deepFrom = requests.length
+const viewDeep = buttonByText(tree, '查看结果')
+check('记录上有「查看结果」', Boolean(viewDeep), textOf(tree).slice(0, 200))
+if (viewDeep) viewDeep.props.onClick()
+await settle()
+tree = paint()
+check(
+  '点「查看结果」会按名字往下翻（不再只认首屏 60 张）',
+  requests
+    .slice(deepFrom)
+    .some((url) => url.includes('/history?') && url.includes('archived=all') && /offset=200\b/.test(url)),
+  requests.slice(deepFrom).join(' '),
+)
+check('翻到之后画廊真的打开了', Boolean(viewerOf(tree)), textOf(tree).slice(0, 200))
+check(
+  '画廊打开的是那一页里的这张（第 1 / 50 张）',
+  textOf(viewerOf(tree) || { props: {} }).includes('第 1 / 50 张'),
+  textOf(viewerOf(tree) || { props: {} }).slice(0, 160),
+)
+
+// 图真的没了：如实说一声，而不是点了没反应。
+JOBS.body = {
+  active: [],
+  recent: [
+    {
+      id: 'done-gone',
+      status: 'done',
+      note: '那张已经删掉的',
+      finishedAt: 1700000000000,
+      items: [{ name: 'gone.png' }],
+    },
+  ],
+}
+tree = await mount()
+press(tree, '最近记录')
+tree = paint()
+const viewGone = buttonByText(tree, '查看结果')
+if (viewGone) viewGone.props.onClick()
+await settle()
+tree = paint()
+check(
+  '图找不到时明说「这张已经不在了」',
+  toastText(tree).includes('这张已经不在了'),
+  toastText(tree),
+)
+check('图找不到时不假装打开画廊', !viewerOf(tree), textOf(tree).slice(0, 160))
+
+// ---- ③ 导出/全选的 4000 张上限：说清"还有多少没读到"
+const BATCH_TOTAL = 420
+const batchMany = Array.from({ length: BATCH_TOTAL }, (_, index) => ({
+  name: 'batch-' + index + '.png',
+  mode: 'text2image',
+  prompt: '导出上限的第 ' + (index + 1) + ' 张',
+  size: '1024x1024',
+  fileUrl: '/api/glow/file/batch-' + index + '.png',
+  archived: false,
+}))
+// 服务端说这个范围有 5000 张，一次只读得到 420 条就断页（真实上限是 20 页 × 200）。
+replies.history = {
+  status: 200,
+  body: { items: batchMany, counts: { active: 5000, archived: 0 } },
+}
+JOBS.body = { active: [], recent: [] }
+tree = await mount()
+buttonByText(tree, '批量导出').props.onClick()
+await settle()
+await settle()
+tree = paint()
+check(
+  '操作条上的计数带分母：「已选 0 张 / 共 420 张」',
+  batchText(tree).includes('已选 0 张 / 共 420 张'),
+  batchText(tree),
+)
+check(
+  '范围里还有没读到的张数时，操作条明说还剩多少、这次只能导多少',
+  batchText(tree).includes('还有 4580 张没读到') && batchText(tree).includes('只能导前 420 张'),
+  batchText(tree),
+)
+check(
+  '读不完时提醒按「未归档 / 已归档」分开导',
+  batchText(tree).includes('分开导'),
+  batchText(tree),
+)
+
+// ---- ④ 最近记录：12 行 + 「展开另外 N 条」
+replies.history = { status: 200, body: { items: [], counts: { active: 0, archived: 0 } } }
+JOBS.body = { active: [], recent: finishedJobs(20) }
+tree = await mount()
+press(tree, '最近记录')
+tree = paint()
+check(
+  '最近记录先只铺 12 行',
+  rowsOf(tree, 'mw-jobsrow').length === 12,
+  String(rowsOf(tree, 'mw-jobsrow').length),
+)
+check(
+  '标题同时写清「共 20 条」和「本机留 200 条」',
+  textOf(sectionOf(tree, '最近记录')).includes('共 20 条') &&
+    textOf(sectionOf(tree, '最近记录')).includes('本机留 200 条'),
+  textOf(sectionOf(tree, '最近记录')),
+)
+const expandMore = buttonByText(tree, '展开另外 8 条')
+check('多出来的 8 条有「展开另外 8 条」这个入口', Boolean(expandMore), textOf(tree).slice(-200))
+if (expandMore) expandMore.props.onClick()
+tree = paint()
+check(
+  '展开后 20 条都看得见（不是丢在磁盘里）',
+  rowsOf(tree, 'mw-jobsrow').length === 20,
+  String(rowsOf(tree, 'mw-jobsrow').length),
+)
+const collapseMore = buttonByText(tree, '收起另外 8 条')
+check('展开后可以再收起来', Boolean(collapseMore), textOf(tree).slice(-200))
+if (collapseMore) collapseMore.props.onClick()
+tree = paint()
+check(
+  '收起后回到 12 行',
+  rowsOf(tree, 'mw-jobsrow').length === 12,
+  String(rowsOf(tree, 'mw-jobsrow').length),
+)
+
 SETTINGS.body.settings.imageProvider = 'h3'
 setFavoritesFixture([])
 localStore.clear()

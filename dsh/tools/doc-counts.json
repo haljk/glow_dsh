@@ -1,14 +1,14 @@
 {
-  "updated": "2026-12-10",
+  "updated": "2026-12-12",
   "scripts": {
     "glow": 330,
     "host": 502,
-    "client": 738,
+    "client": 768,
     "gallery": 125,
     "verbatim": 46,
     "recovery": 33,
     "notice": 18,
     "noticeRun": 26
   },
-  "total": 1818
+  "total": 1848
 }

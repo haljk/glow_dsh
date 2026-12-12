@@ -1916,9 +1916,15 @@ cursor: pointer; font: inherit; font-size: 13px;
         // of rows would push the prompt fields off the panel on the first visit.
         const [activeOpen, setActiveOpen] = React.useState(false)
         const [recentOpen, setRecentOpen] = React.useState(false)
+        // 最近记录先只铺 12 行；「共 N 条」里的 N 比这多时，多出来的是点一下才展开的，
+        // 不是没显示。
+        const [recentAllOpen, setRecentAllOpen] = React.useState(false)
 
         const [activeJobs, setActiveJobs] = React.useState([])
         const [recentJobs, setRecentJobs] = React.useState([])
+        // 本机最多留多少条记录（服务端说，不在这里写死）：只列最近 40 条不代表
+        // 只留了 40 条，数字要和「共 N 条」一起看。
+        const [recordLimit, setRecordLimit] = React.useState(200)
         const [results, setResults] = React.useState([])
         const [history, setHistory] = React.useState([])
         // A failed read is not an empty list: the two must never look alike.
@@ -2060,7 +2066,17 @@ cursor: pointer; font: inherit; font-size: 13px;
         // 读 200 张就完了，而页签上的数字是全量条数：归档超过 200 张时，标签写
         // 「归档箱（N）」、屏幕上只有 200 张，用户说的「图片没显示全部」就是它。
         const ARCHIVE_PAGE = 200
+        // 作品栏同一套分页：首屏 60 张（打开面板不必等整个目录），之后每次 200 张。
+        // 以前只读 60 张就完了，也没有计数行——「我的作品」攒到 60 张以上，第 61 张起
+        // 永远不出现在屏上，用户以为图被吞了；归档箱反而两样都有。
+        const WORKS_FIRST = 60
+        const WORKS_PAGE = 200
         const [pane, setPane] = React.useState('works')
+        const [worksTotal, setWorksTotal] = React.useState(0)
+        const [worksMoreBusy, setWorksMoreBusy] = React.useState(false)
+        // 服务端已经给出不满一页：到底了，「加载更多」不再出现。
+        const [worksDrained, setWorksDrained] = React.useState(false)
+        const worksPageBusy = React.useRef(false)
         const [archivedItems, setArchivedItems] = React.useState([])
         const [archivedCount, setArchivedCount] = React.useState(0)
         const [archivedBusy, setArchivedBusy] = React.useState(false)
@@ -2157,11 +2173,18 @@ cursor: pointer; font: inherit; font-size: 13px;
         }, [])
 
         const refreshHistory = React.useCallback(() => {
-          // The main lists never include archived results.
-          return call('/history?limit=60&archived=0')
+          // The main lists never include archived results. 60 is the first screen;
+          // 「加载更多」reads the rest a page at a time, the way the archive does.
+          return call('/history?limit=' + WORKS_FIRST + '&archived=0')
             .then((data) => {
-              setHistory(Array.isArray(data.items) ? data.items : [])
-              if (data.counts) setArchivedCount(Number(data.counts.archived) || 0)
+              const page = Array.isArray(data.items) ? data.items : []
+              setHistory(page)
+              setWorksDrained(page.length < WORKS_FIRST)
+              if (data.counts) {
+                setArchivedCount(Number(data.counts.archived) || 0)
+                // 条数以服务端为准：每一页都给全量计数，不用为数字再扫一次目录。
+                setWorksTotal(Number(data.counts.active) || 0)
+              }
               setHistoryError('')
             })
             .catch((err) => setHistoryError('读不到历史：' + err.message))
@@ -2247,6 +2270,70 @@ cursor: pointer; font: inherit; font-size: 13px;
             archivePageBusy.current = false
             setArchivedMoreBusy(false)
           }
+        }
+
+        /**
+         * 作品栏下一页：与归档箱同一套——按已读到的条数当偏移量，读回来的按 name
+         * 去重后追加。作品栏会不断在最前面插入新结果，所以收到新结果时
+         * refreshHistory 会回到第一页重读：宁可重读一遍，也不许页边界错位漏张。
+         */
+        async function loadMoreWorks() {
+          if (worksPageBusy.current) return
+          const offset = history.length
+          worksPageBusy.current = true
+          setWorksMoreBusy(true)
+          setHistoryError('')
+          try {
+            const data = await call('/history?limit=' + WORKS_PAGE + '&archived=0&offset=' + offset)
+            const page = Array.isArray(data.items) ? data.items : []
+            const merged = mergeArchivedByName(history, page)
+            const added = merged.length - history.length
+            setHistory(merged)
+            const reported =
+              data.counts && Number.isFinite(Number(data.counts.active))
+                ? Number(data.counts.active)
+                : worksTotal
+            if (reported !== worksTotal) setWorksTotal(reported)
+            // 不满一页就是最后一页；按钮跟着消失，而不是永远写着「加载更多」。
+            const ended = page.length < WORKS_PAGE
+            setWorksDrained(ended)
+            // 计数要连上还没进历史的这一次结果一起算，否则「已显示」会比屏上的卡片少。
+            const extra = results.filter(
+              (item) => !merged.some((entry) => entry.name === item.name),
+            ).length
+            const shown = merged.length + extra
+            const total = ended ? shown : Math.max(reported, shown)
+            notify(
+              ended
+                ? '作品都读完了，已显示 ' + shown + ' / 共 ' + shown + ' 张'
+                : '又读进来 ' + added + ' 张，已显示 ' + shown + ' / 共 ' + total + ' 张',
+            )
+          } catch (err) {
+            setHistoryError('读不到更多作品：' + err.message)
+          } finally {
+            worksPageBusy.current = false
+            setWorksMoreBusy(false)
+          }
+        }
+
+        /**
+         * 按名字把一张作品找出来（任务记录的「查看结果」用）。任务记录比作品栏长：
+         * 很早以前做出来的图可能排在首屏 60 张之外，也可能已经收进归档箱，
+         * 所以这里按页往下翻、并把归档一起算进去。找不到就返回 null，由调用方
+         * 如实说「这张已经不在了」，而不是让按钮点了没反应。
+         */
+        async function findPictureByName(name) {
+          if (!name) return null
+          for (let page = 0; page < 20; page += 1) {
+            const data = await call(
+              '/history?limit=' + WORKS_PAGE + '&archived=all&offset=' + page * WORKS_PAGE,
+            )
+            const items = Array.isArray(data.items) ? data.items : []
+            const at = items.findIndex((entry) => entry && entry.name === name)
+            if (at >= 0) return { list: items, index: at }
+            if (items.length < WORKS_PAGE) return null
+          }
+          return null
         }
 
         const loadFavorites = React.useCallback(() => {
@@ -3666,6 +3753,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               const finished = Array.isArray(data.recent) ? data.recent : []
               // Kept for the viewer (a job's refUrls) and for the 最近记录 list.
               setRecentJobs(finished)
+              if (Number(data.recordLimit) > 0) setRecordLimit(Number(data.recordLimit))
               // Read again by the unmount hand-off, which must not see a stale list.
               recentRef.current = finished
 
@@ -6111,6 +6199,10 @@ cursor: pointer; font: inherit; font-size: 13px;
         // ---- 任务区：进行中（进度 / 排队 / 取消）+ 最近记录（跨重启仍在）
         // Three rows is about what fits above the fold; the rest is one click away.
         const ACTIVE_PREVIEW = 3
+        // 最近记录先铺 12 行；记录多一点时，剩下的用「展开另外 N 条」读出来，
+        // 和上面「进行中」同一个做法。
+        const RECENT_PREVIEW = 12
+        const recentShown = recentAllOpen ? recentJobs.length : RECENT_PREVIEW
         // 显示顺序就是执行顺序：正在做的钉在最上面，其余按提交先后往下排，
         // 所以最后提交的那条沉到最底——折叠掉的也正是它。
         const activeOrdered = React.useMemo(
@@ -6231,7 +6323,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                   if (waitA !== waitB) return waitA - waitB
                   return (b.finishedAt || b.createdAt || 0) - (a.finishedAt || a.createdAt || 0)
                 })
-                .slice(0, 12)
+                .slice(0, recentShown)
                 .map((job) => {
                 const status = jobStatusOf(job)
                 const stamp = shortTime(job.finishedAt || job.createdAt)
@@ -6310,11 +6402,23 @@ cursor: pointer; font: inherit; font-size: 13px;
                         {
                           type: 'button', className: 'mw-btn tiny',
                           title: '看看这次做出来的图',
-                          onClick: () => {
+                          onClick: async () => {
                             const name = items[0] && (items[0].name || items[0].file || '')
                             const found = history.find((entry) => entry.name === name)
-                            if (found) openViewer(history, history.indexOf(found))
-                            else jumpToJobs()
+                            if (found) {
+                              openViewer(history, history.indexOf(found))
+                              return
+                            }
+                            // 记录比作品栏长：这张可能排在首屏 60 张之外，也可能已经
+                            // 收进归档箱。按名字往下翻着找，找不到就如实说一声——
+                            // 点了没反应会让人以为按钮坏了、图丢了。
+                            try {
+                              const hit = await findPictureByName(name)
+                              if (hit) openViewer(hit.list, hit.index)
+                              else notify('这张已经不在了（可能已经删掉）')
+                            } catch (err) {
+                              notify('暂时读不到作品列表：' + err.message)
+                            }
                           },
                         },
                         '查看结果',
@@ -6322,6 +6426,19 @@ cursor: pointer; font: inherit; font-size: 13px;
                     : null,
                 )
               }),
+              // 「共 N 条」里的 N 比这一屏多时，多出来的在这里展开——不是没显示。
+              recentJobs.length > RECENT_PREVIEW
+                ? h(
+                    'button',
+                    {
+                      type: 'button', className: 'mw-btn tiny', style: { marginTop: 6 },
+                      onClick: () => setRecentAllOpen(!recentAllOpen),
+                    },
+                    recentAllOpen
+                      ? '收起另外 ' + (recentJobs.length - RECENT_PREVIEW) + ' 条'
+                      : '展开另外 ' + (recentJobs.length - RECENT_PREVIEW) + ' 条',
+                  )
+                : null,
             )
           : null
 
@@ -6361,7 +6478,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                 h(
                   'span',
                   { className: 'mw-hint', style: { fontWeight: 400 } },
-                  '共 ' + recentJobs.length + ' 条 · 重启也还在',
+                  '共 ' + recentJobs.length + ' 条（本机留 ' + recordLimit + ' 条）· 重启也还在',
                 ),
               ),
               recentJobs.length === 0
@@ -6382,6 +6499,9 @@ cursor: pointer; font: inherit; font-size: 13px;
         const [batchPicked, setBatchPicked] = React.useState({})
         const [batchBusy, setBatchBusy] = React.useState(false)
         const [batchNote, setBatchNote] = React.useState('')
+        // 这个范围里的图比一屏读得下的多：导出/全选只到 4000 张（20 页 × 200），
+        // 剩下多少张必须说出来，否则"全选导出"会少一大批还不吭声。
+        const [batchLimited, setBatchLimited] = React.useState(0)
         const [batchTier, setBatchTier] = React.useState('phone')
         // One export at a time: the ref answers before the state has landed.
         const batchBusyRef = React.useRef(false)
@@ -6395,15 +6515,28 @@ cursor: pointer; font: inherit; font-size: 13px;
         async function loadBatch(range) {
           setBatchRange(range)
           setBatchItems([])
+          setBatchLimited(0)
           setBatchNote('读取中…')
           const seen = new Set()
           const all = []
+          /** 这个范围一共多少张（服务端每一页都给全量计数）。 */
+          let reported = null
           try {
             for (let page = 0; page < BATCH_MAX_PAGES; page += 1) {
               const data = await call(
                 '/history?limit=' + BATCH_PAGE + '&archived=' + range + '&offset=' + all.length,
               )
               const items = Array.isArray(data.items) ? data.items : []
+              if (data.counts) {
+                const counts = data.counts
+                const total =
+                  range === '1'
+                    ? Number(counts.archived)
+                    : range === 'all'
+                      ? Number(counts.active) + Number(counts.archived)
+                      : Number(counts.active)
+                if (Number.isFinite(total)) reported = total
+              }
               for (const item of items) {
                 if (!item || !item.name || seen.has(item.name)) continue
                 seen.add(item.name)
@@ -6412,9 +6545,12 @@ cursor: pointer; font: inherit; font-size: 13px;
               if (items.length < BATCH_PAGE) break
             }
             setBatchItems(all)
+            // 读满 20 页还没读完：剩下的不是"没有"，是这一屏读不到。
+            setBatchLimited(reported === null ? 0 : Math.max(0, reported - all.length))
             setBatchNote('')
           } catch (err) {
             setBatchItems([])
+            setBatchLimited(0)
             setBatchNote('读不到列表：' + err.message)
           }
         }
@@ -6674,13 +6810,43 @@ cursor: pointer; font: inherit; font-size: 13px;
         const historyOnly = history.filter((entry) => !results.some((item) => item.name === entry.name))
         const gridClass = batchOn ? 'mw-grid mw-picking' : 'mw-grid'
 
+        // ---- 作品栏的计数与分页。屏上 = 这一次的结果 + 历史里已读到的几页。
+        // 与归档箱同一套「已显示 X / 共 N 张」，作品多到不止首屏 60 张时也读得到底。
+        const worksShown = results.length + historyOnly.length
+        // 与归档箱同一个写法：已经判定到底时以实际读到的为准，counts 比列表旧时
+        // 不该还挂着「加载更多」。
+        const worksDisplayTotal = worksDrained ? worksShown : Math.max(worksTotal, worksShown)
+        const worksRemaining = Math.max(0, worksDisplayTotal - worksShown)
+        const worksCountLine = worksShown > 0
+          ? h('div', { className: 'mw-archcount' }, '已显示 ' + worksShown + ' / 共 ' + worksDisplayTotal + ' 张')
+          : null
+        const worksMoreNode = worksRemaining > 0
+          ? h(
+              'div',
+              { className: 'mw-archmore' },
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny',
+                  // 正在读下一页时点不动：宁可禁用，也不收一次点了没反应的点击。
+                  disabled: worksMoreBusy,
+                  title: worksMoreBusy
+                    ? '正在读下一批作品'
+                    : '再读 ' + Math.min(WORKS_PAGE, worksRemaining) + ' 张作品',
+                  onClick: () => loadMoreWorks(),
+                },
+                worksMoreBusy ? '读取中…' : '加载更多',
+              ),
+            )
+          : null
+
         // ---- 批量导出的操作条：数量、全选 / 清空、范围、清晰度、取消、导出
         const batchBar = !batchOn
           ? null
           : h(
               'div',
               { className: 'mw-batchbar', role: 'region', 'aria-label': '批量导出' },
-              h('span', { className: 'mw-batchcount' }, '已选 ' + batchPickedList.length + ' 张'),
+              h('span', { className: 'mw-batchcount' }, '已选 ' + batchPickedList.length + ' 张 / 共 ' + batchItems.length + ' 张'),
               h(
                 'button',
                 { type: 'button', className: 'mw-btn tiny', disabled: batchBusy, onClick: pickAll },
@@ -6727,6 +6893,17 @@ cursor: pointer; font: inherit; font-size: 13px;
                 ),
               ),
               batchNote ? h('span', { className: 'mw-hint' }, batchNote) : null,
+              // 「全选」只能勾到已经读进来的这些，所以上限必须说在前面：
+              // 少导的那一批不是没选中，而是这一屏没读到。
+              batchLimited > 0
+                ? h(
+                    'span',
+                    { className: 'mw-hint' },
+                    '范围里还有 ' + batchLimited + ' 张没读到（一次最多读 ' +
+                      BATCH_PAGE * BATCH_MAX_PAGES + ' 张）：这次只能导前 ' + batchItems.length +
+                      ' 张，请按「未归档 / 已归档」分开导',
+                  )
+                : null,
               h(
                 'button',
                 { type: 'button', className: 'mw-btn tiny', disabled: batchBusy, onClick: exitBatch },
@@ -6792,6 +6969,8 @@ cursor: pointer; font: inherit; font-size: 13px;
               '批量导出',
             ),
           ),
+          // 「已显示 X / 共 N 张」放在网格上方：先给全貌，再让用户看图。
+          worksCountLine,
           results.length === 0
             ? historyError
               // 读失败不等于没有作品：上面那条错误已经说清楚了，不再补一句空态
@@ -6811,6 +6990,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               ? h('div', { className: 'mw-hint' }, '还没有历史记录。')
               : h('div', { className: gridClass }, historyOnly.map((item, index) => renderCard(item, historyOnly, index)))
             : null,
+          worksMoreNode,
           batchBar,
         )
 

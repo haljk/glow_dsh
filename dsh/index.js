@@ -3639,6 +3639,9 @@ export function apply(ctx, config) {
         sendJson(res, 200, {
           active: active.map(jobView),
           recent: await recentJobs(),
+          // 面板只列最近一小段，磁盘上留的比它多：两个数字一起报，界面上那句
+          // 「共 N 条（本机留 M 条）」才不会让人以为记录只剩这么点。
+          recordLimit: TASK_RECORD_LIMIT,
           running: activeJobs().length > 0,
           queueLength: pendingJobs().length,
           mode: cfg.imageApiMode,
