@@ -7032,6 +7032,26 @@ check(
   toastText(tree),
 )
 
+// 负数：真正的落点是宿主夹到最少 1 分钟，文案不能再说成「留空」。
+const timeoutAgain = findAll(
+  dialogOf(tree, 'glow-settings-title') || tree,
+  (node) => node.type === 'input' && node.props.type === 'number',
+)[0]
+check('保存后还能接着改等待时长', Boolean(timeoutAgain))
+if (timeoutAgain) timeoutAgain.props.onChange({ target: { value: '-5' } })
+tree = paint()
+const saveBtnNeg = buttonByText(dialogOf(tree, 'glow-settings-title') || tree, '保存并生效')
+if (saveBtnNeg) saveBtnNeg.props.onClick()
+await settle()
+tree = paint()
+check(
+  '等待填负数后保存：说「只认 1–120 分钟，已按 1 分钟保存」，不说成留空',
+  toastText(tree).includes('只认 1–120 分钟') &&
+    toastText(tree).includes('已按 1 分钟') &&
+    !toastText(tree).includes('留空'),
+  toastText(tree),
+)
+
 // Qwen 自己的队列地址留空也要说一句：客户端不先把默认地址补上，宿主收到空串会
 // 悄悄换成默认地址，界面却什么都不说（验收时抓到的同类静默改值）。
 const qwenAddrChip = buttonByText(dialogOf(tree, 'glow-settings-title') || tree, 'Qwen-Image-2.1')
