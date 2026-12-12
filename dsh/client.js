@@ -1955,8 +1955,13 @@ cursor: pointer; font: inherit; font-size: 13px;
         const [sizeOpen, setSizeOpen] = React.useState(false)
         const [sizeAdvanced, setSizeAdvanced] = React.useState(false)
         const [batch, setBatch] = React.useState(1)
+        // 切服务时把「一次几张」收回到该服务的上限：从几改成几，留在尺寸那一行下
+        // 说清楚，别只是悄悄变了。
+        const [batchFell, setBatchFell] = React.useState(null)
         const [seedMode, setSeedMode] = React.useState('random')
         const [seedValue, setSeedValue] = React.useState('')
+        // 编号填错时当场写在框下面：提交时再静默改成合法值，用户会以为「就是照这个号画的」。
+        const [seedNote, setSeedNote] = React.useState('')
         const [advanced, setAdvanced] = React.useState(false)
         // The running list is capped and the recent list starts folded: a wall
         // of rows would push the prompt fields off the panel on the first visit.
@@ -3585,8 +3590,12 @@ cursor: pointer; font: inherit; font-size: 13px;
           setSettingsError('')
           setSettingsTest(null)
           try {
-            applySettingsDraft(await call('/settings', { method: 'POST', body: settingsBody(settingsDraft) }))
-            notify('模型服务设置已保存并生效')
+            const applied = await call('/settings', { method: 'POST', body: settingsBody(settingsDraft) })
+            applySettingsDraft(applied)
+            // 被收口的那几项要说一声：填了个空地址、把等待填成 0，保存后都会被换成
+            // 默认值。不吭声，用户会以为「我填的那个数生效了」。
+            const notes = settingsClampNotes(settingsDraft)
+            notify('模型服务设置已保存并生效' + (notes.length ? '；' + notes.join('；') : ''))
             refreshCaps()
             refreshHistory()
           } catch (err) {
@@ -3594,6 +3603,32 @@ cursor: pointer; font: inherit; font-size: 13px;
           } finally {
             setSettingsBusy(false)
           }
+        }
+
+        /**
+         * 保存前先说清哪几项会被换成默认值。判据是「用户填的原文」与「真正发出去的值」
+         * 之间的差别——`settingsBody` 会把空的地址补成默认地址、把 0 秒补成 30 分钟。
+         */
+        function settingsClampNotes(raw) {
+          const source = raw || {}
+          const sent = settingsBody(source)
+          const notes = []
+          const rawMs = Number(source.imageTimeoutMs)
+          const expectedMs = Math.min(7200000, Math.max(60000, Number.isFinite(rawMs) && rawMs > 0 ? rawMs : 1800000))
+          if (!Number.isFinite(rawMs) || rawMs <= 0) {
+            notes.push('直连等待留空，已按默认 ' + Math.round(expectedMs / 60000) + ' 分钟保存')
+          } else if (rawMs < 60000 || rawMs > 7200000) {
+            notes.push('直连等待只认 1–120 分钟，已按 ' + Math.round(expectedMs / 60000) + ' 分钟保存')
+          }
+          const addressNote = (label, key) => {
+            if (!String(source[key] || '').trim() && String(sent[key] || '').trim()) {
+              notes.push(label + '留空，已用默认地址（不是断开连接）')
+            }
+          }
+          addressNote('队列地址', 'imageBaseUrl')
+          addressNote('Qwen 地址', 'imageQwenBaseUrl')
+          addressNote('直连地址', 'imageSyncBaseUrl')
+          return notes
         }
 
         async function testSettingsDraft() {
@@ -3988,10 +4023,13 @@ cursor: pointer; font: inherit; font-size: 13px;
         const queues = caps && caps.queues && typeof caps.queues === 'object' ? caps.queues : null
 
         // 换服务就换上它自己的上限：Qwen 一次只出 1 张，面板里还留着「2 张」会让
-        // 下一次提交按旧上限发出去。
+        // 下一次提交按旧上限发出去。替用户改选项要留一句说明——改完就没了，用户会
+        // 一直以为自己选的还是 2 张。
         React.useEffect(() => {
-          setBatch((current) => (current > maxBatch ? maxBatch : current))
-        }, [maxBatch])
+          if (batch <= maxBatch) return
+          setBatch(maxBatch)
+          setBatchFell({ from: batch, to: maxBatch })
+        }, [batch, maxBatch])
 
         const firstRef = refs.length > 0 ? refs[0] : null
         const autoSize = React.useMemo(() => {
@@ -4209,23 +4247,35 @@ cursor: pointer; font: inherit; font-size: 13px;
             failToast('这张不是常见图片格式（PNG / JPEG / WebP），换一张试试')
             return
           }
-          if (file.size > MAX_REF_BYTES) {
-            failToast('这张超过 8 MB，先压缩一下再选')
+          // 与粘贴走同一条路：先按长边压缩，再看压完有多大。以前选文件完全不压缩、
+          // 超过 8 MB 直接退回——一张本来能压到几百 KB 的照片被挡在门外，而同样
+          // 一张图粘贴进来却能进（粘贴那条路会缩到 2048）。
+          let png
+          try {
+            png = await bitmapToPng(file, maxEdge)
+          } catch {
+            failToast('这张图转不了格式，可以先存成 PNG 再选文件')
             return
           }
-          let dataUrl = ''
-          let dim = { w: 0, h: 0 }
-          try {
-            dataUrl = await readAsDataUrl(file)
-            dim = await readImageSize(dataUrl)
-          } catch (err) {
-            failToast(err.message)
+          let bytes = dataUrlBytes(png.dataUrl)
+          if (bytes > MAX_REF_BYTES) {
+            // JPEG 压完可能反而变大：再缩一半试一次，还超才拒。
+            try {
+              png = await bitmapToPng(file, Math.round(maxEdge / 2))
+              bytes = dataUrlBytes(png.dataUrl)
+            } catch {
+              /* keep the first attempt and let the check below speak */
+            }
+          }
+          if (bytes > MAX_REF_BYTES) {
+            failToast('这张压到 ' + mb(bytes) + ' 还是太大，换一张小一点的试试')
             return
           }
           replaceRef({
-            id: rid(), name: file.name, size: file.size, dataUrl, w: dim.w, h: dim.h,
+            id: rid(), name: file.name, size: bytes, dataUrl: png.dataUrl, w: png.w, h: png.h,
           }, replaced)
           const notes = [replaced ? '已替换为这张图' : '已选好这张图']
+          if (file.size > bytes) notes.push('已自动压缩到 ' + mb(bytes))
           if (files.length > 1) notes.push('一次只用一张，已用第一张')
           notify(notes.join('；'))
         }
@@ -4241,10 +4291,8 @@ cursor: pointer; font: inherit; font-size: 13px;
           if (!blobs || blobs.length === 0) return
           const replaced = refs.length > 0
           const blob = blobs[0]
-          if (blob.size > MAX_REF_BYTES) {
-            failToast('这张原图超过 8 MB，先压缩一下')
-            return
-          }
+          // 原图多大都不在这里拒：先转成 PNG 并缩到长边上限，再按压完的体积判。
+          // 以前这里按原图字节直接拒，一张十几 MB 的照片压完只剩几百 KB，却被退回。
           let png
           try {
             png = await bitmapToPng(blob, maxEdge)
@@ -4358,9 +4406,25 @@ cursor: pointer; font: inherit; font-size: 13px;
           setPreviewText('')
         }
 
+        /** 编号框下面那句：填错时当场说，不等到提交后被悄悄改掉。 */
+        function seedNoteOf(value) {
+          const raw = String(value === undefined || value === null ? '' : value).trim()
+          if (!raw) return '留空按 0 处理；想每张都不同，把上面切回「每次不同」'
+          const number = Number(raw)
+          if (!Number.isFinite(number) || number < 0) return '编号要填 0 或正整数；不填就是随机编号'
+          if (!Number.isInteger(number)) return '编号要整数，会按 ' + Math.trunc(number) + ' 处理'
+          return ''
+        }
+
+        /**
+         * 编号（种子）：只认 0 或正整数。小数取整、负数或乱码当没填——为什么被改，
+         * 由框下面那句话说明（`seedNoteOf`），这里只负责算出真正发出去的值。
+         */
         function resolveSeed() {
           if (seedMode === 'random') return undefined
-          const value = Number(seedValue)
+          const raw = String(seedValue === undefined || seedValue === null ? '' : seedValue).trim()
+          if (!raw) return 0
+          const value = Number(raw)
           if (!Number.isFinite(value) || value < 0) return undefined
           return Math.trunc(value)
         }
@@ -5824,6 +5888,14 @@ cursor: pointer; font: inherit; font-size: 13px;
               h('span', { className: 'px' }, sizeCap + ' ›'),
             ),
             sizeCheck.valid ? null : h('div', { className: 'mw-warn' }, sizeCheck.msg),
+            batchFell
+              ? h(
+                  'div',
+                  { className: 'mw-hint' },
+                  '这个服务一次只出 ' + batchFell.to + ' 张，已把「' + batchFell.from +
+                    ' 张」改成 ' + batchFell.to + ' 张',
+                )
+              : null,
             tooSlow
               ? h('div', { className: 'mw-warn' }, '这个组合超出单次允许时长，请减少图片数量或选低一档清晰度。')
               : null,
@@ -5878,9 +5950,13 @@ cursor: pointer; font: inherit; font-size: 13px;
                       h('input', {
                         className: 'mw-in', type: 'number', min: 0, value: seedValue,
                         disabled: submitting || seedMode === 'random', placeholder: '编号',
-                        onChange: (e) => setSeedValue(e.target.value),
+                        onChange: (e) => {
+                          setSeedValue(e.target.value)
+                          setSeedNote(seedNoteOf(e.target.value))
+                        },
                       }),
                     ),
+                    seedNote ? h('div', { className: 'mw-warn' }, seedNote) : null,
                     h(
                       'div',
                       { className: 'mw-hint' },
@@ -7821,7 +7897,11 @@ cursor: pointer; font: inherit; font-size: 13px;
                       : [{ id: '1', label: '1 张（这个服务一次只出 1 张）' }],
                     value: String(batch),
                     disabled: submitting,
-                    onPick: (id) => setBatch(Number(id)),
+                    onPick: (id) => {
+                      setBatch(Number(id))
+                      // 用户自己选了，那句「已把 2 张改成 1 张」就该消失。
+                      setBatchFell(null)
+                    },
                   }),
                 )
               : null,

@@ -9,7 +9,7 @@
 | 代码规模 | 两个文件约 10400 行：`index.js` 约 3400（Host）、`client.js` 约 7000（界面） |
 | 运行时依赖 | 无第三方库；`node:*` 内置模块 + 宿主提供的 `react` |
 | 依赖的本地服务 | 出图队列 `:9742`（H3-Image）、直连出图 `:9741`（H3-Image 回滚用）、出图队列 `:9745`（Qwen-Image-2.1） |
-| 回归脚本 | `node tools/check-glow.mjs` 330 项纯函数、`node tools/check-host-guards.mjs` 502 项（真起服务）、`node tools/check-client-rules.mjs` 781 项界面规则、`node tools/check-client-gallery.mjs` 125 项（作品区与画廊）、`node tools/check-edit-verbatim.mjs` 46 项端到端、`node tools/check-recovery.mjs` 33 项取消与取回、`node tools/check-notice.mjs` 18 项通知结构、`node tools/check-notice-run.mjs` 26 项通知行为 |
+| 回归脚本 | `node tools/check-glow.mjs` 330 项纯函数、`node tools/check-host-guards.mjs` 502 项（真起服务）、`node tools/check-client-rules.mjs` 794 项界面规则、`node tools/check-client-gallery.mjs` 125 项（作品区与画廊）、`node tools/check-edit-verbatim.mjs` 46 项端到端、`node tools/check-recovery.mjs` 33 项取消与取回、`node tools/check-notice.mjs` 18 项通知结构、`node tools/check-notice-run.mjs` 26 项通知行为 |
 
 ---
 
@@ -312,6 +312,11 @@
 张数 1 / 2 只对文生图开放，编辑类固定 1 张——编辑的等待时间由参考图张数主导，
 再加张数会让「大约要等多久」这个预估彻底失效。
 
+**被收口的参数都在界面上留一句说明**（2.5.2）：切到一次只能出 1 张的服务时，尺寸那一行下面写
+「这个服务一次只出 1 张，已把「2 张」改成 1 张」；编号填成负数/小数时，框下面当场写会怎么处理
+（随机 / 按 12 处理）；设置里地址留空、等待填 0 或超出 1–120 分钟，保存后的提示条写明换成了什么。
+判据只有一条：**替用户改的值，必须让用户看见**——静默改值比报错更难排查。
+
 Host 侧再兜一次底：宽高按 32 的倍数吸附、落在 256–2048；超出时**按比例整体缩小**，
 不是把两条边各自裁剪——各裁各的会把 3024×4032 的照片压成正方形，存下来就是变形的。
 
@@ -398,8 +403,13 @@ Host 侧再兜一次底：宽高按 32 的倍数吸附、落在 256–2048；超
 - **结果名独占创建**：同一秒完成的两次保存不共用文件名（抢不到就换下一个序号），
   避免后写的把先写的连图带记录一起覆盖掉。
 
-## 7. 出图服务接入
+### 6.4 用户选图的入口：选文件与粘贴走同一条路
 
+两条入口都先 `bitmapToPng` 缩到长边上限（2048，跟随 capabilities），**再看压完的字节**是否超 8 MB；
+超了缩一半再试一次，仍超才拒。以前选文件不压缩、按原图字节直接拒，同一张十几 MB 的照片粘贴能进、
+选文件被退回，而压完其实只剩几百 KB。提示也一起改了口径：能进的说「已自动压缩到 xxx」。
+
+## 7. 出图服务接入
 **两套出图服务、两套接口形态。** 服务是可选的（见 §7.5）：H3-Image 走队列 `:9742`，也留着直连 `:9741` 做回滚；
 Qwen-Image-2.1 只有队列 `:9745`。默认是 H3 + 后台排队：
 
@@ -798,12 +808,12 @@ Qwen-Image-2.1 只有队列 `:9745`。默认是 H3 + 后台排队：
 npm run check        # 两个文件的语法检查
 npm test             # 296 项纯函数回归
 npm run test:host    # 502 项 Host 防护：删除只认图片、结果不重复入库、常用提示词标题与两套文案、只剩两个场景、两套服务与任务归属
-npm run test:client  # 781 项界面规则：作品栏与归档箱分页、查看结果按名字翻页、导出上限提示、最近记录展开、重做取回参考图、读取失败不装成空、折叠、大图里归档与删除、批量导出 PDF、服务二选一与两枚队列胶囊、常用提示词下拉按服务过滤与管理弹层两版
+npm run test:client  # 794 项界面规则：作品栏与归档箱分页、查看结果按名字翻页、导出上限提示、最近记录展开、重做取回参考图、读取失败不装成空、折叠、大图里归档与删除、批量导出 PDF、服务二选一与两枚队列胶囊、常用提示词下拉按服务过滤与管理弹层两版
 npm run test:gallery # 125 项作品区与画廊：两栏页签、统一缩略图、缩略图带、三种显示方式、右侧竖排栏
 npm run test:e2e     # 46 项直发 + 33 项取消/取回（假服务 + 临时 HOME）+ 18 项结构 + 26 项行为（假 React/DOM）
 npm run docs:check   # 文档与代码一致性：上限、每组张数、3:4 高清档、默认清晰度、断言数、版本号
 npm run docs:sync    # 跑一遍回归后刷新 tools/doc-counts.json（改了断言数才需要）
-npm run verify       # 以上全部（含 docs:check），现在一条命令跑 1861 项
+npm run verify       # 以上全部（含 docs:check），现在一条命令跑 1874 项
 npm run version:check # 版本号与变更记录是否跟上了这次改动（脚本本身在仓库根：`node tools/check-version.mjs`）
 ```
 
@@ -870,7 +880,7 @@ h3 优先的那一版、每版各自验字数与出图方式，以及导入文�
 
 1. **界面半边从没在真实浏览器里渲染过**。本机 DSH 桌面版走专用协议，Web 层需要启动令牌，拿不到，
    所以一直没有真机渲染。但自 1.1.0 起，它的交互逻辑在假 React/DOM 里真跑并断言
-   （`tools/check-client-rules.mjs` 781 项、`tools/check-client-gallery.mjs` 125 项，通知另有 18+26 项）。
+   （`tools/check-client-rules.mjs` 794 项、`tools/check-client-gallery.mjs` 125 项，通知另有 18+26 项）。
    配色、弹层、吸底观感、画廊里那三种显示方式的实际观感仍属「待真机确认」。
    Host 半边另有端到端记录，见 [VERIFICATION.md](VERIFICATION.md)。
 2. **两份场景草稿只在内存里**，刷新页面会一起清空，不落盘。

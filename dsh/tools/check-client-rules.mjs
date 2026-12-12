@@ -5471,6 +5471,11 @@ check(
   sizeLineOf(provTree).includes('1 张') && !sizeLineOf(provTree).includes('2 张'),
   sizeLineOf(provTree),
 )
+check(
+  '收回时明说一句「已把「2 张」改成 1 张」，不是悄悄改',
+  textOf(provTree).includes('已把「2 张」改成 1 张'),
+  textOf(provTree).slice(0, 320),
+)
 
 // ---- ③ 进度兼容 null：Qwen 报的 percent 是 null，不是 0
 JOBS.body = {
@@ -6921,6 +6926,110 @@ check(
   '标签改成「五格任填一格即可」（后端判据就是任填一格）',
   textOf(tree).includes('五格任填一格即可'),
   textOf(tree).slice(0, 260),
+)
+
+// ============ 2.5.2：被收口的参数都说一声、选图与粘贴走同一条路
+//
+// 四件事，都是「系统替用户改了值，但一个字都不说」：
+//   ① 12 MB 的照片选文件时被直接退回，而粘贴同一张却能进（粘贴会缩到 2048）；
+//   ② 切到 Qwen 时「2 张」被改成 1 张，只改不说；
+//   ③ 编号填 -5 或 12.7，提交时被悄悄当成随机/取整；
+//   ④ 设置里清空地址、把等待填成 0，保存后都被换成默认值，也不说。
+
+// ---- ① 大图不再直接退回：先压缩，压完仍超才拒
+replies.history = { status: 200, body: { items: [], counts: { active: 0, archived: 0 } } }
+JOBS.body = { active: [], recent: [] }
+tree = await mountIn(null)
+const bigPhoto = { name: 'big.png', type: 'image/png', size: 12 * 1024 * 1024, bytes: pngBytes(4000, 3000) }
+const pickedBig = await pickImage(tree, bigPhoto)
+tree = paint()
+check(
+  '12 MB 的图能被选进来（不再「先压缩一下再选」直接退回）',
+  pickedBig && !toastText(tree).includes('超过 8 MB'),
+  toastText(tree),
+)
+check(
+  '选进来时说明「已自动压缩到 …」',
+  toastText(tree).includes('已自动压缩'),
+  toastText(tree),
+)
+check(
+  '选进来的图确实在面板里（预览框有图）',
+  findAll(tree, (node) => node.type === 'img' && String(node.props.src || '').startsWith('data:image/png')).length > 0,
+  textOf(tree).slice(0, 200),
+)
+
+// ---- ② 编号填错的当场提示（不等到提交后被悄悄改掉）
+tree = await mountIn('写一句话出图')
+if (!seedParts(tree).select) {
+  press(tree, '更多设置（一般不用动）')
+  tree = paint()
+}
+seedParts(tree).select.props.onChange({ target: { value: 'fixed' } })
+tree = paint()
+seedParts(tree).input.props.onChange({ target: { value: '-5' } })
+tree = paint()
+check(
+  '编号填负数时框下面说「要填 0 或正整数」',
+  textOf(tree).includes('编号要填 0 或正整数'),
+  textOf(tree).slice(-200),
+)
+seedParts(tree).input.props.onChange({ target: { value: '12.7' } })
+tree = paint()
+check(
+  '编号填小数时框下面说清会按 12 处理',
+  textOf(tree).includes('会按 12 处理'),
+  textOf(tree).slice(-200),
+)
+seedParts(tree).input.props.onChange({ target: { value: '8888' } })
+tree = paint()
+check(
+  '编号填对之后那句提示消失',
+  !textOf(tree).includes('编号要填 0 或正整数') && !textOf(tree).includes('会按 12 处理'),
+  textOf(tree).slice(-200),
+)
+
+// ---- ③ 设置：清空地址 / 等待填 0，保存后明确说被换成了默认值
+tree = await mount()
+pressByLabel(tree, '设置')
+await settle()
+tree = paint()
+const settingsNode = dialogOf(tree, 'glow-settings-title')
+check('设置对话框打开', Boolean(settingsNode))
+const settingInputs = settingsNode ? findAll(settingsNode, (node) => node.type === 'input') : []
+const queueField = settingInputs.find((node) => String(node.props.value || '') === 'http://127.0.0.1:9742')
+check('找到队列地址输入框', Boolean(queueField), JSON.stringify(settingInputs.map((node) => String(node.props.value || ''))))
+if (queueField) queueField.props.onChange({ target: { value: '' } })
+tree = paint()
+const saveBtn = buttonByText(dialogOf(tree, 'glow-settings-title') || tree, '保存并生效')
+if (saveBtn) saveBtn.props.onClick()
+await settle()
+tree = paint()
+check(
+  '清空地址后保存：明说「已用默认地址（不是断开连接）」',
+  toastText(tree).includes('已用默认地址') && toastText(tree).includes('不是断开'),
+  toastText(tree),
+)
+
+// 等待时长只在「直连出图」下出现：切过去再把它填成 0。
+const syncChip = buttonByText(dialogOf(tree, 'glow-settings-title') || tree, '直连出图（旧方式）')
+check('设置里能切到「直连出图」', Boolean(syncChip))
+if (syncChip) syncChip.props.onClick()
+await settle()
+tree = paint()
+const syncDialog = dialogOf(tree, 'glow-settings-title') || tree
+const timeoutField = findAll(syncDialog, (node) => node.type === 'input' && node.props.type === 'number')[0]
+check('切到直连后出现「一次请求最多等多久」', Boolean(timeoutField), textOf(syncDialog).slice(0, 200))
+if (timeoutField) timeoutField.props.onChange({ target: { value: '0' } })
+tree = paint()
+const saveBtn2 = buttonByText(dialogOf(tree, 'glow-settings-title') || tree, '保存并生效')
+if (saveBtn2) saveBtn2.props.onClick()
+await settle()
+tree = paint()
+check(
+  '等待填 0 后保存：明说「已按默认 30 分钟保存」',
+  toastText(tree).includes('30 分钟'),
+  toastText(tree),
 )
 
 SETTINGS.body.settings.imageProvider = 'h3'
