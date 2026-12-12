@@ -1457,12 +1457,14 @@ check(
 const titleField = fieldByLabel(tree, '给这条常用提示词起个名字')
 check('保存区有一个起名字的输入框', Boolean(titleField))
 check(
-  '名字输入框有长度上限，超长在输入阶段就被挡住',
-  Boolean(titleField) && titleField.props.maxLength === 40,
-  String(titleField && titleField.props.maxLength),
+  '名字输入框旁边写着字数（按人眼一个字算）',
+  Boolean(titleField) &&
+    textOf(fieldsBox(tree)).includes('0 / 40') &&
+    titleField.props.maxLength === undefined,
+  textOf(fieldsBox(tree)),
 )
-// The attribute alone is not the promise: a pasted 50-character name must
-// still come out at 40, or the ceiling only exists in theory.
+// 上限不靠 maxLength 这个属性（它按字符串长度算，一个表情要算好几个字），
+// 而是在 onChange 里按「人眼一个字」截断；粘进 50 个字也必须只留 40 个。
 if (titleField) titleField.props.onChange({ target: { value: '名'.repeat(50) } })
 tree = paint()
 const longTitleField = fieldByLabel(tree, '给这条常用提示词起个名字')
@@ -1761,11 +1763,36 @@ check(
   String(favNameInput(tree).props.value) + ' / ' + String(favTextInput(tree).props.value),
 )
 check(
-  '名字输入直接当标题：40 字上限 + 实时计数',
-  favNameInput(tree).props.maxLength === 40 &&
+  '名字输入直接当标题：字数上限按人眼一个字算 + 实时计数',
+  favNameInput(tree).props.maxLength === undefined &&
     textOf(favEditor(tree)).includes('4/40'),
   textOf(favEditor(tree)).slice(0, 120),
 )
+check(
+  '表情符号算一个字：4 个家庭 emoji 的名字仍算 4 个字（不是 28 个）',
+  (() => {
+    const fam = '👨‍👩‍👧‍👦'
+    favNameInput(tree).props.onChange({ target: { value: fam.repeat(4) } })
+    tree = paint()
+    const text = textOf(favEditor(tree))
+    return text.includes('4/40')
+  })(),
+  textOf(favEditor(tree)).slice(0, 120),
+)
+check(
+  '名字粘到 41 个表情时只留 40 个（按字形截，不会切半个）',
+  (() => {
+    const fam = '👨‍👩‍👧‍👦'
+    favNameInput(tree).props.onChange({ target: { value: fam.repeat(41) } })
+    tree = paint()
+    const value = String(favNameInput(tree).props.value)
+    return value === fam.repeat(40) && textOf(favEditor(tree)).includes('40/40')
+  })(),
+  textOf(favEditor(tree)).slice(0, 160),
+)
+// 恢复现场：后面的用例还要按原来的名字断言改名与重名。
+favNameInput(tree).props.onChange({ target: { value: '海边日落' } })
+tree = paint()
 check(
   '右栏有版本页签（H3-Image / Qwen-Image-2.1），写了的那版标字数、没写的标「未设」',
   Boolean(favVersionTab(manager, 'h3')) && Boolean(favVersionTab(manager, 'qwen')) &&
@@ -4459,8 +4486,8 @@ press(tree, '生成图片')
 await settle()
 tree = paint()
 check(
-  '五格全空时给出「至少写下主角，或者关掉模板直接写一句话」',
-  textOf(tree).includes('至少写下主角，或者关掉模板直接写一句话'),
+  '五格全空时给出「五格任填一格即可，或者关掉模板直接写一句话」',
+  textOf(tree).includes('五格任填一格即可，或者关掉模板直接写一句话'),
   textOf(tree).slice(0, 240),
 )
 check('五格全空时没有发出提交', postCount('/api/glow/generate') === generateBeforeEmpty, String(postCount('/api/glow/generate') - generateBeforeEmpty))
@@ -6808,6 +6835,92 @@ check(
   '收起后回到 12 行',
   rowsOf(tree, 'mw-jobsrow').length === 12,
   String(rowsOf(tree, 'mw-jobsrow').length),
+)
+
+// ============ 2.5.1：2000 字看得见、按人眼一个字算、模板文案与行为对齐
+//
+// 三件事：
+//   ① 指令框超 2000 字过去是静默截断、框边一个字都不写，用户不知道边界在哪；
+//   ② 40 / 2000 这两个数，界面按字符串长度算、后端按字素算，带表情的名字会被提前切掉；
+//   ③ 面板写着「空格子不会带上去」「至少写一句主角」，与真实行为正好相反（手册写的是对的）。
+
+// ---- ① 字数就在输入框下面
+replies.history = { status: 200, body: { items: [], counts: { active: 0, archived: 0 } } }
+JOBS.body = { active: [], recent: [] }
+tree = await mountIn('写一句话出图')
+check(
+  '文生图指令框下面写着「0 / 2000」',
+  textOf(tree).includes('0 / 2000'),
+  textOf(tree).slice(0, 200),
+)
+check(
+  '指令框不再用 maxLength（它按字符串长度算，会把表情算成好几个字）',
+  fieldByLabel(tree, '你想画什么').props.maxLength === undefined,
+  String(fieldByLabel(tree, '你想画什么').props.maxLength),
+)
+// 2000 个汉字再加一个表情：只截到 2000 个字，且不把表情切成半个。
+const FAMILY = '👨‍👩‍👧‍👦'
+fieldByLabel(tree, '你想画什么').props.onChange({ target: { value: '画'.repeat(2000) + FAMILY } })
+tree = paint()
+check(
+  '写到 2001 个字时只留 2000 个（按人眼一个字算）',
+  String(fieldByLabel(tree, '你想画什么').props.value) === '画'.repeat(2000),
+  String(fieldByLabel(tree, '你想画什么').props.value).length + ' 个字符',
+)
+// 500 个家庭 emoji = 500 个字（字符串长度 3500）：按字符串算会在 250 个处就停。
+fieldByLabel(tree, '你想画什么').props.onChange({ target: { value: FAMILY.repeat(500) } })
+tree = paint()
+check(
+  '500 个家庭 emoji 算 500 个字，不会被提前截断',
+  String(fieldByLabel(tree, '你想画什么').props.value) === FAMILY.repeat(500) &&
+    textOf(tree).includes('500 / 2000'),
+  textOf(tree).slice(0, 200),
+)
+
+// ---- ② 「加点风格」也按同一个上限收口，并说一声
+fieldByLabel(tree, '你想画什么').props.onChange({ target: { value: '画'.repeat(1998) } })
+tree = paint()
+press(tree, '电影感')
+tree = paint()
+check(
+  '快到上限时再加风格词，会明说「已经到 2000 字上限」',
+  toastText(tree).includes('已经到 2000 字上限'),
+  toastText(tree),
+)
+check(
+  '加完之后不会超过 2000 个字',
+  String(fieldByLabel(tree, '你想画什么').props.value).length <= 2000,
+  String(fieldByLabel(tree, '你想画什么').props.value).length + ' 个字符',
+)
+
+// ---- ③ 精修框也有字数
+tree = await mountIn(null)
+check(
+  '精修指令框下面也写着「0 / 2000」',
+  textOf(tree).includes('0 / 2000'),
+  textOf(tree).slice(0, 200),
+)
+fieldByLabel(tree, '想让这张图怎么变').props.onChange({ target: { value: FAMILY.repeat(1200) } })
+tree = paint()
+check(
+  '精修框：1200 个家庭 emoji 算 1200 个字，照样不截',
+  String(fieldByLabel(tree, '想让这张图怎么变').props.value) === FAMILY.repeat(1200),
+  String(fieldByLabel(tree, '想让这张图怎么变').props.value).length + ' 个字符',
+)
+
+// ---- ④ 模板两句文案与真实行为对齐
+tree = await mountIn('写一句话出图')
+check('能打开「按模板填」', toggleTemplate(tree))
+tree = paint()
+check(
+  '说明改成「空着的格子会按常识补齐」（与后端和用户手册一致）',
+  textOf(tree).includes('空着的格子会按常识补齐') && !textOf(tree).includes('空格子不会带上去'),
+  textOf(tree).slice(0, 260),
+)
+check(
+  '标签改成「五格任填一格即可」（后端判据就是任填一格）',
+  textOf(tree).includes('五格任填一格即可'),
+  textOf(tree).slice(0, 260),
 )
 
 SETTINGS.body.settings.imageProvider = 'h3'

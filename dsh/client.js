@@ -206,6 +206,48 @@ window.__ModuleLoader__.load({
     const EMPTY_TEMPLATE = { hero: '', look: '', scene: '', mood: TEMPLATE_MOOD_DEFAULT, text: '' }
 
     const MAX_REF_BYTES = 8 * 1024 * 1024
+    /** 一句话的上限；与宿主 `/favorites` 的 2000 字同一口径（按人眼一个字算）。 */
+    const MAX_PROMPT_CHARS = 2000
+    /** 常用提示词名字的上限；与宿主 40 字同一口径。 */
+    const MAX_TITLE_CHARS = 40
+
+    /**
+     * 人眼看到的「一个字」，与宿主 `textLength` 同一口径（`Intl.Segmenter` 按字素
+     * 分段，取不到时退回码点）。界面的计数与截断都用它：按字符串长度算，一个表情
+     * 符号要算 2–7 个字，40 字的名字会在 20 个字左右就被悄悄切掉。
+     */
+    const graphemeSegmenter = (() => {
+      try {
+        return typeof Intl === 'object' && typeof Intl.Segmenter === 'function'
+          ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+          : null
+      } catch {
+        return null
+      }
+    })()
+
+    function textLength(text) {
+      const value = String(text === undefined || text === null ? '' : text)
+      if (!graphemeSegmenter) return [...value].length
+      let count = 0
+      for (const entry of graphemeSegmenter.segment(value)) count += 1
+      return count
+    }
+
+    /** 截到 `max` 个「人眼能看到的字」，与 `textLength` 同一口径。 */
+    function limitText(text, max) {
+      const value = String(text === undefined || text === null ? '' : text)
+      if (textLength(value) <= max) return value
+      let count = 0
+      let out = ''
+      const pieces = graphemeSegmenter ? [...graphemeSegmenter.segment(value)] : [...value]
+      for (const piece of pieces) {
+        if (count >= max) break
+        count += 1
+        out += graphemeSegmenter ? piece.segment : piece
+      }
+      return out
+    }
 
     /**
      * 只有两个入口：写一句话出图、拿一张图精修。精修是打开面板时的默认，
@@ -1086,6 +1128,10 @@ cursor: pointer; font: inherit; font-size: 13px;
   font-size: 12px; color: var(--dsw-alias-label-secondary); margin-bottom: 10px; }
 .mw-archmore { display: flex; justify-content: center; margin-top: 14px; }
 .mw-archmore .mw-btn { min-height: 40px; padding: 8px 18px; }
+/* 字数：右贴边的一行小字，「快到上限」时换成告警色，不再让人写到被截断才发现。 */
+.mw-count { display: flex; justify-content: flex-end; margin-top: 4px;
+  font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.mw-count.near { color: var(--dsw-alias-state-error-primary); }
 
 /* ---- 批量导出：卡片左上角的勾选框 + 结果区底部的操作条 */
 /* 命中区 28px：手机上拇指点得到，勾选框本身按字号缩放 */
@@ -4118,11 +4164,18 @@ cursor: pointer; font: inherit; font-size: 13px;
           return () => window.removeEventListener('paste', onPaste)
         }, [scenario, submitting, refLimit, refs])
 
+        /**
+         * 「加点风格」是直接写进状态的，绕开了输入框的 maxLength——所以这里也要按
+         * 同一个上限收口，否则会出现「发得出去、存不进常用提示词」的怪事。
+         */
         function appendToText(text) {
-          writeDraft('text', (current) => {
-            const base = (current || '').trim()
-            return base ? base.replace(/\s+$/, '') + '，' + text : text
-          })
+          const base = (textPrompt || '').trim()
+          const next = base ? base.replace(/\s+$/, '') + '，' + text : text
+          const kept = limitText(next, MAX_PROMPT_CHARS)
+          if (textLength(kept) < textLength(next)) {
+            notify('已经到 ' + MAX_PROMPT_CHARS + ' 字上限，这个风格词只加进去一部分')
+          }
+          writeDraft('text', () => kept)
         }
 
         function chooseScenario(id) {
@@ -4404,7 +4457,7 @@ cursor: pointer; font: inherit; font-size: 13px;
             if (templateOn) {
               // 打开模板：发的是五个格子，不再发一整句 prompt。
               if (!templateFilled) {
-                setError('至少写下主角，或者关掉模板直接写一句话')
+                setError('五格任填一格即可，或者关掉模板直接写一句话')
                 return
               }
               const template = {
@@ -4951,7 +5004,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               ),
               h('div', { className: 'mw-hint', style: { marginBottom: 6 } },
                 templateOn
-                  ? '五个格子填了哪些就发哪些，空格子不会带上去。'
+                  ? '空着的格子会按常识补齐；想控制哪一部分，就填哪一格。'
                   : '现在写什么就发什么，不加任何模板。'),
             ),
           )
@@ -4960,7 +5013,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               h(
                 'div',
                 { key: 'tp5', className: 'mw-field' },
-                h('div', { className: 'mw-label' }, '按模板填（至少写一句主角）'),
+                h('div', { className: 'mw-label' }, '按模板填（五格任填一格即可）'),
                 TEMPLATE_FIELDS.map((field) =>
                   h(
                     'div',
@@ -5001,13 +5054,20 @@ cursor: pointer; font: inherit; font-size: 13px;
                 h('div', { className: 'mw-label' }, '你想画什么'),
                 h('textarea', {
                   className: 'mw-ta', rows: 4, value: textPrompt, disabled: submitting,
-                  // 2000 是配置文件里一条常用提示词的上限。这里先截住，面板存得下的
-                  // 东西导入端就收得下——否则自己导出的文件会被自己拒掉。
-                  maxLength: 2000,
+                  // 上限按「人眼一个字」算，与宿主 /favorites 同一口径；字数写在下面，
+                  // 不再靠「写到某一刻突然写不进去」告诉用户。
                   'aria-label': '你想画什么',
                   placeholder: '用大白话就行，例如：一只戴墨镜的橘猫坐在窗台上晒太阳，下午的光很暖',
-                  onChange: (e) => writeDraft('text', e.target.value),
+                  onChange: (e) => writeDraft('text', limitText(e.target.value, MAX_PROMPT_CHARS)),
                 }),
+                h(
+                  'div',
+                  {
+                    className: 'mw-count' +
+                      (textLength(textPrompt) >= MAX_PROMPT_CHARS - 100 ? ' near' : ''),
+                  },
+                  textLength(textPrompt) + ' / ' + MAX_PROMPT_CHARS,
+                ),
               ),
             )
             // 模板模式下没有可以「存下来」的那一句（五格各有各的格），不显示。
@@ -5113,12 +5173,19 @@ cursor: pointer; font: inherit; font-size: 13px;
               ),
               h('textarea', {
                 className: 'mw-ta', rows: 6, value: editNote, disabled: submitting,
-                // 同上：存成常用提示词的那句话要和配置文件的上限一致。
-                maxLength: 2000,
+                // 同上：上限按「人眼一个字」算，字数写在下面。
                 'aria-label': '想让这张图怎么变',
                 placeholder: '例如：背景换成海边日落，保持原来的光线和肤色',
-                onChange: (e) => writeDraft('retouch', e.target.value),
+                onChange: (e) => writeDraft('retouch', limitText(e.target.value, MAX_PROMPT_CHARS)),
               }),
+              h(
+                'div',
+                {
+                  className: 'mw-count' +
+                    (textLength(editNote) >= MAX_PROMPT_CHARS - 100 ? ' near' : ''),
+                },
+                textLength(editNote) + ' / ' + MAX_PROMPT_CHARS,
+              ),
             ),
           )
 
@@ -5264,16 +5331,23 @@ cursor: pointer; font: inherit; font-size: 13px;
           return h(
             'div',
             { key: 'favsave', className: 'mw-field' },
-            // 40 是后端的上限，在这里先截住，免得点下去才收到 400。
+            // 40 是后端的上限，这里按同一口径（人眼一个字）先截住，免得点下去才收到 400。
             h('input', {
               className: 'mw-in',
               value: favoriteTitle,
-              maxLength: 40,
               disabled: favoritesBusy || submitting,
               placeholder: '给这条起个名字，比如：换背景',
               'aria-label': '给这条常用提示词起个名字',
-              onChange: (e) => setFavoriteTitle(String(e.target.value).slice(0, 40)),
+              onChange: (e) => setFavoriteTitle(limitText(e.target.value, MAX_TITLE_CHARS)),
             }),
+            h(
+              'div',
+              {
+                className: 'mw-count' +
+                  (textLength(favoriteTitle) >= MAX_TITLE_CHARS - 5 ? ' near' : ''),
+              },
+              textLength(favoriteTitle) + ' / ' + MAX_TITLE_CHARS,
+            ),
             // 一句话说清这段存到哪：只存成当前这个服务的版本。同一标题下另一个
             // 服务可以另存一份——两版并存，不是把这一条改掉。
             h(
@@ -5516,7 +5590,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                   'div',
                   { key: 'head', className: 'mw-favedithead' },
                   h('input', {
-                    id: 'glow-fav-name', className: 'mw-favname', maxLength: 40,
+                    id: 'glow-fav-name', className: 'mw-favname',
                     value: favoriteDraft.title, disabled: favoritesBusy,
                     placeholder: '给这条起个名字，比如：换背景',
                     'aria-label': '名字',
@@ -5524,11 +5598,11 @@ cursor: pointer; font: inherit; font-size: 13px;
                       setFavoriteNotice('')
                       setFavoriteDraft((current) => ({
                         ...current,
-                        title: String(e.target.value).slice(0, 40),
+                        title: limitText(e.target.value, MAX_TITLE_CHARS),
                       }))
                     },
                   }),
-                  h('span', { className: 'mw-favnamecount' }, favoriteDraft.title.length + '/40'),
+                  h('span', { className: 'mw-favnamecount' }, textLength(favoriteDraft.title) + '/' + MAX_TITLE_CHARS),
                 ),
                 h(
                   'div',
@@ -5579,14 +5653,14 @@ cursor: pointer; font: inherit; font-size: 13px;
                   },
                   h('textarea', {
                     id: 'glow-fav-text-' + activeProvider.id,
-                    className: 'mw-favbody', maxLength: 2000,
+                    className: 'mw-favbody',
                     value: activeText, disabled: favoritesBusy,
                     'aria-label': activeProvider.label + ' 版的文案',
                     placeholder: favoriteAdding || activeWritten
                       ? '写这段话：它会原样填进工作台的输入框，不经过任何改写。'
                       : activeProvider.label + ' 版还没维护：写一段、点「保存修改」，就是给这条补上这一版。',
                     onChange: (e) => {
-                      const value = String(e.target.value).slice(0, 2000)
+                      const value = limitText(e.target.value, MAX_PROMPT_CHARS)
                       setFavoriteNotice('')
                       setFavoriteDraft((current) => ({
                         ...current,
@@ -5597,6 +5671,14 @@ cursor: pointer; font: inherit; font-size: 13px;
                       }))
                     },
                   }),
+                  h(
+                    'div',
+                    {
+                      className: 'mw-count' +
+                        (textLength(activeText) >= MAX_PROMPT_CHARS - 100 ? ' near' : ''),
+                    },
+                    textLength(activeText) + ' / ' + MAX_PROMPT_CHARS,
+                  ),
                   h(
                     'div',
                     { className: 'mw-favverfoot' },
