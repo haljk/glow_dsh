@@ -126,10 +126,10 @@ node tools/check-android-docs.mjs                                               
 
 ### 7.1 代码在哪，各管什么
 
-| 文件 | 行数（2026-12-05） | 职责 |
+| 文件 | 行数（2026-12-12） | 职责 |
 | --- | --- | --- |
-| `dsh/index.js` | ~4100 | 宿主：路由、设置与配置导入导出、任务队列与重试、结果落盘、常用提示词、参考图副本、PDF 用的文件接口 |
-| `dsh/client.js` | ~8300 | 单文件客户端：面板、画质/尺寸、常用提示词与管理浮层、作品区两页签、画廊（大图 + 缩略图带 + 右侧竖排） |
+| `dsh/index.js` | ~4130 | 宿主：路由、设置与配置导入导出、任务队列与重试、结果落盘、常用提示词、参考图副本、PDF 用的文件接口 |
+| `dsh/client.js` | ~8680 | 单文件客户端：面板、画质/尺寸、常用提示词与管理浮层、作品区两页签、画廊（大图 + 缩略图带 + 右侧竖排） |
 | `dsh/tools/check-*.mjs` | — | 八支回归脚本，一个区域一支，别写“万能大脚本” |
 | `dsh/docs/*` | — | `DETAIL.md` 用户手册、`PRODUCT-DESIGN.md` 产品意图、`CONFIG-EXCHANGE.md` 与安卓的配置契约、`image-service-reference.md` 服务契约 |
 
@@ -142,7 +142,9 @@ node tools/check-android-docs.mjs                                               
 - **结果与参考图副本**：`~/.glow/tasks/<id>/ref-N.png`（插件的账）+ 作品旁 `.ref-1.png`（受设置控制）；
   内存里没有字节时按本机任务号回任务目录读，`/taskref` 同时接受本机与服务端任务号，结果名独占创建。
 - **列表分页**：`/history` 支持 `offset`（非负整数，小数向下取整）、`limit` 夹到 200、`counts` 永远给全量；
-  归档箱首屏 200 + “已显示 X / 共 N 张” + “加载更多”；批量导出逐页读到读不满为止（硬上限 20 页）。
+  两栏同一套做法：「我的作品」首屏 60（打开面板不为全目录等）、归档箱首屏 200，都写「已显示 X / 共 N 张」，
+  没读完时底部「加载更多」（每次 200、按名去重）；批量导出逐页读到读不满为止（硬上限 20 页 / 4000 张，
+  到顶时操作条明说还有多少没读到）。
 - **生效方式**：改了 `index.js` 必须**重启 DSH**（Host 半边只在启动时加载，刷新页面不会重载）；只改 `client.js` 刷新页面即可。
   只刷新不重启会留下「界面新的、后端旧的」半新状态。
 
@@ -150,12 +152,12 @@ node tools/check-android-docs.mjs                                               
 
 ```powershell
 cd dsh
-npm run verify        # 语法 + 文档一致性 + 八支回归，1818 项，约 60 秒
+npm run verify        # 语法 + 文档一致性 + 八支回归，1879 项，约 60 秒
 npm run docs:check    # 只查文档与代码是否一致（提交前钩子跑的就是它）
 npm run docs:sync     # 实跑一遍回归，把断言数写回 tools/doc-counts.json
 npm test              # 纯函数（330）
 npm run test:host     # Host 防护（502）
-npm run test:client   # 界面规则（738）
+npm run test:client   # 界面规则（799）
 npm run test:gallery  # 作品画廊（125）
 npm run test:e2e      # 直发 46 + 取消/取回 33 + 通知 18 + 通知 26
 ```
