@@ -179,8 +179,8 @@ npm run test:e2e      # 直发 46 + 取消/取回 33 + 通知 18 + 通知 26
 | 包名 / 应用 ID | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 57 个 Kotlin 文件、17046 行（main 26 / 11306，test 31 / 5740） |
-| 单元测试 | 280 例，31 个测试文件（其中 30 个含用例） |
+| 代码规模 | 59 个 Kotlin 文件、17279 行（main 27 / 11462，test 32 / 5817） |
+| 单元测试 | 284 例，32 个测试文件（其中 31 个含用例） |
 | 形态 | 单 Activity + Compose，页面用一个 `when` 切换；**没有** Navigation 组件 |
 | 出图执行位置 | 前台服务（`dataSync`），**可同时跟着多个任务**（服务端排队），一条常驻通知汇总 |
 
@@ -332,6 +332,13 @@ JVM 单测看不见界面能不能点、文件能不能落地、分享面板会�
 并保留正在跑的那条（`TaskStore.clear(keepId)`）；磁盘记录同时按 200 条上限淘汰
 （`TaskStore.MAX_RECORDS`，排队中/在跑的不删），不再随使用无限增长。
 回归用例在 `data/TaskStoreLimitsTest.kt`。
+
+**「取消」与「取图失败」曾都显示成「没成功」（已修，用户报障）。** 任务页出现过四行
+「没成功 / Job was cancelled」加一行「图已经生成好，取图没成功：… Software caused connection abort」：
+取消走的是失败路径（`TaskRecord.STATUS_CANCELLED` 定义了却没人写），取图失败一次就判死、不给「继续取回」。
+现在取消写 `cancelled`、任务页标题写「已取消」，服务端把被取消报成 failed 且原文是 cancelled/canceled 时
+也按取消归类（`data/CancellationText.kt`）；下载单张重试 10 次后转「结果待取回」，任务号保留。
+用例 `data/CancellationTest.kt`（4 例）。
 
 **查看按钮曾静默失效（已修，用户报障）。** 任务页的「查看」只在**未归档**列表里按名字找图，
 图一旦归档就找不到，`viewing` 没被设上——点了没有任何反应，也不报错，看起来像按钮坏了。

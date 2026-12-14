@@ -1950,6 +1950,8 @@ private fun JobQueueScreen(
                     // The server still has this one; only our copy of the answer is
                     // missing. That is a "come back for it" state, not a failure.
                     val unretrieved = record.status == dev.haljk.glow.data.TaskRecord.STATUS_UNRETRIEVED
+                    // Stopped, not broken: the row says so instead of a red 没成功.
+                    val cancelled = record.status == dev.haljk.glow.data.TaskRecord.STATUS_CANCELLED
                     GlowCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -1958,6 +1960,7 @@ private fun JobQueueScreen(
                                         when {
                                             done -> "已完成"
                                             unretrieved -> "结果待取回"
+                                            cancelled -> "已取消"
                                             failed -> "没成功"
                                             else -> "进行中"
                                         },
@@ -1979,7 +1982,7 @@ private fun JobQueueScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
                                 )
-                                if ((failed || unretrieved) && record.message.isNotBlank()) {
+                                if ((failed || unretrieved || cancelled) && record.message.isNotBlank()) {
                                     Text(
                                         record.message,
                                         style = MaterialTheme.typography.labelMedium,

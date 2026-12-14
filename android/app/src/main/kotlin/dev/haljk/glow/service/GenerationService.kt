@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import dev.haljk.glow.MainActivity
 import dev.haljk.glow.R
 import dev.haljk.glow.data.GalleryStore
+import dev.haljk.glow.data.CancellationText
 import dev.haljk.glow.data.ImageIntake
 import dev.haljk.glow.data.ImageProvider
 import dev.haljk.glow.data.JobRegistry
@@ -39,6 +40,7 @@ import dev.haljk.glow.data.Settings
 import dev.haljk.glow.data.SettingsStore
 import dev.haljk.glow.data.TaskStore
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -306,30 +308,67 @@ class GenerationService : Service() {
         // the bottom bar. The old deadline turned a slow queue into a client-side failure
         // while the model was still working, which is the worst of both worlds.
         var statusFailures = 0
+        // Cancel requests that never got an answer (the request may or may not have reached
+        // the queue). Counted so the app keeps asking a few times instead of pretending the
+        // server refused.
+        var cancelAttempts = 0
         while (true) {
             if (JobRegistry.isCancelRequested(jobId) && !stoppedWaiting) {
-                val accepted = runCatching { client.cancelJob(remoteId) }.getOrDefault(false)
-                if (accepted) {
-                    store.clear(jobId)
-                    throw ModelException("已取消，模型还没开始")
+                val outcome = try {
+                    Result.success(client.cancelJob(remoteId))
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure(error)
                 }
-                // The server says the model is already working and cannot be stopped.
-                // Only the interactive wait ends here — the task is still ours, so it is
-                // followed to the end and the image is saved. Dropping it here is what
-                // made the user say we lost track of the server's progress.
-                stoppedWaiting = true
-                // Pass the last known progress through: stage() defaults to zero, and a bar
-                // dropping to 0% right after "cancel" reads as if the work restarted.
-                val known = JobRegistry.snapshot(jobId)
-                JobRegistry.stage(
-                    jobId,
-                    JobRegistry.Stage.RUNNING,
-                    percent = known?.percent,
-                    etaSeconds = known?.etaSeconds ?: 0,
-                    modelSeconds = known?.modelSeconds ?: 0,
-                    message = STOPPED_WAITING,
-                )
-                updateProgress(STOPPED_WAITING)
+                val accepted = outcome.getOrNull()
+                when {
+                    // The queue dropped it before the model started: the row is 已取消, not
+                    // 没成功 — nothing went wrong, and no English wording belongs on screen.
+                    accepted == true -> {
+                        store.clear(jobId)
+                        JobRegistry.cancelled(jobId, "已取消，模型还没开始")
+                        notifyFinal("已取消", "这个任务不会再有结果")
+                        return
+                    }
+                    // 409: the model is already working and cannot be stopped. Only the
+                    // interactive wait ends here — the task is still ours, so it is followed
+                    // to the end and the image is saved.
+                    accepted == false -> {
+                        stoppedWaiting = true
+                        // Pass the last known progress through: stage() defaults to zero, and a
+                        // bar dropping to 0% right after "cancel" reads as if it restarted.
+                        val known = JobRegistry.snapshot(jobId)
+                        JobRegistry.stage(
+                            jobId,
+                            JobRegistry.Stage.RUNNING,
+                            percent = known?.percent,
+                            etaSeconds = known?.etaSeconds ?: 0,
+                            modelSeconds = known?.modelSeconds ?: 0,
+                            message = STOPPED_WAITING,
+                        )
+                        updateProgress(STOPPED_WAITING)
+                    }
+                    // No answer at all. We do not know whether the queue saw it, so say that
+                    // instead of "服务端拒绝取消", and ask again on the next poll.
+                    else -> {
+                        cancelAttempts += 1
+                        if (cancelAttempts >= MAX_CANCEL_ATTEMPTS) {
+                            stoppedWaiting = true
+                            val message = "取消请求没发出去（连不上服务）。任务还在服务端，跑完会照常存进作品"
+                            Log.w(TAG, "cancel unanswered $cancelAttempts times: ${outcome.exceptionOrNull()?.message}")
+                            JobRegistry.stage(
+                                jobId,
+                                JobRegistry.Stage.RUNNING,
+                                percent = JobRegistry.snapshot(jobId)?.percent,
+                                message = message,
+                            )
+                            updateProgress(message)
+                        } else {
+                            updateProgress("取消请求没发出去，正在重试（第 $cancelAttempts 次）")
+                        }
+                    }
+                }
             }
 
             delay(POLL_INTERVAL_MS)
@@ -411,7 +450,9 @@ class GenerationService : Service() {
                             provider = target.provider,
                             startedAt = startedAt,
                             items = items,
-                            load = { client.fetchResult(items[it].url) },
+                            // A brief drop while downloading must not throw away a finished
+                            // generation: retry for a while before saying "come back for it".
+                            load = { index -> fetchWithRetry(client, items[index].url) },
                             queueJobId = remoteId,
                             referenceBytes = references.map { it.bytes },
                         )
@@ -421,6 +462,15 @@ class GenerationService : Service() {
                         // launch retry a download that can never succeed.
                         store.clear(jobId)
                         throw ModelException("结果在服务端已经过期，取不回来了（最多保留 7 天）")
+                    } catch (pending: ResultUnavailable) {
+                        // The image is on the server (kept 7 days); the pending file stays, so
+                        // 「继续取回」 and the next launch can still collect it. Marking this
+                        // failed is what made a finished generation look lost.
+                        val message = "图已经生成好，暂时取不回来。回到应用点『继续取回』"
+                        Log.w(TAG, "result pending: ${pending.message}")
+                        JobRegistry.unretrieved(jobId, message)
+                        notifyFinal("结果待取回", message)
+                        return
                     }
                     store.clear(jobId)
                     finishWith(jobId, request, producedNames.size, producedNames, stoppedWaiting)
@@ -429,12 +479,22 @@ class GenerationService : Service() {
 
                 QueueState.STATUS_FAILED -> {
                     store.clear(jobId)
+                    // A failed job whose own text says it was cancelled was stopped, not
+                    // broken: the queue's wording ("Job was cancelled") must not reach the
+                    // row as a red 没成功.
+                    if (CancellationText.isCanceled(state.error)) {
+                        JobRegistry.cancelled(jobId, "已取消")
+                        notifyFinal("已取消", "这个任务不会再有结果")
+                        return
+                    }
                     throw ModelException(state.error.ifEmpty { "这次没成功，换个描述再试一次" })
                 }
 
                 QueueState.STATUS_CANCELED -> {
                     store.clear(jobId)
-                    throw ModelException("任务已取消")
+                    JobRegistry.cancelled(jobId, "已取消")
+                    notifyFinal("已取消", "这个任务不会再有结果")
+                    return
                 }
 
                 else -> {
@@ -582,7 +642,7 @@ class GenerationService : Service() {
         provider: String,
         startedAt: Long,
         items: List<QueueResultItem>,
-        load: (Int) -> ByteArray,
+        load: suspend (Int) -> ByteArray,
         queueJobId: String = "",
         // Passed in rather than re-read: the photo-picker grant is minute-scoped on
         // some ROMs, and a queue job can run for six of them. Re-reading after the
@@ -609,7 +669,10 @@ class GenerationService : Service() {
                 // into a generic failure here would hide the difference from the caller.
                 throw gone
             } catch (error: Exception) {
-                throw ModelException("图已经生成好，取图没成功：${error.message}")
+                // The picture exists on the server; only our download failed. That is not a
+                // failure of the task — it is a result waiting to be collected, and the
+                // caller keeps the pending file so 继续取回 can finish it.
+                throw ResultUnavailable("图已经生成好，暂时取不回来：${error.message}")
             }
             val seed = if (item.seed != 0L) item.seed else request.seed + index
             val (width, height) = GalleryStore.pngSize(bytes)
@@ -664,6 +727,30 @@ class GenerationService : Service() {
             }
         }
         return savedNames
+    }
+
+    /**
+     * One result download, riding out a brief drop instead of failing the task.
+     *
+     * A phone that switches between Wi-Fi and 5G — or a VPN that re-keys — aborts the
+     * socket mid-download. That is exactly what the old code turned into 「没成功」, even
+     * though the picture was already on the server. A 404 is different: the result is
+     * really gone, so it is passed straight through.
+     */
+    private suspend fun fetchWithRetry(client: ModelClient, url: String): ByteArray {
+        var attempt = 0
+        while (true) {
+            attempt += 1
+            try {
+                return client.fetchResult(url)
+            } catch (gone: QueueGone) {
+                throw gone
+            } catch (error: Exception) {
+                if (attempt >= DOWNLOAD_ATTEMPTS) throw error
+                Log.w(TAG, "result download failed ($attempt/$DOWNLOAD_ATTEMPTS): ${error.message}")
+                delay(DOWNLOAD_RETRY_MS)
+            }
+        }
     }
 
     /**
@@ -856,6 +943,17 @@ class GenerationService : Service() {
         // means the job is lost, only that this phone stops watching it.
         private const val MAX_STATUS_FAILURES = 45
 
+        /**
+         * Result downloads: a few tries a couple of seconds apart. Long enough to survive a
+         * Wi-Fi/5G switch or a VPN re-key, short enough that the user is not left staring at
+         * "正在取图" for minutes — after this the row says 结果待取回 and the button is there.
+         */
+        private const val DOWNLOAD_ATTEMPTS = 10
+        private const val DOWNLOAD_RETRY_MS = 3000L
+
+        /** How many polls may try to deliver a cancel whose request got no answer. */
+        private const val MAX_CANCEL_ATTEMPTS = 3
+
         private const val MAX_SUBMIT_ATTEMPTS = 6
 
 /** Whole-submit-phase budget: the panel promises 30 seconds, so this is 30 seconds. */
@@ -874,3 +972,11 @@ private const val SUBMIT_BUDGET_MS = 30_000L
         }
     }
 }
+
+/**
+ * A result the server already has, but this phone could not download.
+ *
+ * It is not a failure of the task: the pending file stays, the row becomes 结果待取回, and
+ * 「继续取回」 (or the next launch) finishes the job without paying for a second generation.
+ */
+private class ResultUnavailable(message: String) : Exception(message)

@@ -342,6 +342,28 @@ object JobRegistry {
     }
 
     /**
+     * The job was stopped, not broken.
+     *
+     * Either the user asked while it was still queued, or the queue itself reported the job
+     * as cancelled. It ends the job like a failure does, but the record says 已取消: the row
+     * must not read 没成功, and the service's own English wording must not be shown as if the
+     * app had failed at something.
+     */
+    fun cancelled(id: String, message: String) {
+        if (snapshot(id) == null) return
+        replace(id) {
+            it.copy(
+                stage = Stage.FAILED,
+                message = message,
+                finishedAt = System.currentTimeMillis(),
+            )
+        }
+        writeThrough(id) { it.copy(status = TaskRecord.STATUS_CANCELLED, message = message) }
+        releaseCancel(id)
+        _revision.value = _revision.value + 1
+    }
+
+    /**
      * We lost the connection, not the job.
      *
      * The progress percentage is kept as it was — it is the last thing the server told us,
