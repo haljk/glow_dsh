@@ -6,7 +6,7 @@
 | 项 | 值 |
 | --- | --- |
 | 形态 | DSH 插件：Host 侧 HTTP 路由 + 一个 Web 面板，不另起进程 |
-| 代码规模 | 两个文件约 10400 行：`index.js` 约 3400（Host）、`client.js` 约 7000（界面） |
+| 代码规模 | 两个文件约 12700 行：`index.js` 约 4041（Host）、`client.js` 约 8651（界面） |
 | 运行时依赖 | 无第三方库；`node:*` 内置模块 + 宿主提供的 `react` |
 | 依赖的本地服务 | 出图队列 `:9742`（H3-Image）、直连出图 `:9741`（H3-Image 回滚用）、出图队列 `:9745`（Qwen-Image-2.1） |
 | 回归脚本 | `node tools/check-glow.mjs` 330 项纯函数、`node tools/check-host-guards.mjs` 502 项（真起服务）、`node tools/check-client-rules.mjs` 802 项界面规则、`node tools/check-client-gallery.mjs` 125 项（作品区与画廊）、`node tools/check-edit-verbatim.mjs` 46 项端到端、`node tools/check-recovery.mjs` 36 项去取消与取回、`node tools/check-notice.mjs` 18 项通知结构、`node tools/check-notice-run.mjs` 26 项通知行为 |

@@ -467,7 +467,7 @@ glow://config?v=1&host=100.99.63.62&img=9742&legacy=9741&mode=queue&timeout=std
 # 构建 + 全量单测（脚本自己镜像到 ASCII 目录再跑）
 tools/build-android.ps1 -Test
 
-# 交付前必跑：模拟器装包 + 逐屏断言 + 截图（见 §11.2）
+# 交付前必跑：模拟器装包 + 逐屏断言 + 截图（见 §11.1）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.ps1
 ```
 
@@ -476,7 +476,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.
 | JDK | Corretto 21 (`C:\Program Files\Amazon Corretto\jdk21.0.10_7`) |
 | Android SDK | `D:\JKWorkSpace\android-test\sdk`（platform 36、build-tools 36.0.0） |
 | Gradle | 9.1.0，位于 `C:\gradle\gradle-9.1.0`，不走 wrapper |
-| 构建目录 | `C:\glow-build\android`（仓库路径含非 ASCII 字符，Gradle 测试 worker 会一律 ClassNotFoundException；`tools/build-android.ps1` 负责镜像） |
+| 构建目录 | `C:\glow-build\android`（历史上仓库路径含非 ASCII 字符时 Gradle 测试 worker 会一律 ClassNotFoundException；当前路径已是纯 ASCII，`tools/build-android.ps1` 仍保留镜像作为保险） |
 | 产物 | `dist/glow-debug.apk` |
 
 版本号在构建时从 git 生成：`versionCode` = 提交数，`versionName` = `1.1.<提交数>-<短 sha>`。
@@ -495,7 +495,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.
 
 ### 11.1 交付前的设备验收（硬性门禁）
 
-`tools/verify-android-device.ps1` 是交付前的必经步骤，不是可选补充：它会启动 AVD `glow`、装上本次的
+`tools/verify-android-device.ps1` 是交付前的必经步骤，不是可选补充：它会启动 AVD `jk-android-test`、装上本次的
 APK、逐屏断言并留存证据，任一步不过就以非零退出。现在是 **9 步**：
 
 | # | 步骤 | 断言 | 证据 |
