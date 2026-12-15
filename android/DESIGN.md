@@ -8,8 +8,8 @@
 | 包名 | `dev.haljk.glow` |
 | minSdk / target / compile | 26 / 36 / 36 |
 | Kotlin / AGP / Gradle | 2.3.20 / 9.0.1 / 9.1.0 |
-| 代码规模 | 57 个 Kotlin 文件、17056 行（main 26 / 11297，test 31 / 5759） |
-| 单元测试 | 280 例，31 个测试文件（其中 30 个含用例） |
+| 代码规模 | 58 个 Kotlin 文件、17169 行（main 26 / 11297，test 32 / 5872） |
+| 单元测试 | 282 例，32 个测试文件（其中 31 个含用例） |
 
 ---
 
@@ -482,9 +482,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-android-device.
 版本号在构建时从 git 生成：`versionCode` = 提交数，`versionName` = `1.1.<提交数>-<短 sha>`。
 按提交数推导，当时的号记在 `build/device-verify/report.txt`。
 
-**全量单测现在是 280 例，分布在 31 个测试文件里（其中 30 个文件含用例）**（本轮删掉 `data/CancellationTest.kt`
+**全量单测现在是 282 例，分布在 32 个测试文件里（其中 31 个文件含用例）**（本轮删掉 `data/CancellationTest.kt`
 与 `data/CancellationText.kt`，并新增断言：`QueueClientTest` 里客户端已没有任何取消调用、`canceled` 仍按终止状态识别，
-`RecoveryTest` 里待取回任务保留任务号 / 服务 / 地址供回前台重拉）。
+`RecoveryTest` 里待取回任务保留任务号 / 服务 / 地址供回前台重拉，`ui/ForegroundResumeTest.kt` 2 例验证
+`resumeOnForeground()` 会把待取回任务重新启动一次、且启动恢复与首次回前台不重复启动同一任务）。
 
 **真机自测至少覆盖**：提交 → 排队 → 完成；跑起来后杀掉进程 → 重开能自动接着取回；
 断网三分钟 → 状态是「结果待取回」而不是失败，网恢复后「继续取回」能拿到图；
