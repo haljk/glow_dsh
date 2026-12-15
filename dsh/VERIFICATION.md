@@ -149,8 +149,9 @@ node tools/check-edit-verbatim.mjs
 
 **一个必须记下来的事故**：第一次跑这个探针时没有隔离 HOME，插件读的是真实
 `~/.glow/settings.json`（指向局域网 `100.99.63.62:9742`），于是真的往用户自己的队列服务提交了
-任务。其中一次能对上号的是 `job_20261126-100333_cd9ad847`，发现后立刻调了取消接口，服务端回
-`status: canceled`、`percent: 0`、`elapsed_seconds: null`，确认从未开始跑，没有占用 GPU、没有产出图片。
+任务。其中一次能对上号的是 `job_20261126-100333_cd9ad847`，发现后立刻调了取消接口（当时服务端还支持取消，
+2026-12-15 已整体移除该能力），服务端回 `status: canceled`、`percent: 0`、`elapsed_seconds: null`，
+确认从未开始跑，没有占用 GPU、没有产出图片。
 本机还留下了三个任务的参考图副本（`~/.glow/tasks/` 下三个目录，各两张 1×1 测试图），已确认内容后删除。
 之后把探针改成「先建临时目录、设 USERPROFILE/HOME、**之后**才动态 import」——`SETTINGS_DIR` 是在
 import 时按 `os.homedir()` 算出来的，所以读到的必然是假 HOME，从此不会再碰真实配置。
@@ -522,7 +523,7 @@ H3 那份多是拿图改，Qwen 那份可能是凭空生成。宿主那一侧都
 `/capabilities` 里 `provider`/`providerLabel`/`providers[]`/`queues{h3,qwen}` 都断言过——
 两个队列**各自探活**（单次 ≤1500ms、缓存 15s，一个挂了另一个照常）、任务视图的
 `provider`/`providerLabel`/`modelSeconds`/`actualSize` 与 `percent` 可以是 `null`；
-任务归属按创建那一刻的地址走：提交后在设置里换服务，轮询、取消、取图、重启恢复仍然打原来的队列，
+任务归属按创建那一刻的地址走：提交后在设置里换服务，轮询、查状态、取图、重启恢复仍然打原来的队列，
 只有「重试」按当前设置重新解析；Qwen 的编辑接口按上限把参考图与 `n` 都夹到 1；
 旧导出文件缺 `imageProvider`/`imageQwenBaseUrl` 时按 H3 与默认地址处理。
 
