@@ -92,15 +92,41 @@ class RecoveryTest {
     }
 
     @Test
-    fun `cancelling one job does not cancel the other`() {
-        JobRegistry.attach(TaskStore(temp.newFolder("cancel")))
-        JobRegistry.start("t-a", "生成 · 海边日落…", 1)
-        JobRegistry.start("t-b", "生成 · 旧书店…", 1)
+    fun `a task waiting for retrieval keeps the task id, service and address a foreground re-pull needs`() {
+        val store = TaskStore(temp.newFolder("foreground-repull"))
+        JobRegistry.attach(store)
+        val remote = "job-foreground"
+        val provider = ImageProvider.QWEN
+        val endpoint = "http://10.0.0.5:9745"
+        JobRegistry.start(
+            "t-fg",
+            "生成 · 海边日落…",
+            1,
+            remoteId = remote,
+            provider = provider,
+            endpoint = endpoint,
+        )
+        JobRegistry.submitted("t-fg", remote)
+        JobRegistry.unretrieved("t-fg", "现在连不上服务，任务还在服务端")
 
-        JobRegistry.requestCancel("t-a")
+        val record = requireNotNull(store.find("t-fg"))
+        assertEquals("the task id is what a re-pull asks the queue for", remote, record.remoteId)
+        assertEquals("the task's own service, not today's setting", provider, record.provider)
+        assertEquals("the task's own address, not today's setting", endpoint, record.endpoint)
+        assertFalse("it is no longer being followed, so foreground may restart it", JobRegistry.snapshot("t-fg")!!.isActive)
 
-        assertTrue(JobRegistry.isCancelRequested("t-a"))
-        assertFalse("the other job must keep its place", JobRegistry.isCancelRequested("t-b"))
+        // The pending file written at submit time is still what a foreground re-pull reads,
+        // and it still names the same task, service and address.
+        val dir = temp.newFolder("pending-fg")
+        val pendingStore = PendingJobStore(dir)
+        val pending = pending(id = "t-fg", remoteId = remote, startedAt = 1L)
+            .copy(provider = provider, endpoint = endpoint)
+        assertTrue(pendingStore.save(pending))
+
+        val reloaded = requireNotNull(PendingJobStore(dir).find("t-fg"))
+        assertEquals(remote, reloaded.remoteId)
+        assertEquals(provider, reloaded.provider)
+        assertEquals(endpoint, reloaded.endpoint)
     }
 
     @Test
@@ -203,7 +229,6 @@ class RecoveryTest {
         assertEquals("the last known progress is kept", 40, snapshot.percent)
         assertFalse("no bar may keep spinning for a job we stopped reading", snapshot.isActive)
         assertTrue(snapshot.finishedAt > 0)
-        assertFalse(JobRegistry.isCancelRequested("t-7-1"))
 
         val record = requireNotNull(store.find("t-7-1"))
         assertEquals(TaskRecord.STATUS_UNRETRIEVED, record.status)

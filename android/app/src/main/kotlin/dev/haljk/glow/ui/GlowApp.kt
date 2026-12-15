@@ -329,11 +329,6 @@ private fun WorkbenchScreen(
                     newestItemId = newestItemId,
                     onOpenItem = onOpenItem,
                     onBackground = { progressMinimized = true },
-                    onCancel = {
-                        // Cancel this job only: the ones behind it keep their place.
-                        job?.id?.let(JobRegistry::requestCancel)
-                        vm.post("如果还在排队，会取消；已经开跑就停止等待，结果跑完会自动保存")
-                    },
                     onRetrieve = { vm.recoverPending() },
                     onOpenJobs = onOpenJobs,
                 )
@@ -1915,17 +1910,6 @@ private fun JobQueueScreen(
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = {
-                                JobRegistry.requestCancel(active.id)
-                                vm.post("如果还在排队，会取消；已经开跑就停止等待，结果跑完会自动保存")
-                            },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                        ) { Text("取消") }
-                        Button(
                             onClick = onBack,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) { Text("回工作台") }
@@ -2075,7 +2059,6 @@ private fun JobStatusStrip(
     newestItemId: String?,
     onOpenItem: (String) -> Unit,
     onBackground: () -> Unit,
-    onCancel: () -> Unit,
     onRetrieve: () -> Unit,
     onOpenJobs: () -> Unit,
 ) {
@@ -2114,7 +2097,6 @@ private fun JobStatusStrip(
                             job = job,
                             now = now,
                             onBackground = onBackground,
-                            onCancel = onCancel,
                         )
                         if (others > 0) {
                             // The strip speaks for one job; say out loud that there are more,
@@ -2172,7 +2154,6 @@ private fun RunningStrip(
     job: JobRegistry.Snapshot,
     now: Long,
     onBackground: () -> Unit,
-    onCancel: () -> Unit,
 ) {
     val elapsed = elapsedSecondsOf(job, now)
     val title = runningTitle(job, elapsed)
@@ -2194,9 +2175,6 @@ private fun RunningStrip(
             // 后台 hides the strip; the chip in the title bar keeps the job reachable.
             TextButton(onClick = onBackground, modifier = Modifier.heightIn(min = 44.dp)) {
                 Text("后台", color = MaterialTheme.colorScheme.primary)
-            }
-            TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 44.dp)) {
-                Text("取消", color = MaterialTheme.colorScheme.error)
             }
         }
         Spacer(Modifier.height(4.dp))

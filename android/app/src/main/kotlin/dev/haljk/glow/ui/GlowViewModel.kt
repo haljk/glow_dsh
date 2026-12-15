@@ -86,6 +86,17 @@ class GlowViewModel(
     // ---- settings
     val taskStore = TaskStore(File(getApplication<Application>().filesDir, "tasks"))
 
+    /**
+     * Pending tasks this ViewModel already asked the service to resume, before the service
+     * has published them into [JobRegistry].
+     *
+     * The start call is asynchronous: without this, the app-launch resume and the first
+     * ON_RESUME could both start the same task, and two pollers would download and save the
+     * same result. The entry is dropped as soon as the registry knows the task (it then
+     * shows up as active and the existing filter keeps it from being started again).
+     */
+    private val resumingIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     init {
         // One store for the whole process: the registry writes every state change through
         // it, and the viewer reads originals back from it.
@@ -202,6 +213,7 @@ class GlowViewModel(
         viewModelScope.launch {
             JobRegistry.jobs.collect { jobs ->
                 submitting = jobs.any { it.isActive }
+                jobs.forEach { resumingIds.remove(it.id) }
             }
         }
     }
@@ -217,7 +229,9 @@ class GlowViewModel(
         // task id — which is why several results can now be picked back up after a restart.
         val pending = store.list()
             .filter { it.remoteId.isNotEmpty() }
-            .filterNot { job -> JobRegistry.jobs.value.any { it.id == job.id && it.isActive } }
+            .filterNot { job ->
+                JobRegistry.jobs.value.any { it.id == job.id && it.isActive } || job.id in resumingIds
+            }
         if (pending.isEmpty()) return false
         var started = 0
         pending.forEach { if (startRequest(it)) started++ }
@@ -227,7 +241,21 @@ class GlowViewModel(
         return started > 0
     }
 
+    /**
+     * The app came back to the foreground: ask the server once more about every task whose
+     * result is still waiting to be retrieved, then keep following it as usual.
+     *
+     * A task the service is already following is left alone (the same filter as the launch
+     * resume), and a failed start leaves the pending file in place for the next try. The
+     * pending file keeps the provider/endpoint and task id, so the re-pull goes back to the
+     * queue that issued the task, not to whatever the settings say now.
+     */
+    fun resumeOnForeground() {
+        resumePendingJob()
+    }
+
     private fun startRequest(pending: PendingJob): Boolean {
+        resumingIds.add(pending.id)
         val request = JobRequest(
             mode = if (pending.isEdit) JobRequest.MODE_EDIT else JobRequest.MODE_TEXT,
             prompt = pending.prompt,
@@ -260,6 +288,7 @@ class GlowViewModel(
         } catch (error: Exception) {
             // The task id stays on disk: a failure to start the service is a local
             // problem, and throwing the id away would lose a result the server still has.
+            resumingIds.remove(pending.id)
             post("没能启动继续取回：${error.message ?: "未知原因"}")
             false
         }

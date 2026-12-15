@@ -124,19 +124,6 @@ object JobRegistry {
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
-    /** Jobs the user asked to cancel. Per job: cancelling one must not stop the others. */
-    private val cancelRequests = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-
-    fun requestCancel(id: String) {
-        cancelRequests.add(id)
-    }
-
-    fun isCancelRequested(id: String): Boolean = id in cancelRequests
-
-    private fun releaseCancel(id: String) {
-        cancelRequests.remove(id)
-    }
-
     private fun publish(next: List<Snapshot>) {
         _jobs.value = capPerService(next)
         _current.value = _jobs.value.firstOrNull { it.isActive } ?: _jobs.value.firstOrNull()
@@ -195,7 +182,6 @@ object JobRegistry {
         provider: String = ImageProvider.H3,
         endpoint: String = "",
     ) {
-        releaseCancel(id)
         val service = ImageProvider.normalise(provider)
         tasks?.let { store ->
             val now = System.currentTimeMillis()
@@ -323,7 +309,6 @@ object JobRegistry {
                 resultNames = if (resultNames.isEmpty()) it.resultNames else resultNames,
             )
         }
-        releaseCancel(id)
         _revision.value = _revision.value + 1
     }
 
@@ -337,29 +322,6 @@ object JobRegistry {
             )
         }
         writeThrough(id) { it.copy(status = TaskRecord.STATUS_FAILED, message = message) }
-        releaseCancel(id)
-        _revision.value = _revision.value + 1
-    }
-
-    /**
-     * The job was stopped, not broken.
-     *
-     * Either the user asked while it was still queued, or the queue itself reported the job
-     * as cancelled. It ends the job like a failure does, but the record says 已取消: the row
-     * must not read 没成功, and the service's own English wording must not be shown as if the
-     * app had failed at something.
-     */
-    fun cancelled(id: String, message: String) {
-        if (snapshot(id) == null) return
-        replace(id) {
-            it.copy(
-                stage = Stage.FAILED,
-                message = message,
-                finishedAt = System.currentTimeMillis(),
-            )
-        }
-        writeThrough(id) { it.copy(status = TaskRecord.STATUS_CANCELLED, message = message) }
-        releaseCancel(id)
         _revision.value = _revision.value + 1
     }
 
@@ -381,14 +343,12 @@ object JobRegistry {
             )
         }
         writeThrough(id) { it.copy(status = TaskRecord.STATUS_UNRETRIEVED, message = message) }
-        releaseCancel(id)
         _revision.value = _revision.value + 1
     }
 
     /** Drop one job from the in-memory list — finished, or one the user dismissed. */
     fun clear(id: String) {
         publish(_jobs.value.filterNot { it.id == id })
-        releaseCancel(id)
     }
 
     /** Drop every job that is no longer running; live ones stay. */

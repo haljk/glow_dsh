@@ -17,7 +17,6 @@ import androidx.core.app.NotificationCompat
 import dev.haljk.glow.MainActivity
 import dev.haljk.glow.R
 import dev.haljk.glow.data.GalleryStore
-import dev.haljk.glow.data.CancellationText
 import dev.haljk.glow.data.ImageIntake
 import dev.haljk.glow.data.ImageProvider
 import dev.haljk.glow.data.JobRegistry
@@ -40,7 +39,6 @@ import dev.haljk.glow.data.Settings
 import dev.haljk.glow.data.SettingsStore
 import dev.haljk.glow.data.TaskStore
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -106,8 +104,8 @@ class GenerationService : Service() {
         active.add(jobId)
         createChannel()
         // Which service this job runs on is settled here, once, from what the request states,
-        // what the record on disk says, and only then the settings. Every poll, cancel and
-        // download below uses the answer; none of them re-reads the setting, so switching
+        // what the record on disk says, and only then the settings. Every poll and download
+        // below uses the answer; none of them re-reads the setting, so switching
         // services mid-job can no longer send a task id to a queue that never issued it.
         val (storedProvider, storedEndpoint) = storedOrigin(request)
         val settings = SettingsStore(filesDir).load()
@@ -270,10 +268,6 @@ class GenerationService : Service() {
         rememberReferences(jobId, references)
 
         var remoteId = request.resumeRemoteId
-        // True once the server refused to cancel. It ends the waiting, not the job: the
-        // result still arrives, and throwing it away was the defect. Latched so the
-        // server is asked to cancel once, not on every poll.
-        var stoppedWaiting = false
 
         if (remoteId.isEmpty()) {
             if (request.isEdit) updateProgress("正在提交精修任务…") else updateProgress("正在提交…")
@@ -304,73 +298,10 @@ class GenerationService : Service() {
         )
 
         // No wall-clock ceiling. A queued job keeps its place until the service says it
-        // finished, failed or was cancelled; the user can stop waiting at any time from
-        // the bottom bar. The old deadline turned a slow queue into a client-side failure
+        // finished or failed. The old deadline turned a slow queue into a client-side failure
         // while the model was still working, which is the worst of both worlds.
         var statusFailures = 0
-        // Cancel requests that never got an answer (the request may or may not have reached
-        // the queue). Counted so the app keeps asking a few times instead of pretending the
-        // server refused.
-        var cancelAttempts = 0
         while (true) {
-            if (JobRegistry.isCancelRequested(jobId) && !stoppedWaiting) {
-                val outcome = try {
-                    Result.success(client.cancelJob(remoteId))
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    Result.failure(error)
-                }
-                val accepted = outcome.getOrNull()
-                when {
-                    // The queue dropped it before the model started: the row is 已取消, not
-                    // 没成功 — nothing went wrong, and no English wording belongs on screen.
-                    accepted == true -> {
-                        store.clear(jobId)
-                        JobRegistry.cancelled(jobId, "已取消，模型还没开始")
-                        notifyFinal("已取消", "这个任务不会再有结果")
-                        return
-                    }
-                    // 409: the model is already working and cannot be stopped. Only the
-                    // interactive wait ends here — the task is still ours, so it is followed
-                    // to the end and the image is saved.
-                    accepted == false -> {
-                        stoppedWaiting = true
-                        // Pass the last known progress through: stage() defaults to zero, and a
-                        // bar dropping to 0% right after "cancel" reads as if it restarted.
-                        val known = JobRegistry.snapshot(jobId)
-                        JobRegistry.stage(
-                            jobId,
-                            JobRegistry.Stage.RUNNING,
-                            percent = known?.percent,
-                            etaSeconds = known?.etaSeconds ?: 0,
-                            modelSeconds = known?.modelSeconds ?: 0,
-                            message = STOPPED_WAITING,
-                        )
-                        updateProgress(STOPPED_WAITING)
-                    }
-                    // No answer at all. We do not know whether the queue saw it, so say that
-                    // instead of "服务端拒绝取消", and ask again on the next poll.
-                    else -> {
-                        cancelAttempts += 1
-                        if (cancelAttempts >= MAX_CANCEL_ATTEMPTS) {
-                            stoppedWaiting = true
-                            val message = "取消请求没发出去（连不上服务）。任务还在服务端，跑完会照常存进作品"
-                            Log.w(TAG, "cancel unanswered $cancelAttempts times: ${outcome.exceptionOrNull()?.message}")
-                            JobRegistry.stage(
-                                jobId,
-                                JobRegistry.Stage.RUNNING,
-                                percent = JobRegistry.snapshot(jobId)?.percent,
-                                message = message,
-                            )
-                            updateProgress(message)
-                        } else {
-                            updateProgress("取消请求没发出去，正在重试（第 $cancelAttempts 次）")
-                        }
-                    }
-                }
-            }
-
             delay(POLL_INTERVAL_MS)
 
             val state = try {
@@ -387,8 +318,8 @@ class GenerationService : Service() {
                 if (statusFailures >= MAX_STATUS_FAILURES) {
                     // The connection went away; the task did not. Deleting the pending file
                     // here was the bug — the server went on producing an image nobody could
-                    // claim afterwards. Keep it, say so plainly, and let 继续取回 finish it.
-                    val message = "现在连不上服务，任务还在服务端。回到应用点『继续取回』"
+                    // claim afterwards. Keep it, say so plainly, and let 继续取回 or a foreground return finish it.
+                    val message = "现在连不上服务，任务还在服务端。回到应用会自动再取一次，也可以点『继续取回』"
                     // The id stays in the log, not in the sentence: a support case can still
                     // find the task, and the user is not asked to read a machine name.
                     Log.w(TAG, "status unreadable $statusFailures times, task id $remoteId: ${retriable.message}")
@@ -433,9 +364,8 @@ class GenerationService : Service() {
                         percent = state.percent,
                         etaSeconds = state.etaSeconds,
                         modelSeconds = state.elapsedSeconds,
-                        message = if (stoppedWaiting) STOPPED_WAITING else "",
                     )
-                    updateProgress(runningLine(state, stoppedWaiting))
+                    updateProgress(runningLine(state))
                 }
 
                 QueueState.STATUS_SUCCEEDED -> {
@@ -466,34 +396,31 @@ class GenerationService : Service() {
                         // The image is on the server (kept 7 days); the pending file stays, so
                         // 「继续取回」 and the next launch can still collect it. Marking this
                         // failed is what made a finished generation look lost.
-                        val message = "图已经生成好，暂时取不回来。回到应用点『继续取回』"
+                        val message = "图已经生成好，暂时取不回来。回到应用会自动再取一次，也可以点『继续取回』"
                         Log.w(TAG, "result pending: ${pending.message}")
                         JobRegistry.unretrieved(jobId, message)
                         notifyFinal("结果待取回", message)
                         return
                     }
                     store.clear(jobId)
-                    finishWith(jobId, request, producedNames.size, producedNames, stoppedWaiting)
+                    finishWith(jobId, request, producedNames.size, producedNames)
                     return
                 }
 
                 QueueState.STATUS_FAILED -> {
                     store.clear(jobId)
-                    // A failed job whose own text says it was cancelled was stopped, not
-                    // broken: the queue's wording ("Job was cancelled") must not reach the
-                    // row as a red 没成功.
-                    if (CancellationText.isCanceled(state.error)) {
-                        JobRegistry.cancelled(jobId, "已取消")
-                        notifyFinal("已取消", "这个任务不会再有结果")
-                        return
-                    }
                     throw ModelException(state.error.ifEmpty { "这次没成功，换个描述再试一次" })
                 }
 
                 QueueState.STATUS_CANCELED -> {
+                    // The phone no longer offers any way to stop a task, but older or
+                    // other-side jobs can still arrive with this terminal status. End it
+                    // like a task the service closed without a result: clear the pending
+                    // file so it is not polled forever, and report failure.
                     store.clear(jobId)
-                    JobRegistry.cancelled(jobId, "已取消")
-                    notifyFinal("已取消", "这个任务不会再有结果")
+                    val message = "服务端已结束这个任务，没有取到结果"
+                    JobRegistry.fail(jobId, message)
+                    notifyFinal("任务已结束", message)
                     return
                 }
 
@@ -753,27 +680,17 @@ class GenerationService : Service() {
         }
     }
 
-    /**
-     * [stoppedWaiting] is set when the user cancelled and the server was already working:
-     * the final message has to say the result arrived anyway, because that is exactly
-     * what the user was told would happen.
-     */
+    /** The final notification: the image is in the gallery and can be opened from there. */
     private fun finishWith(
         jobId: String,
         request: JobRequest,
         produced: Int,
         resultNames: List<String> = emptyList(),
-        stoppedWaiting: Boolean = false,
     ) {
         JobRegistry.finish(jobId, produced, resultNames)
         val verb = if (request.isEdit) "精修" else "生成"
         Log.i(TAG, "generation done: $produced image(s)")
-        val text = if (stoppedWaiting) {
-            "已停止等待，结果已保存 $produced 张，回到阁楼查看"
-        } else {
-            "已保存 $produced 张，回到阁楼查看"
-        }
-        notifyFinal("${verb}完成", text)
+        notifyFinal("${verb}完成", "已保存 $produced 张，回到阁楼查看")
     }
 
     /** "排队中（前面还有 2 个）" — the wait is real, so say why. */
@@ -795,14 +712,13 @@ class GenerationService : Service() {
      * — or worse, inventing 0 % — would be the notification lying about work it cannot see.
      * Qwen-Image-2.1 does report how long it has been running, so that number is used instead.
      */
-    private fun runningLine(state: QueueState, stoppedWaiting: Boolean): String {
+    private fun runningLine(state: QueueState): String {
         val percent = state.percent
-        val base = when {
+        return when {
             percent != null -> "正在生成，约 $percent%"
             state.elapsedSeconds > 0 -> "正在生成，已用 ${state.elapsedSeconds} 秒"
             else -> "正在生成…"
         }
-        return if (stoppedWaiting) "$base，跑完会自动保存" else base
     }
 
     // ------------------------------------------------------------------- locks
@@ -931,9 +847,6 @@ class GenerationService : Service() {
         /** Where the task records live; the screen reads the same directory. */
         private const val TASKS_DIR = "tasks"
 
-        /** Shown while a cancelled wait keeps running, so the promise stays visible. */
-        private const val STOPPED_WAITING = "已停止等待，跑完会自动保存"
-
         /** The service polls its own worker every 3 s; 4 s keeps us from queueing up. */
         const val POLL_INTERVAL_MS = 4000L
 
@@ -950,9 +863,6 @@ class GenerationService : Service() {
          */
         private const val DOWNLOAD_ATTEMPTS = 10
         private const val DOWNLOAD_RETRY_MS = 3000L
-
-        /** How many polls may try to deliver a cancel whose request got no answer. */
-        private const val MAX_CANCEL_ATTEMPTS = 3
 
         private const val MAX_SUBMIT_ATTEMPTS = 6
 

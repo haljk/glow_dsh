@@ -57,8 +57,8 @@ data class JobRequest(
      */
     val provider: String = "",
     /**
-     * The address this job was submitted to, recorded so that every later poll, cancel and
-     * download asks the same machine — switching services in the settings must not move it.
+     * The address this job was submitted to, recorded so that every later poll and download
+     * asks the same machine — switching services in the settings must not move it.
      */
     val endpoint: String = "",
 ) {

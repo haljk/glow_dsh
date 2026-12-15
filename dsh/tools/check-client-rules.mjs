@@ -616,6 +616,7 @@ const replies = {
 }
 
 const requests = []
+const requestMethods = []
 const posts = []
 
 /**
@@ -773,6 +774,7 @@ function pageOf(reply, target) {
 globalThis.fetch = async (url, init) => {
   const target = String(url)
   requests.push(target)
+  requestMethods.push(String((init && init.method) || 'GET').toUpperCase())
   // Writes are recorded whole: what the panel sends is part of the promise.
   if (init && init.body) {
     posts.push({
@@ -1276,7 +1278,29 @@ JOBS.body = {
   ],
   recent: [],
 }
+const openStart = requests.length
+const methodStart = requestMethods.length
 tree = await mount()
+const openedRequests = requests.slice(openStart)
+const openedMethods = requestMethods.slice(methodStart)
+const refreshIndex = openedRequests.findIndex((target) => target.startsWith('/api/glow/jobs/refresh'))
+check(
+  '重新打开面板时先补拉一次任务状态',
+  refreshIndex >= 0 && openedMethods[refreshIndex] === 'POST',
+  JSON.stringify(openedRequests),
+)
+check(
+  '面板不再发出任何取消请求',
+  !requests.some((target) => target.includes('/jobs/cancel')),
+  JSON.stringify(requests.filter((target) => target.includes('cancel'))),
+)
+check(
+  '进行中（含排队中）的任务没有取消/不等了按钮',
+  rowsOf(tree, 'mw-job').every((row) =>
+    findAll(row, (node) => node.type === 'button').every((button) => !['取消', '不等了', '处理中…'].includes(textOf(button))),
+  ),
+  JSON.stringify(rowsOf(tree, 'mw-job').map((row) => textOf(row))),
+)
 const jobRowTexts = () => rowsOf(tree, 'mw-job').map((row) => textOf(row))
 check(
   '正在做的那条排在最上面',

@@ -150,7 +150,7 @@ Confirmed against the running service on 2026-11-23, not inferred from prose.
 | POST | `/v1/images/jobs/edits` | Submit an edit (`multipart`, same field names) → **202** |
 | GET | `/v1/images/jobs/{id}` | Status, progress, result list |
 | GET | `/v1/images/jobs/{id}/result.png` | First image (`result-1.png` for the second) |
-| POST | `/v1/images/jobs/{id}/cancel` | Cancel **only while queued**; running returns 409 |
+| ~~POST~~ | ~~`/v1/images/jobs/{id}/cancel`~~ | **Removed**: the queue no longer cancels tasks and both clients never call it |
 | GET | `/v1/images/jobs?status=&limit=` | Recent tasks, for troubleshooting |
 | GET | `/health` | Its own status + upstream status + queue depth |
 
@@ -173,10 +173,12 @@ A finished task looks like this (trimmed from a live response):
 }
 ```
 
-`status` is one of `queued`, `running`, `succeeded`, `failed`, `canceled`. A
-failed task carries the upstream text in `error` (for example
+`status` is one of `queued`, `running`, `succeeded`, `failed`. A failed task
+carries the upstream text in `error` (for example
 `upstream transport error: [Errno 61] Connection refused`) and leaves
-`http_status` null; a cancelled one carries neither.
+`http_status` null. The queue no longer provides a cancel operation, so a
+client-submitted task never enters a `canceled` state; older records may still
+carry that word and are read as ended without a result.
 
 Behaviour worth designing around:
 
@@ -202,17 +204,17 @@ Behaviour worth designing around:
 Recorded 2026-12-08. `:9745` is a separate deployment of the same queue
 implementation as `:9742`, and **everything in "The queue service (:9742)"
 applies here too**: same paths, same field names, same status words
-(`queued` / `running` / `succeeded` / `failed` / `canceled`), same `202` on
+(`queued` / `running` / `succeeded` / `failed`), same `202` on
 submit, same `Idempotency-Key` and `429` + `Retry-After` backpressure, same
-`result.png` / `result-N.png` retrieval, same `cancel` that only bites while
-queued. (What follows is that deployment's configuration, not a second API —
+`result.png` / `result-N.png` retrieval, and the same removal of the cancel
+endpoint. (What follows is that deployment's configuration, not a second API —
 unlike the `:9742` section above, this one has not been re-probed image by
 image.)
 
 **So the plugin changes nothing but the base URL.** Which base URL it uses is
 decided per task at submit time (`imageBaseUrl` for H3-Image, `imageQwenBaseUrl`
-for Qwen-Image-2.1) and remembered on the task, so polling, status, cancel,
-download and restart-resume all go back to the same queue.
+for Qwen-Image-2.1) and remembered on the task, so polling, status, download
+and restart-resume all go back to the same queue.
 
 What does differ:
 

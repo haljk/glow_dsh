@@ -26,9 +26,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             GlowTheme {
                 // Probe again whenever the app comes back: a stale "未连接" from
-                // before a screen lock would otherwise stay on screen.
+                // before a screen lock would otherwise stay on screen. Also re-ask the
+                // server about tasks whose result is still waiting to be retrieved: a
+                // failed network check is recoverable without reopening the app.
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     vm.probeServices()
+                    vm.resumeOnForeground()
                 }
                 GlowApp(vm)
             }

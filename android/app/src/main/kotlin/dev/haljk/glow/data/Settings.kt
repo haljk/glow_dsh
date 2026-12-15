@@ -79,8 +79,8 @@ data class Settings(
      * Read timeout for one request, and the whole budget of a 同步模式 job.
      *
      * 排队模式 does not use it as a deadline: the client polls until the service reports
-     * success, failure or cancellation, however long that takes. Polling is cheap, so
-     * this is the only long number left; it has to outlast one queued 2K edit.
+     * success or failure, however long that takes. Polling is cheap, so this is the only
+     * long number left; it has to outlast one queued 2K edit.
      */
     val imageTimeoutSeconds: Int = 900,
 

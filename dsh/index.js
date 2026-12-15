@@ -313,9 +313,10 @@ const MEDIA_TYPES = { '.png': 'image/png', '.json': 'application/json; charset=u
 const JOB_HISTORY_LIMIT = 40
 
 /**
- * Job statuses that are endings. `canceled` is a task the user stopped while the
- * service still could; `abandoned` is one that ran to the end but whose result
- * the user asked not to keep. Both are finished, neither is a failure.
+ * Job statuses that are endings. `canceled` and `abandoned` only exist on old
+ * records: both queue services dropped cancellation and the client no longer
+ * offers any way to stop a task. They stay terminal so old history is still
+ * readable and cleanable.
  */
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'canceled', 'abandoned', 'unretrieved'])
 
@@ -2275,10 +2276,6 @@ export function apply(ctx, config) {
       // `refNote` outlives the poller's own progress text, so a reference copy
       // that could not be written stays visible instead of blinking away.
       note: job.note || job.refNote || '',
-      canceled: Boolean(job.canceled),
-      // Cancelled too late to stop it: the wait is over, but the task still runs
-      // and its result is still saved. The panel says so instead of hiding it.
-      stoppedWaiting: Boolean(job.stoppedWaiting || job.cancelRequested),
       // Result is still on the server and this plugin stopped watching: the panel
       // offers 继续取回, which works because the task id survived.
       resumable: job.status === 'unretrieved' && Boolean(job.remoteId),
@@ -2340,10 +2337,6 @@ export function apply(ctx, config) {
           request: job.request,
           remoteId: job.remoteId || '',
           idemKey: job.idemKey || '',
-          // A cancel that was too late must survive a restart, so the resumed job
-          // keeps following the task instead of pretending nothing happened.
-          cancelRequested: Boolean(job.cancelRequested || job.stoppedWaiting),
-          stoppedWaiting: Boolean(job.stoppedWaiting || job.cancelRequested),
           // Small reference copies are known by name; the bytes stay on disk.
           taskRefFiles: Array.isArray(job.taskRefFiles) ? job.taskRefFiles : [],
           // A submit body is kept only when it is small (JSON, no images).
@@ -2397,11 +2390,9 @@ export function apply(ctx, config) {
         request: saved.request && typeof saved.request === 'object' ? saved.request : {},
         remoteId,
         idemKey: saved.idemKey ? String(saved.idemKey) : '',
-        cancelRequested: Boolean(saved.cancelRequested),
-        // `discardOnDone` was the old "throw the finished image away" flag. Its
-        // meaning is gone; a job saved under it is simply one whose wait ended,
-        // and the result is kept like any other.
-        stoppedWaiting: Boolean(saved.stoppedWaiting || saved.discardOnDone || saved.cancelRequested),
+        // Older snapshots may still carry `cancelRequested`, `stoppedWaiting` or
+        // `discardOnDone`. Those flags described a client-side stop that no
+        // longer exists; the task is simply followed to its real ending.
         taskRefFiles: Array.isArray(saved.taskRefFiles) ? saved.taskRefFiles : [],
       }
       if (saved.submit && typeof saved.submit.body === 'string') {
@@ -2425,18 +2416,6 @@ export function apply(ctx, config) {
       }
       jobs.set(job.id, job)
     }
-  }
-
-  /** A task the queue still owns. A queued one can be cancelled, a running one cannot. */
-  async function cancelQueueJob(job) {
-    const res = await requestQueue('POST', `/v1/images/jobs/${encodeURIComponent(job.remoteId)}/cancel`, {
-      baseUrl: job.baseUrl,
-      provider: job.provider,
-      timeoutMs: QUEUE.statusTimeoutMs,
-    })
-    if (res.status >= 200 && res.status < 300) return true
-    if (res.status === 409) return false
-    throw new Error(describeServiceError(res.body.toString('utf8')) || `取消返回 HTTP ${res.status}`)
   }
 
   // ------------------------------------------------------------ task records
@@ -2652,7 +2631,7 @@ export function apply(ctx, config) {
       return { reason: '这条任务已经做完了，图就在作品里' }
     }
     if (status === 'canceled') {
-      return { reason: '这条任务在排队阶段就被取消了，模型没有开始跑，没有可取的图' }
+      return { reason: '这条旧任务已经结束，没有可取的图' }
     }
     if (status !== 'unretrieved' && status !== 'failed') {
       return { reason: '这条任务的状态不需要取回' }
@@ -2682,8 +2661,6 @@ export function apply(ctx, config) {
     job.attempts = 0
     job.notBefore = 0
     job.note = '继续取回，正在问服务端要结果'
-    job.stoppedWaiting = false
-    job.cancelRequested = false
     jobs.set(job.id, job)
     // Persist first: the task is written down as being followed before anything
     // else happens, so a crash right here cannot lose it.
@@ -2700,18 +2677,29 @@ export function apply(ctx, config) {
    * readable history entry into a misleading one.
    */
   async function resumeUnretrieved() {
+    // Memory first: a task that just stopped being followed may not have its
+    // record on disk yet. Both sources are keyed by the task id, so a task that
+    // appears in both is still asked about only once.
+    const ids = new Set(
+      [...jobs.values()].filter((job) => job.status === 'unretrieved' && job.remoteId).map((job) => job.id),
+    )
     const records = await loadTaskRecords(TASK_RECORD_LIMIT).catch(() => [])
     const cutoff = Date.now() - QUEUE.retentionDays * 24 * 60 * 60 * 1000
-    const targets = records.filter(
-      (record) => record && record.status === 'unretrieved' && record.remoteId && Number(record.finishedAt) >= cutoff,
-    )
-    for (const record of targets) {
+    for (const record of records) {
+      if (record && record.status === 'unretrieved' && record.remoteId && Number(record.finishedAt) >= cutoff) {
+        ids.add(record.id)
+      }
+    }
+    let resumed = 0
+    for (const id of ids) {
       try {
-        await resumeJob(record.id)
+        const outcome = await resumeJob(id)
+        if (outcome && outcome.job) resumed += 1
       } catch {
         /* one unreadable record must not stop the others from coming back */
       }
     }
+    return resumed
   }
 
   /** The parts of a stored record the queue needs to describe a resumed task. */
@@ -2757,8 +2745,6 @@ export function apply(ctx, config) {
       remoteId: String(record.remoteId || ''),
       remoteStatus: '',
       note: '',
-      canceled: record.status === 'canceled' || record.status === 'abandoned',
-      stoppedWaiting: false,
       // A record whose result is still on the server can be picked up again; the
       // panel offers 继续取回 for exactly this status.
       resumable: record.status === 'unretrieved' && Boolean(record.remoteId),
@@ -2822,9 +2808,6 @@ export function apply(ctx, config) {
    * read would waste the whole run.
    */
   async function markSucceeded(job, state) {
-    // A cancel that arrived after the model started only ends the waiting. The
-    // task is still ours, so it is followed to the end and the image is saved --
-    // throwing it away is what made the user say the plugin lost the result.
     try {
       const result = await collectQueueItems(job, state)
       job.items = result.items
@@ -2845,7 +2828,7 @@ export function apply(ctx, config) {
         return finishJob(
           job,
           'unretrieved',
-          `图已经生成好，但一直取不回来（连续 ${job.downloadFailures} 次）。恢复后点「继续取回」`,
+          `图已经生成好，但一直取不回来（连续 ${job.downloadFailures} 次）。重新打开面板会自动再取一次，也可以点「继续取回」`,
         )
       }
       // Stay in flight so the next tick tries the download again.
@@ -2878,7 +2861,7 @@ export function apply(ctx, config) {
         return finishJob(
           job,
           'unretrieved',
-          `现在连不上服务，任务还在服务端（已连续 ${QUEUE.maxStatusFailures} 次读不到进度）。恢复后点「继续取回」`,
+          `现在连不上服务，任务还在服务端（已连续 ${QUEUE.maxStatusFailures} 次读不到进度）。重新打开面板会自动再取一次，也可以点「继续取回」`,
         )
       }
       job.note = `暂时读不到任务进度（第 ${job.statusFailures} 次），继续试`
@@ -2902,8 +2885,9 @@ export function apply(ctx, config) {
     if (status === 'failed') {
       return finishJob(job, 'failed', state.error ? String(state.error) : '这次没成功，换个描述再试一次')
     }
-    // The service ended the task itself, which is a cancellation, not a failure.
-    if (status === 'canceled') return finishJob(job, 'canceled', '已取消')
+    // The queue no longer cancels tasks; if an older service still answers
+    // `canceled`, it is an ended task without a result, not a client action.
+    if (status === 'canceled') return finishJob(job, 'failed', '任务在服务端已经结束，没有可用的结果')
     job.status = status === 'running' ? 'running' : 'queued'
     if (job.status === 'running' && !job.startedAt) job.startedAt = Date.now()
     job.note = ''
@@ -2915,13 +2899,8 @@ export function apply(ctx, config) {
    * has no deadline to exceed, so it is never abandoned on the clock.
    */
   async function abandonJob(job) {
-    if (job.remoteId && job.remoteStatus !== 'running') {
-      try {
-        await cancelQueueJob(job)
-      } catch {
-        /* the deadline already decided; a failed cancel must not mask it */
-      }
-    }
+    // Sync-only deadline. Queued tasks have no clock and are never abandoned
+    // here; nothing is asked of the queue to stop them.
     finishJob(job, 'failed', timeoutNote())
   }
 
@@ -2988,24 +2967,6 @@ export function apply(ctx, config) {
         job.notBefore = 0
         job.note = ''
         job.submit = null
-        // The user may have cancelled while this request was in flight; the
-        // queue already owns the task, so cancel it there as well.
-        if (job.cancelRequested) {
-          let stopped = false
-          try {
-            stopped = await cancelQueueJob(job)
-          } catch {
-            /* the local cancel already happened; nothing else to do */
-          }
-          if (stopped) {
-            job.canceled = true
-            finishJob(job, 'canceled', '已取消')
-            continue
-          }
-          // The service had already started it, so there is nothing to stop —
-          // the wait ends, the task does not, and its result is still saved.
-          job.stoppedWaiting = true
-        }
         void persistJobs()
       } catch (error) {
         // A 4xx is a parameter problem: the same body would fail again. Anything
@@ -3056,10 +3017,6 @@ export function apply(ctx, config) {
         cfg.imageTimeoutMs,
         { baseUrl: job.baseUrl, provider: job.provider },
       )
-      // A blocking call cannot be interrupted, so the image was generated
-      // anyway. Cancelling only ended the user's wait; the picture is still
-      // theirs, so it is saved like any other result.
-      if (job.cancelRequested) job.stoppedWaiting = true
       const result = await collectItems(response, job.submit.request, job.id, job.baseUrl, job.provider)
       job.items = result.items
       job.savedTo = result.savedTo
@@ -3755,62 +3712,13 @@ export function apply(ctx, config) {
         sendJson(res, 200, { cleared: true, records: records.length })
         return
       }
-      if (sub === 'jobs/cancel') {
-        const body = await readJsonBody(req)
-        const job = jobs.get(String(body?.id || ''))
-        if (!job) throw new HttpError(404, '任务不存在或已被清理')
-        if (isTerminalStatus(job.status)) {
-          sendJson(res, 200, { job: jobView(job), canceled: false, reason: '这个任务已经结束了' })
-          return
-        }
-        // Set before the first await: a submit already in flight re-checks this.
-        job.cancelRequested = true
-        if (job.blocking) {
-          // A blocking call cannot be interrupted. Rather than throw the result
-          // away, the wait simply stops here and the image is still saved when
-          // the call returns — the user asked to stop waiting, not to lose it.
-          job.stoppedWaiting = true
-          sendJson(res, 200, {
-            job: jobView(job),
-            canceled: false,
-            reason: '已经开跑，停不下来；跑完会照常存进作品',
-          })
-          return
-        }
-        if (!job.remoteId) {
-          // Never submitted: dropping it locally is a complete cancel.
-          job.canceled = true
-          finishJob(job, 'canceled', '已取消（还没提交到队列）')
-          // 落盘完成再回话：否则界面紧接着问「现在什么状态」，磁盘上还是取消前的样子。
-          await persistJobs()
-          sendJson(res, 200, { job: jobView(job), canceled: true })
-          return
-        }
-        let canceled = false
-        try {
-          canceled = await cancelQueueJob(job)
-        } catch (error) {
-          job.cancelRequested = false
-          throw new HttpError(502, `取消没成功：${error.message}`)
-        }
-        if (!canceled) {
-          // The service cannot interrupt a generation that already started. That
-          // is not an error and not a reason to lose the image: the task keeps
-          // running, we keep following it, and the result lands in the gallery.
-          job.stoppedWaiting = true
-          void persistJobs()
-          sendJson(res, 200, {
-            job: jobView(job),
-            canceled: false,
-            reason: '已经开跑，停不下来；跑完会照常存进作品',
-          })
-          return
-        }
-        job.canceled = true
-        finishJob(job, 'canceled', '已取消')
-        // 同上：取消是用户动作，状态必须落地后才回话。
-        await persistJobs()
-        sendJson(res, 200, { job: jobView(job), canceled: true })
+      if (sub === 'jobs/refresh') {
+        // The client calls this once whenever it is opened again: tasks whose
+        // tracking was lost are asked about by their task id right away, instead
+        // of waiting for the user to remember 继续取回. Tasks already being
+        // followed are skipped inside resumeJob.
+        const resumed = await resumeUnretrieved()
+        sendJson(res, 200, { refreshed: true, resumed })
         return
       }
       if (sub === 'jobs/resume') {

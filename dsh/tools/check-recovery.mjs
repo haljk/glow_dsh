@@ -1,9 +1,11 @@
 /**
  * End-to-end checks for the two recovery promises:
  *
- *   1. 取消 too late only ends the wait — the image is still saved.
- *   2. 连不上 the service is not a dead task — it becomes 「结果待取回」 and can be
- *      claimed later by its task id (继续取回).
+ *   1. There is no cancel route or cancel request any more: a submitted task is
+ *      followed to its real ending and its image is still saved.
+ *   2. 连不上 the service is not a dead task — it becomes 「结果待取回」; opening
+ *      the client again (POST /jobs/refresh) asks about it by task id right
+ *      away, and 继续取回 still works by hand.
  *
  * Both are driven through the plugin's own HTTP routes against a fake image
  * service and a throwaway HOME, so nothing here touches the user's real settings
@@ -46,7 +48,7 @@ let captured = []
  *   'down'    → transport-level failure (the connection went away)
  */
 let statusScript = 'ok'
-let cancelAnswers = 'accepted'
+let cancelCalls = 0
 let statusReads = 0
 
 const service = http.createServer((req, res) => {
@@ -63,9 +65,11 @@ const service = http.createServer((req, res) => {
     }
 
     if (req.method === 'POST' && /\/cancel$/.test(url)) {
-      const status = cancelAnswers === 'accepted' ? 200 : 409
-      res.writeHead(status, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ id: 'fake', status: status === 200 ? 'canceled' : 'running' }))
+      // The queue services dropped cancel. Count the request so a client that
+      // still tries to send it is caught here rather than silently ignored.
+      cancelCalls += 1
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'not found' }))
       return
     }
 
@@ -222,7 +226,7 @@ async function galleryCount() {
   return (res.json && res.json.items ? res.json.items : []).length
 }
 
-// ============================================================ 1) 取消太晚
+// ===================================================== 1) 取消入口已不存在
 
 statusScript = 'running'
 let response = await call('/edit', { refs, note: '换个背景', size: '1024x1024' })
@@ -230,30 +234,25 @@ check('编辑任务被受理', response.status === 200, response.text)
 const lateJob = response.json?.job?.id
 check('拿到任务号', Boolean(lateJob), response.text)
 
-// Wait until it is actually running on the service before canceling.
+// Wait until it is actually running on the service.
 const running = await waitFor(async () => {
   const job = await findJob(lateJob)
   return job && job.remoteStatus === 'running' ? job : null
 })
 check('任务已在服务端开跑', Boolean(running), JSON.stringify(running))
 
-cancelAnswers = 'refused'
+// The host no longer exposes a cancel route: an old client gets a clear 404
+// instead of a half-working stop, and the task itself is untouched.
 response = await call('/jobs/cancel', { id: lateJob })
-check('取消已开跑的任务返回 200', response.status === 200, response.text)
-check('取消没有当成失败', response.json?.canceled === false, response.text)
-check(
-  '提示说的是跑完会照常保存',
-  String(response.json?.reason || '').includes('照常存进作品'),
-  String(response.json?.reason),
-)
+check('取消路由已经移除（404）', response.status === 404, response.text)
 const afterCancel = await findJob(lateJob)
-check('任务没有被判成已放弃/失败', afterCancel && afterCancel.status !== 'failed' && afterCancel.status !== 'abandoned', JSON.stringify(afterCancel && afterCancel.status))
-check('界面能知道"只是不等了"', afterCancel && afterCancel.stoppedWaiting === true, JSON.stringify(afterCancel && afterCancel.stoppedWaiting))
+check('取消请求没有改动任务状态', afterCancel && afterCancel.status === 'running', JSON.stringify(afterCancel && afterCancel.status))
+check('取消请求没有打到队列服务', cancelCalls === 0, `cancelCalls=${cancelCalls}`)
 
 // Let the model finish: the image must land in the gallery.
 statusScript = 'ok'
 const savedAfterCancel = await waitFor(async () => ((await galleryCount()) >= 1 ? true : null))
-check('取消之后的图仍然入库了', Boolean(savedAfterCancel), `gallery=${await galleryCount()}`)
+check('任务跑完的图照常入库', Boolean(savedAfterCancel), `gallery=${await galleryCount()}`)
 const doneJob = await findJob(lateJob)
 check('任务最终是已完成', doneJob && doneJob.status === 'done', JSON.stringify(doneJob && doneJob.status))
 
@@ -274,49 +273,65 @@ check('没有把任务判成失败', unreachable && unreachable.status !== 'fail
 check('记录里留着任务号', unreachable && Boolean(unreachable.remoteId), String(unreachable && unreachable.remoteId))
 check('界面被标记为可取回', unreachable && unreachable.resumable === true, String(unreachable && unreachable.resumable))
 
-// The service comes back; the result is still there.
+// The service comes back; the result is still there. Opening the client again
+// calls /jobs/refresh once, with no task id in the request: every task whose
+// tracking was lost must be asked about again automatically.
 statusScript = 'ok'
 const before = await galleryCount()
-response = await call('/jobs/resume', { id: lostJob })
-check('继续取回被受理', response.status === 200, response.text)
-check('继续取回后状态回到跟踪中', response.json?.job && response.json.job.status !== 'unretrieved', JSON.stringify(response.json?.job?.status))
+response = await call('/jobs/refresh', {})
+check('打开客户端触发补拉被受理', response.status === 200, response.text)
+check('补拉接口说明已重新开始跟踪', response.json?.refreshed === true, response.text)
+check('补拉确实接上了待取回任务', Number(response.json?.resumed) >= 1, response.text)
 
 const reclaimed = await waitFor(async () => ((await galleryCount()) > before ? true : null), 20000)
-check('按任务号把结果取回来了', Boolean(reclaimed), `gallery ${before} → ${await galleryCount()}`)
+check('无需手动点继续取回，按任务号把结果取回来了', Boolean(reclaimed), `gallery ${before} → ${await galleryCount()}`)
 const finalJob = await findJob(lostJob)
 check('取回后是已完成', finalJob && finalJob.status === 'done', JSON.stringify(finalJob && finalJob.status))
+
+// 手动「继续取回」仍在，按任务号随时可取。
+statusScript = 'down'
+response = await call('/edit', { refs, note: '换个背景', size: '1024x1024' })
+const manualJob = response.json?.job?.id
+await waitFor(async () => {
+  const job = await findJob(manualJob)
+  return job && job.status === 'unretrieved' ? job : null
+}, 20000)
+statusScript = 'ok'
+const beforeManual = await galleryCount()
+response = await call('/jobs/resume', { id: manualJob })
+check('手动继续取回被受理', response.status === 200, response.text)
+check('继续取回后状态回到跟踪中', response.json?.job && response.json.job.status !== 'unretrieved', JSON.stringify(response.json?.job?.status))
+const manualBack = await waitFor(async () => ((await galleryCount()) > beforeManual ? true : null), 20000)
+check('手动按任务号也能把结果取回来', Boolean(manualBack), `gallery ${beforeManual} → ${await galleryCount()}`)
 
 // 没有任务号的记录不能假装能取回
 response = await call('/jobs/resume', { id: 'job-does-not-exist' })
 check('不存在的任务号被拒绝', response.status === 404, response.text)
 
-// ============================================================ 3) 排队中取消
+// ============================================================ 3) 排队中不再能取消
 
-// The service keeps answering "queued", so the cancel really can land before
-// the model starts — otherwise this section races its own first status read.
+// The service keeps answering "queued". There is no cancel endpoint to call,
+// so the task must simply stay in the queue and finish normally.
 statusScript = 'queued'
 response = await call('/edit', { refs, note: '换个背景', size: '1024x1024' })
 const queuedJob = response.json?.job?.id
-const beforeQueued = await galleryCount()
-// 提交是异步的：机器忙时这一拍取消可能赶在任务真正到达队列之前，
-// 那种取消走的是「本地丢弃」分支，状态不一定是 canceled。先等它拿到
-// 服务端任务号再取消，测的才是「排队中取消」本身。
 const submittedJob = await waitFor(async () => {
   const job = await findJob(queuedJob)
   return job && job.remoteId ? job : null
 }, 5000)
-check('取消前任务已提交到队列', Boolean(submittedJob), String(submittedJob && submittedJob.remoteId))
-cancelAnswers = 'accepted'
+check('排队任务已提交到队列', Boolean(submittedJob), String(submittedJob && submittedJob.remoteId))
 response = await call('/jobs/cancel', { id: queuedJob })
-check('排队中取消是真取消', response.json?.canceled === true, response.text)
-// 取消是「服务端确认了才算数」，状态落盘再被读到之间有很短的一段窗口。
-// 这里等它一下，而不是读一次就断言——否则机器一忙就会偶发红。
-const canceledJob = await waitFor(async () => {
+check('排队中的任务也没有取消入口', response.status === 404, response.text)
+await new Promise((resolve) => setTimeout(resolve, 400))
+const stillQueued = await findJob(queuedJob)
+check('排队任务没有被取消/判失败', stillQueued && stillQueued.status === 'queued', JSON.stringify(stillQueued && stillQueued.status))
+statusScript = 'ok'
+const beforeQueued = await galleryCount()
+const queuedDone = await waitFor(async () => {
   const job = await findJob(queuedJob)
-  return job && job.status === 'canceled' ? job : null
-}, 3000)
-check('排队中取消后状态是已取消', Boolean(canceledJob), String(canceledJob && canceledJob.status))
-check('排队中取消不会入库', (await galleryCount()) === beforeQueued, `gallery ${beforeQueued} → ${await galleryCount()}`)
+  return job && job.status === 'done' && (await galleryCount()) > beforeQueued ? job : null
+}, 20000)
+check('排队任务继续跟到底并入库', Boolean(queuedDone), JSON.stringify(queuedDone && queuedDone.status))
 
 // ================================ 5) 取回不毁原图、也不重复入库
 
@@ -377,6 +392,8 @@ const parkedNow = all2.find((job) => job.id === parkJob)
 check('重启后那条任务不再是待取回', parkedNow && parkedNow.status !== 'unretrieved', JSON.stringify(parkedNow && parkedNow.status))
 app2.server.close()
 
+check('整个回归里一次都没有调用过队列的取消接口', cancelCalls === 0, `cancelCalls=${cancelCalls}`)
+
 // ------------------------------------------------------------------ 收尾
 
 app.server.close()
@@ -388,6 +405,6 @@ if (failed > 0) {
   console.error(`\n${failed} 项不通过，${passed} 项通过`)
   process.exit(1)
 }
-console.log(`取消与取回检查通过：${passed} 项断言全部成立`)
+console.log(`去取消与取回检查通过：${passed} 项断言全部成立`)
 
 

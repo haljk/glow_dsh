@@ -274,24 +274,6 @@ class ModelClient(
         throw QueueRetriable("下载结果失败：${error.message}", error)
     }
 
-    /**
-     * Ask the queue to drop a task.
-     *
-     * @return true when the queue accepted it; false when the task already started
-     *   (HTTP 409) — the model cannot be interrupted, so "cancel" stops being
-     *   possible at that point.
-     */
-    fun cancelJob(remoteId: String): Boolean {
-        val request = Request.Builder()
-            .url("$endpoint/v1/images/jobs/$remoteId/cancel")
-            .post(EMPTY_BODY)
-            .build()
-        val response = callQueue(request)
-        if (response.code in 200..299) return true
-        if (response.code == 409) return false
-        throw QueueRejected(describeServiceError(response.body) ?: "取消时服务返回错误（代码 ${response.code}）")
-    }
-
     // ------------------------------------------------------------ queue glue
 
     private class Reply(val code: Int, val body: String, val retryAfterMs: Long?)
@@ -527,8 +509,6 @@ class ModelClient(
 
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
-        private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
-
 
         const val SUBMIT_TIMEOUT_SECONDS = 30L
         const val RESULT_TIMEOUT_SECONDS = 180L

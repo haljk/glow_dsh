@@ -448,14 +448,14 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Four end states, four different truths. "取消" and "放弃" must never be
-     * collapsed: the first one never ran, the second one ran and threw the
-     * result away because the user asked it to.
+     * Four end states, four different truths. `canceled` no longer occurs: the
+     * queues dropped cancellation and the panel has no cancel action. Old
+     * records may still carry it, so they read as simply ended.
      */
     const JOB_STATUS = {
       done: { word: '已完成', tone: 'ok' },
       failed: { word: '没成功', tone: 'bad' },
-      canceled: { word: '已取消（模型还没开始）', tone: '' },
+      canceled: { word: '已结束', tone: '' },
       // Still running on the service; this plugin just stopped watching.
       unretrieved: { word: '结果待取回', tone: 'warn' },
       // No longer produced, but records written by older versions still say it.
@@ -1992,7 +1992,7 @@ cursor: pointer; font: inherit; font-size: 13px;
         // a moment: one at a time, and the button says so while it runs.
         const [reuseBusy, setReuseBusy] = React.useState(false)
         const reuseGuard = React.useRef(false)
-        const [cancelBusy, setCancelBusy] = React.useState('')
+        const [resumeBusy, setResumeBusy] = React.useState('')
         // 重试 and 填回面板 act on one failed record at a time: the row's own
         // button says it is working, and fetching the copies below takes a
         // moment, so a second click must not start a second round.
@@ -3892,7 +3892,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                 setToast({
                   id: Math.random().toString(36).slice(2),
                   kind: 'info',
-                  text: '有一条结果待取回：任务还在服务端，服务恢复后点「继续取回」',
+                  text: '有一条结果待取回：任务还在服务端，重新打开面板会自动再取一次，也可以点「继续取回」',
                 })
               }
               if (failure) {
@@ -3911,7 +3911,11 @@ cursor: pointer; font: inherit; font-size: 13px;
         React.useEffect(() => {
           refreshCaps()
           refreshHistory()
-          syncJobs()
+          // 重新打开面板时先按任务号补拉一次待取回任务，再读列表——
+          // 跟踪曾因网络/设备原因断掉的任务不再要求用户手动点「继续取回」。
+          call('/jobs/refresh', { method: 'POST' })
+            .catch(() => {})
+            .finally(() => syncJobs())
           loadFavorites()
           loadSettings()
         }, [refreshCaps, refreshHistory, syncJobs, loadFavorites, loadSettings])
@@ -4433,30 +4437,10 @@ cursor: pointer; font: inherit; font-size: 13px;
           return Math.trunc(value)
         }
 
-        async function cancelJob(id) {
-          if (cancelBusy) return
-          setCancelBusy(id)
-          try {
-            // A started job answers 200 with canceled:false: the service cannot
-            // stop the model, so only our waiting ends. The image is still saved.
-            const res = await call('/jobs/cancel', { method: 'POST', body: { id } })
-            notify(
-              res && res.canceled === false
-                ? res.reason || '已经开跑，停不下来；跑完会照常存进作品'
-                : '已取消，这个任务不会再有结果',
-            )
-            syncJobs()
-          } catch (err) {
-            failToast(err.message)
-          } finally {
-            setCancelBusy('')
-          }
-        }
-
         /** Ask the service again about a task whose result stayed behind. */
         async function resumeJob(id) {
-          if (cancelBusy) return
-          setCancelBusy(id)
+          if (resumeBusy) return
+          setResumeBusy(id)
           try {
             await call('/jobs/resume', { method: 'POST', body: { id } })
             notify('正在继续取回，结果跑完就会存进作品')
@@ -4464,7 +4448,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           } catch (err) {
             failToast(err.message)
           } finally {
-            setCancelBusy('')
+            setResumeBusy('')
           }
         }
 
@@ -6358,7 +6342,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           )
         }
 
-        // ---- 任务区：进行中（进度 / 排队 / 取消）+ 最近记录（跨重启仍在）
+        // ---- 任务区：进行中（进度 / 排队）+ 最近记录（跨重启仍在）
         // Three rows is about what fits above the fold; the rest is one click away.
         const ACTIVE_PREVIEW = 3
         // 最近记录先铺 12 行；记录多一点时，剩下的用「展开另外 N 条」读出来，
@@ -6417,13 +6401,10 @@ cursor: pointer; font: inherit; font-size: 13px;
                         : percent === null
                           // 没有百分比就把"它确实在动"的证据换成用时与位次。
                           ? ('正在做' + (waitingOn ? ' · ' + waitingOn : '')) +
-                            (eta > 0 ? ' · 大约还要 ' + formatDuration(eta) : '') +
-                            (job.stoppedWaiting ? ' · 跑完照常存进作品' : '')
+                            (eta > 0 ? ' · 大约还要 ' + formatDuration(eta) : '')
                           : '正在做' +
                             (percent > 0 ? ' · ' + percent + '%' : '') +
-                            (eta > 0 ? ' · 大约还要 ' + formatDuration(eta) : '') +
-                            // The wait was cancelled but the model keeps working.
-                            (job.stoppedWaiting ? ' · 跑完照常存进作品' : ''),
+                            (eta > 0 ? ' · 大约还要 ' + formatDuration(eta) : ''),
                     ),
                     h(
                       'div',
@@ -6443,17 +6424,6 @@ cursor: pointer; font: inherit; font-size: 13px;
                           ? '生成进度（这个服务不报百分比）' + (waitingOn ? '：' + waitingOn : '')
                           : '生成进度 ' + percent + '%',
                     }),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button', className: 'mw-btn tiny', disabled: cancelBusy === job.id,
-                      title: queued
-                        ? '现在取消，这个任务不会开始'
-                        : '已经开跑了：只能不在这儿等，图跑完会照常存进作品',
-                      onClick: () => cancelJob(job.id),
-                    },
-                    cancelBusy === job.id ? '处理中…' : queued ? '取消' : '不等了',
                   ),
                 )
               }),
@@ -6490,9 +6460,9 @@ cursor: pointer; font: inherit; font-size: 13px;
                 const status = jobStatusOf(job)
                 const stamp = shortTime(job.finishedAt || job.createdAt)
                 const reason = job.error || (job.status === 'canceled'
-                  ? '还没轮到它就被取消了'
+                  ? '这条旧任务已经结束，没有可取的图'
                   : job.status === 'unretrieved'
-                    ? '任务还在服务端，只是暂时连不上；恢复后点「继续取回」'
+                    ? '任务还在服务端，只是暂时连不上；重新打开面板会自动再取一次，也可以点「继续取回」'
                     : '')
                 const items = Array.isArray(job.items) ? job.items : []
                 const canResume = (job.resumable || job.status === 'unretrieved') && job.remoteId
@@ -8599,7 +8569,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                 'notice.failedTitle': '这次没成功',
                 'notice.failedPlain': '没有给出原因，换个描述再试一次',
                 'notice.unretrievedTitle': '结果待取回',
-                'notice.unretrievedBody': '任务还在服务端，连上后点「继续取回」',
+                'notice.unretrievedBody': '任务还在服务端，重新打开面板会自动再取一次，也可以点「继续取回」',
                 'notice.view': '查看',
                 'notice.close': '关闭这条通知',
               },
@@ -8610,6 +8580,8 @@ cursor: pointer; font: inherit; font-size: 13px;
         const watch = createJobWatch()
         ctx.effect(() => {
           watch.start()
+          // 插件随客户端重新加载时也补拉一次：面板没开时任务可能已经追丢了。
+          void call('/jobs/refresh', { method: 'POST' }).catch(() => {})
           return () => watch.stop()
         }, 'glow: job watch')
 

@@ -11,12 +11,11 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * The queue contract: submit, poll, fetch, cancel.
+ * The queue contract: submit, poll, fetch.
  *
  * Everything here is a rule the cutover note states explicitly, so each test names
  * the promise it holds: the submit answers 202 with an id, a 429 carries its own
- * back-off, a failed task carries the model's own error, and only a queued task can
- * be cancelled.
+ * back-off, and a failed task carries the model's own error.
  */
 class QueueClientTest {
 
@@ -212,22 +211,21 @@ class QueueClientTest {
     }
 
     @Test
-    fun `cancelling a queued task is accepted`() {
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"canceled"}"""))
-
-        assertTrue(client.cancelJob("j1"))
-        val request = server.takeRequest()
-        assertEquals("POST", request.method)
-        assertEquals("/v1/images/jobs/j1/cancel", request.path)
+    fun `the client has no cancel call any more`() {
+        val cancelMembers = ModelClient::class.java.methods
+            .filter { it.name.contains("cancel", ignoreCase = true) }
+            .map { it.name }
+        assertTrue("the phone must never ask the queue to drop a task: $cancelMembers", cancelMembers.isEmpty())
     }
 
     @Test
-    fun `cancelling a running task is refused with 409`() {
-        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"任务已经开始"}"""))
+    fun `a cancelled status is still recognised as terminal without offering a cancel call`() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"j1","status":"canceled"}"""))
 
-        // false, not an exception: the caller needs to know "you are too late",
-        // which is a normal answer, not a failure.
-        assertTrue(!client.cancelJob("j1"))
+        val state = client.jobState("j1")
+
+        assertTrue(state.isTerminal)
+        assertEquals(QueueState.STATUS_CANCELED, state.status)
     }
 
     @Test

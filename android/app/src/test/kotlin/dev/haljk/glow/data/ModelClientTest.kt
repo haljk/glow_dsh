@@ -291,7 +291,7 @@ class ModelClientTest {
     @Test
     fun `every call about a task goes to the address recorded on it`() {
         // The settings have since been switched to another service (here: a dead port). The
-        // job carries the queue it was submitted to, and that is where status, cancel and the
+        // job carries the queue it was submitted to, and that is where status and the
         // download must go — otherwise a task id is asked of a queue that never issued it.
         val switched = settings.copy(
             imageProvider = ImageProvider.QWEN,
@@ -308,9 +308,5 @@ class ModelClientTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"j1","status":"queued"}"""))
         pinned.jobState("j1")
         assertEquals("/v1/images/jobs/j1", server.takeRequest().path)
-
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"canceled"}"""))
-        assertTrue(pinned.cancelJob("j1"))
-        assertEquals("/v1/images/jobs/j1/cancel", server.takeRequest().path)
     }
 }
