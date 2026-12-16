@@ -96,7 +96,6 @@ import dev.haljk.glow.core.Density
 import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.GalleryItem
 import dev.haljk.glow.data.JobRegistry
-import dev.haljk.glow.data.ResultScenario
 import dev.haljk.glow.ui.theme.GlowColors
 import dev.haljk.glow.ui.theme.glow
 import kotlinx.coroutines.launch
@@ -120,12 +119,6 @@ private val SubbarTitleStyle = TextStyle(
 private val BodySentenceStyle = TextStyle(
     fontSize = 16.sp,
     lineHeight = 26.sp,
-)
-
-private val ResultDescStyle = TextStyle(
-    fontSize = 17.sp,
-    lineHeight = 25.sp,
-    fontWeight = FontWeight.Medium,
 )
 
 /** Bottom tab bar (创作 / 作品 / 任务), shown on the three top-level pages. */
@@ -244,28 +237,6 @@ private fun GoldButton(
         modifier = modifier.fillMaxWidth().heightIn(min = 56.dp),
     ) {
         Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun SecondaryPill(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-        )
     }
 }
 
@@ -1557,170 +1528,5 @@ private fun ShelfTab(
             color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
             else MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-}
-
-/**
- * 结果：提交完成后的落地页。
- *
- * One big picture, one sentence, one primary 「存到相册」, plus the two things a person
- * actually does next (改/写 一张 or 看大图/对比). Tasks, archive and delete stay out of the
- * way — those live on their own pages.
- */
-@Composable
-internal fun ResultScreen(
-    vm: GlowViewModel,
-    name: String,
-    onBack: () -> Unit,
-    onOpenLibrary: () -> Unit,
-    onEditAgain: () -> Unit,
-    onWriteAgain: () -> Unit,
-) {
-    val item = vm.itemByName(name)
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val requestWrite = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && item != null) {
-            scope.launch { export(context, vm.fileOf(item), vm::post) }
-        } else if (!granted) {
-            vm.post("没有存储权限，无法存到相册")
-        }
-    }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
-    ) {
-        FlowTopBar(title = "结果", onBack = onBack) {
-            IconButton(onClick = onOpenLibrary, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    Icons.Filled.List,
-                    contentDescription = "全部作品",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-        if (item == null) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    "这张图还没出现在列表里，去「作品」里看一眼。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp).navigationBarsPadding(),
-            ) {
-                GoldButton(label = "去作品", onClick = onOpenLibrary)
-            }
-        } else {
-            val isEdit = item.isEdit || item.scenario == ResultScenario.RETOUCH
-            val bitmap = rememberFileBitmap(vm.fileOf(item), targetPx = 1600)
-            val ratio = item.ratio.takeIf { it > 0f } ?: 1f
-            Column(
-                Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp),
-            ) {
-                Spacer(Modifier.height(4.dp))
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(ratio.coerceIn(0.78f, 1.55f))
-                        .clip(RoundedCornerShape(28.dp)),
-                ) {
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = "生成结果",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    item.note.ifBlank { item.prompt }.ifBlank { "（没有描述）" },
-                    style = ResultDescStyle,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(6.dp))
-                val size = shownSize(item.actualSize, item.width, item.height)
-                val elapsed = item.elapsedLabel()
-                Text(
-                    listOfNotNull(
-                        providerShortLabel(item.provider),
-                        size.takeIf { it.isNotEmpty() },
-                        elapsed.takeIf { it.isNotEmpty() }?.let { "用时 $it" },
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (isEdit) {
-                        SecondaryPill(
-                            label = "再改一张",
-                            onClick = {
-                                vm.continueEditing(item)
-                                onEditAgain()
-                            },
-                        )
-                        val hasOriginal = vm.originalOf(item) != null
-                        QuietLink(
-                            if (hasOriginal) "看原图对比" else "看这张大图",
-                            onClick = {
-                                vm.openInSideBySide = hasOriginal
-                                vm.viewing = item
-                            },
-                        )
-                    } else {
-                        SecondaryPill(
-                            label = "再写一张",
-                            onClick = {
-                                vm.scenario = Scenario.TEXT
-                                onWriteAgain()
-                            },
-                        )
-                        QuietLink(
-                            "看这张大图",
-                            onClick = {
-                                vm.openInSideBySide = false
-                                vm.viewing = item
-                            },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 6.dp, bottom = 10.dp)
-                    .navigationBarsPadding(),
-            ) {
-                GoldButton(
-                    label = "存到相册",
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            scope.launch { export(context, vm.fileOf(item), vm::post) }
-                        } else {
-                            requestWrite.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                        }
-                    },
-                )
-            }
-        }
     }
 }

@@ -693,6 +693,60 @@ Step '任务进行中仍可继续创作（假队列，前台切回后不锁页�
     Write-Host "   假队列收到 $count 个任务；前台切回后仍可编辑并提交下一张（$($extra.text)）"
 }
 
+Step '任务完成后不进结果页，结果只在作品详情查看' {
+    # 依赖第 14 步起的假队列与 adb reverse（脚本退出时才清理）。等两个任务都跑完。
+    if (-not $script:stubProc -or $script:stubBase -eq '') { throw '假队列没在跑（本步依赖第 14 步）' }
+    $deadline = (Get-Date).AddSeconds(80)
+    $allDone = $false
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $stubState = Get-StubState
+            $stubJobs = @($stubState.jobs)
+            $unfinished = @($stubJobs | Where-Object { $_.status -ne 'succeeded' }).Count
+            if ($stubJobs.Count -ge 2 -and $unfinished -eq 0) { $allDone = $true; break }
+        } catch { }
+        Start-Sleep -Milliseconds 1000
+    }
+    if (-not $allDone) { throw '假队列 80 秒内没有把两个任务都跑完' }
+    Start-Sleep -Seconds 6
+    $afterDone = Get-Ui
+    if (-not (Find-Node $afterDone '阁楼')) { throw '任务完成后没有停留在创作首页（可能仍在自动进结果页）' }
+    if (Find-Node $afterDone '存到相册') { throw '任务完成后出现了旧“结果”页（存到相册），应只在作品详情里' }
+    if (Find-Node $afterDone '再写一张') { throw '任务完成后出现了旧“结果”页的“再写一张”' }
+    if (Find-Node $afterDone '再改一张') { throw '任务完成后出现了旧“结果”页的“再改一张”' }
+    # 从任务页点已完成任务的「查看」，应打开唯一的作品详情（查看/对比）页
+    Tap-Node (Find-Node $afterDone '任务')
+    Start-Sleep -Seconds 2
+    $jobsUi = Get-Ui
+    Require-Texts $jobsUi '任务页（完成后）' @('任务', '已完成')
+    $view = Find-Node $jobsUi '查看'
+    if (-not $view) { throw '任务页找不到已完成任务的「查看」' }
+    Tap-Node $view
+    Start-Sleep -Seconds 2
+    $detail = Get-Ui
+    Require-Texts $detail '作品详情（唯一结果页）' @('按这张重做', '继续改这张', '存到相册')
+    foreach ($oldAction in @('再改一张', '再写一张', '看原图对比', '看这张大图')) {
+        if (Find-Node $detail $oldAction) { throw "作品详情里还残留旧结果页按钮：$oldAction" }
+    }
+    Shot '13-result-only-in-detail'
+    # 回到作品页，点刚生成的那张：同样只能进作品详情（查看/对比）页，不出现旧结果页
+    Back-Key
+    Start-Sleep -Seconds 1
+    Tap-Node (Find-Node (Get-Ui) '作品')
+    Start-Sleep -Seconds 2
+    $libUi = Get-Ui
+    Require-Texts $libUi '作品页（新结果）' @('作品', '已归档 0')
+    $card = Find-Desc $libUi 'firstnext'
+    if (-not $card) { throw '作品页找不到刚生成的第二张结果（firstnext）' }
+    Tap-Node $card
+    Start-Sleep -Seconds 2
+    $worksDetail = Get-Ui
+    Require-Texts $worksDetail '作品页打开的作品详情' @('按这张重做', '继续改这张', '存到相册')
+    if (Find-Node $worksDetail '再改一张') { throw '作品详情里出现旧结果页的「再改一张」' }
+    Shot '13b-works-detail'
+    Write-Host '   两个任务已完成：停留在首页，无结果页；任务「查看」与作品点开都进入作品详情页（查看/对比）'
+}
+
 # ---------------------------------------------------------------------------
 
 if ($script:stubReverse) {

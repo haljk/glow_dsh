@@ -125,7 +125,7 @@ import dev.haljk.glow.ui.theme.glow
  * library, task list, settings and viewer keep their own layouts and the shared rules.
  */
 internal enum class RootScreen {
-    CREATE, TEXT, TEMPLATE, STYLE, OUTPUT, INSTRUCTION, RESULT,
+    CREATE, TEXT, TEMPLATE, STYLE, OUTPUT, INSTRUCTION,
     FAVORITE_SAVE, MORE, FAVORITES, LIBRARY, JOBS, SETTINGS,
 }
 
@@ -137,7 +137,6 @@ fun GlowApp(vm: GlowViewModel) {
     val scope = rememberCoroutineScope()
 
     // ---- cross-page state: where a subpage returns to, what the result shows, the shelf
-    var resultName by remember { mutableStateOf<String?>(null) }
     var favoritesMode by remember { mutableStateOf(Favorite.MODE_EDIT) }
     var favoritesFrom by remember { mutableStateOf(RootScreen.CREATE) }
     var moreFrom by remember { mutableStateOf(RootScreen.CREATE) }
@@ -184,17 +183,12 @@ fun GlowApp(vm: GlowViewModel) {
     // they had just finished: only a job that ends after we started watching counts.
     val seeded = remember { mutableStateOf(false) }
     val handledJobIds = remember { mutableSetOf<String>() }
-    // The page no longer locks while a job runs, so a finished job must not assume the
-    // user is still waiting on it: remember the draft each newly queued job was sent
-    // from, and only auto-open a result while that same draft is still on screen and
-    // nothing else is running. Otherwise the user is composing the next picture.
+    // 结果页已去掉：结果只进「作品」，在作品里打开作品详情（查看页）。这里仅记录最近一次
+    // 提交的草稿，供失败弹条的「重试」判断是否还是同一张草稿，不再自动跳任何结果页。
     val watchedJobIds = remember { mutableSetOf<String>() }
     var draftAtLastSubmit by remember { mutableStateOf(vm.draftFingerprint()) }
     var lastQueuedJobId by remember { mutableStateOf<String?>(null) }
 
-    // A finished job opens its result on the creation pages only while the user is still
-    // waiting on the draft it was queued from; while composing the next picture (or while
-    // another job is still running) it only lands in 作品/任务 and the page stays put.
     LaunchedEffect(jobs) {
         if (!seeded.value) {
             seeded.value = true
@@ -215,19 +209,11 @@ fun GlowApp(vm: GlowViewModel) {
         if (ended.isEmpty()) return@LaunchedEffect
         vm.onJobFinished()
         ended.forEach { snapshot -> handledJobIds.add(snapshot.id) }
-        val activeLeft = jobs.any { it.isActive }
-        val waitingOnSameDraft = vm.draftFingerprint() == draftAtLastSubmit
+        // 不再有结果页：不切页、不打开任何结果页；结果只在「作品」里打开作品详情。
+        // 用户正好在创作页时只提醒一句，免得以为任务没完成。
         val onCreationPage = screenNow == RootScreen.CREATE || screenNow == RootScreen.TEXT
-        val lastDone = ended.lastOrNull { it.stage == JobRegistry.Stage.DONE }
-        if (lastDone != null && onCreationPage) {
-            val names = runCatching { vm.taskStore.find(lastDone.id)?.resultNames }.getOrNull().orEmpty()
-            val name = names.firstOrNull()
-            if (name != null && !activeLeft && waitingOnSameDraft) {
-                resultName = name
-                screen = RootScreen.RESULT
-            } else {
-                vm.post(if (name != null) "刚才那张已经好了，在「作品」里等你" else "结果已经出来了，去「作品」里看")
-            }
+        if (onCreationPage && ended.any { it.stage == JobRegistry.Stage.DONE }) {
+            vm.post("刚才那张已经好了，在「作品」里等你")
         }
         ended.filter { it.stage == JobRegistry.Stage.FAILED }.forEach { snapshot ->
             val reason = snapshot.message.takeIf { it.isNotBlank() } ?: "这次没生成成功"
@@ -378,18 +364,6 @@ fun GlowApp(vm: GlowViewModel) {
             RootScreen.INSTRUCTION -> {
                 BackHandler { screen = instrFrom }
                 InstructionScreen(vm = vm, onBack = { screen = instrFrom })
-            }
-
-            RootScreen.RESULT -> {
-                BackHandler { screen = RootScreen.CREATE }
-                ResultScreen(
-                    vm = vm,
-                    name = resultName.orEmpty(),
-                    onBack = { screen = RootScreen.CREATE },
-                    onOpenLibrary = { screen = RootScreen.LIBRARY },
-                    onEditAgain = { screen = RootScreen.CREATE },
-                    onWriteAgain = { screen = RootScreen.TEXT },
-                )
             }
 
             RootScreen.FAVORITE_SAVE -> {

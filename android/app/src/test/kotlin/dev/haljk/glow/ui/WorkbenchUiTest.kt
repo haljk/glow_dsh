@@ -291,7 +291,7 @@ class WorkbenchUiTest {
     }
 
     @Test
-    fun `a finished job opens its result on the creation page`() {
+    fun `a finished job stays on the page and leaves the result to the works detail`() {
         val item = saveResult("done-text")
         val vm = model()
         compose.setContent { GlowTheme { GlowApp(vm) } }
@@ -302,23 +302,28 @@ class WorkbenchUiTest {
         JobRegistry.finish("t-done", 1, listOf(item.name))
         compose.waitForIdle()
 
-        compose.onNodeWithText("结果").assertExists()
-        compose.onNodeWithText("傍晚的湖面木船").assertExists()
-        compose.onNodeWithText("H3 · 1536×1024 · 用时 20 秒").assertExists()
-        compose.onNodeWithText("存到相册").assertExists()
-        compose.onNodeWithText("再写一张").assertExists()
-        compose.onNodeWithText("看这张大图").assertExists()
-        // The result page is for the picture, not for managing the library.
-        compose.onNodeWithText("删除").assertDoesNotExist()
-        compose.onNodeWithText("归档").assertDoesNotExist()
+        // 独立「结果」页已去掉：任务完成后不切页，也不出现旧结果页的按钮。
+        compose.onNodeWithText("阁楼").assertExists()
+        compose.onNodeWithText("开始修图").assertExists()
+        compose.onNodeWithText("结果").assertDoesNotExist()
+        compose.onNodeWithText("存到相册").assertDoesNotExist()
+        compose.onNodeWithText("再改一张").assertDoesNotExist()
+        compose.onNodeWithText("再写一张").assertDoesNotExist()
+        compose.onNodeWithText("看这张大图").assertDoesNotExist()
 
-        compose.onNodeWithText("再写一张").performClick()
+        // 结果只在「作品」里打开作品详情（唯一的查看页）。
+        vm.openResult(item.name)
         compose.waitForIdle()
-        compose.onNodeWithText("写一句话出图").assertExists()
+        compose.onNodeWithText("按这张重做").assertExists()
+        compose.onNodeWithText("继续改这张").assertExists()
+        compose.onNodeWithText("归档").assertExists()
+        compose.onNodeWithText("删除").assertExists()
+        compose.onNodeWithText("再改一张").assertDoesNotExist()
+        compose.onNodeWithText("再写一张").assertDoesNotExist()
     }
 
     @Test
-    fun `an edit result offers 再改一张 and the original comparison`() {
+    fun `an edit result opens in the works detail with the original and compare controls`() {
         val item = saveResult(
             "done-edit",
             note = "把城市天际线换成碧绿海滩",
@@ -331,19 +336,26 @@ class WorkbenchUiTest {
         compose.setContent { GlowTheme { GlowApp(vm) } }
         compose.waitForIdle()
 
-        JobRegistry.start("t-edit", "精修 · 1 张", 1)
-        JobRegistry.submitted("t-edit", "job-edit")
-        JobRegistry.finish("t-edit", 1, listOf(item.name))
+        vm.openResult(item.name)
         compose.waitForIdle()
 
-        compose.onNodeWithText("结果").assertExists()
-        compose.onNodeWithText("再改一张").assertExists()
-        compose.onNodeWithText("看原图对比").assertExists()
+        // 保留的「作品详情」页：原图/结果切换 + 切换/并排/滑动 + 作品操作。
+        compose.onAllNodesWithText("原图").onFirst().assertExists()
+        compose.onAllNodesWithText("结果").onFirst().assertExists()
+        listOf("切换", "并排", "滑动").forEach { compose.onNodeWithText(it).assertExists() }
+        compose.onNodeWithText("按这张重做").assertExists()
+        compose.onNodeWithText("继续改这张").assertExists()
+        compose.onNodeWithText("存到相册").assertExists()
+        compose.onNodeWithText("归档").assertExists()
+        compose.onNodeWithText("删除").assertExists()
+        // 被删掉的「结果」页上的两个动作不再出现。
+        compose.onNodeWithText("再改一张").assertDoesNotExist()
+        compose.onNodeWithText("看原图对比").assertDoesNotExist()
 
-        compose.onNodeWithText("再改一张").performClick()
+        compose.onNodeWithText("继续改这张").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("开始修图").assertExists()
-        assertTrue("继续改 puts the result back on the photo home", vm.refs.isNotEmpty())
+        assertTrue("继续改这张 puts the result back on the photo home", vm.refs.isNotEmpty())
     }
 
     @Test
