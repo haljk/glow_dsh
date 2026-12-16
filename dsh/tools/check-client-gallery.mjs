@@ -19,6 +19,8 @@
  *      没有原图时那组按钮不出现，换成一句说明。
  *   H. 右轨：垂直居中（top 50% + translateY(-50%)）、高度封顶、内部滚动，
  *      页码在最上面且完整可读、随翻页更新，窄屏也不藏。
+ *   I. 两张已完成作品对比：我的作品与归档箱都能进入对比选择、最多两张并显示顺序、
+ *      跨页签保留选择、开始对比后并排 / 滑动复用同一套逻辑（缩放同步、分界线、关闭复位）。
  *
  *   node tools/check-client-gallery.mjs
  *
@@ -1016,6 +1018,61 @@ check(
   JSON.stringify(railButton(tree, '按实际像素看') && railButton(tree, '按实际像素看').props.disabled),
 )
 
+// 并排放大（用户反馈：放大曾把整栏画框一起放大，结果压到左边原图）：
+// 画幅大小不变，照片在各自栏内放大并被裁边；两栏同一倍率、同一平移量，看的是同一处。
+const sidePlus = findAll(
+  viewerRail(tree),
+  (node) => node.type === 'button' && node.props['aria-label'] === '放大',
+)[0]
+check('并排状态有放大按钮可用', Boolean(sidePlus) && sidePlus.props.disabled !== true)
+if (sidePlus) sidePlus.props.onClick()
+tree = paint()
+const sideColsZoomed = cmpColsOf(tree)
+const sideFrames = sideColsZoomed.map((col) => findByClass(col, 'mw-zoom')[0])
+const sideImgsZoomed = sideColsZoomed.map((col) => findAll(col, (node) => node.type === 'img')[0])
+check(
+  '并排放大：栏框本身不再带缩放/平移变换（左右画幅大小不变）',
+  sideFrames.length === 2 &&
+    sideFrames.every(
+      (node) => Boolean(node) && !(node.props.style && /scale|translate/.test(String(node.props.style.transform || ''))),
+    ),
+  JSON.stringify(sideFrames.map((node) => node && node.props.style)),
+)
+check(
+  '并排放大：放大落在照片上，两栏同一倍率（同一处同步放大）',
+  sideImgsZoomed.length === 2 &&
+    sideImgsZoomed.every((node) =>
+      /translate\(0px, 0px\) scale\(1\.25\)/.test(String((node && node.props.style && node.props.style.transform) || '')),
+    ) &&
+    sideImgsZoomed[0].props.style.transform === sideImgsZoomed[1].props.style.transform,
+  JSON.stringify(sideImgsZoomed.map((node) => node && node.props.style)),
+)
+const sideZoomCss = cssBody('.mw-cmpcol .mw-zoom')
+check(
+  '并排放大：每栏是一扇固定大小的窗，放大的照片裁在栏内（不侵占隔壁栏）',
+  /overflow:\s*hidden/.test(sideZoomCss),
+  sideZoomCss,
+)
+const sideStage = findByClass(tree, 'mw-stage')[0]
+sideStage.props.onPointerDown({
+  button: 0, pointerId: 7, clientX: 100, clientY: 100,
+  currentTarget: { setPointerCapture() {} },
+})
+sideStage.props.onPointerMove({ pointerId: 7, clientX: 130, clientY: 108 })
+tree = paint()
+const sideImgsPanned = cmpColsOf(tree).map((col) => findAll(col, (node) => node.type === 'img')[0])
+check(
+  '并排放大后拖动：两栏照片一起平移同一距离（同一处同步看）',
+  sideImgsPanned.length === 2 &&
+    sideImgsPanned.every((node) =>
+      /translate\(30px, 8px\) scale\(1\.25\)/.test(String((node.props.style || {}).transform || '')),
+    ) &&
+    sideImgsPanned[0].props.style.transform === sideImgsPanned[1].props.style.transform,
+  JSON.stringify(sideImgsPanned.map((node) => node && node.props.style)),
+)
+findByClass(tree, 'mw-stage')[0].props.onPointerUp({ pointerId: 7, clientX: 130, clientY: 108 })
+tree = paint()
+
 // 滑动对比：分界线、同一矩形、方向键微调
 modeButtonOf(tree, '滑动对比').props.onClick()
 tree = paint()
@@ -1134,6 +1191,59 @@ check(
   modeGroupOf(tree) ? textOf(modeGroupOf(tree)) : 'no group',
 )
 
+// 从「只看结果」带着 1:1 切回并排：进对比时要把 1:1 状态关掉。
+// 否则滚轮、缩放按钮与拖动都被旧状态挡住，键盘却还能放大（并排的缩放会一半失灵）。
+modeButtonOf(tree, '只看结果').props.onClick()
+tree = paint()
+railButton(tree, '按实际像素看').props.onClick()
+tree = paint()
+modeButtonOf(tree, '并排对比').props.onClick()
+tree = paint()
+const plusAfterActual = findAll(
+  viewerRail(tree),
+  (node) => node.type === 'button' && node.props['aria-label'] === '放大',
+)[0]
+check(
+  '从只看结果带 1:1 切回并排：退出按实际像素看（按钮文字回到「按实际像素看」）',
+  Boolean(findByClass(tree, 'mw-cmprow')[0]) && cmpColsOf(tree).length >= 2 &&
+    Boolean(railButton(tree, '按实际像素看')) &&
+    !Boolean(railButton(tree, '适应屏幕')),
+  JSON.stringify({ actualPixel: Boolean(railButton(tree, '按实际像素看')), fit: Boolean(railButton(tree, '适应屏幕')) }),
+)
+check(
+  '从只看结果带 1:1 切回并排：缩放按钮可用（不被旧的 1:1 状态禁用）',
+  Boolean(plusAfterActual) && plusAfterActual.props.disabled !== true &&
+    Boolean(railButton(tree, '按实际像素看')) && railButton(tree, '按实际像素看').props.disabled === true,
+  JSON.stringify({ plus: plusAfterActual && plusAfterActual.props.disabled }),
+)
+
+// 无原图那张被迫只看结果、开了 1:1，翻回有原图那张自动恢复并排时同样要关掉 1:1
+stripThumbs(tree)[2].props.onClick()
+tree = paint()
+const actualOnForcedSingle = railButton(tree, '按实际像素看')
+if (actualOnForcedSingle) actualOnForcedSingle.props.onClick()
+tree = paint()
+stripThumbs(tree)[1].props.onClick()
+tree = paint()
+const plusAfterRestore = findAll(
+  viewerRail(tree),
+  (node) => node.type === 'button' && node.props['aria-label'] === '放大',
+)[0]
+check(
+  '翻回有原图自动恢复并排：退出 1:1（按钮文字回到「按实际像素看」）',
+  Boolean(findByClass(tree, 'mw-cmprow')[0]) && cmpColsOf(tree).length >= 2 &&
+    Boolean(railButton(tree, '按实际像素看')) &&
+    !Boolean(railButton(tree, '适应屏幕')),
+  JSON.stringify({ actualPixel: Boolean(railButton(tree, '按实际像素看')), fit: Boolean(railButton(tree, '适应屏幕')) }),
+)
+check(
+  '翻回有原图自动恢复并排：缩放按钮可用且从 100% 起步',
+  Boolean(plusAfterRestore) && plusAfterRestore.props.disabled !== true &&
+    Boolean(railButton(tree, '按实际像素看')) && railButton(tree, '按实际像素看').props.disabled === true &&
+    textOf(viewerRail(tree)).includes('100%'),
+  plusAfterRestore ? textOf(viewerRail(tree)) : 'no zoom button',
+)
+
 // =========== H. 右轨：垂直居中、高度封顶、页码在最上面且完整可读
 
 stripThumbs(tree)[1].props.onClick()
@@ -1202,6 +1312,302 @@ check(
   textOf(viewerRail(tree).props.children[0]).includes('第 1 / 3 张'),
   textOf(viewerRail(tree).props.children[0]),
 )
+
+// =========== I. 两张已完成作品对比：作品集与归档箱都能选两张，沿用并排 / 滑动对比
+
+function pairBarOf(t) {
+  return findAll(
+    t,
+    (node) =>
+      String(node.props.className || '').split(/\s+/).includes('mw-batchbar') &&
+      node.props['aria-label'] === '对比两张作品',
+  )[0]
+}
+
+function pairEntryOf(t) {
+  return findAll(t, (node) => node.type === 'button' && textOf(node) === '对比两张')[0]
+}
+
+function buttonInNode(root, label) {
+  return findAll(root, (node) => node.type === 'button' && textOf(node) === label)[0]
+}
+
+function pairChecksOf(t) {
+  return cardList(t).map((card) => findAll(card, (node) => node.props.role === 'checkbox')[0])
+}
+
+// 两张作品对比的下沿要带模型标签与完整生成时间；给 I 节单独的合成记录（不改公共夹具）。
+const pairWorks = WORK_ITEMS.map((item, index) => ({
+  ...item,
+  provider: index === 0 ? 'qwen' : 'h3',
+  providerLabel: index === 0 ? 'Qwen-Image-2.1' : 'H3-Image',
+  createdAt: new Date(2026, 11, 16, 13, 34, index).getTime(),
+}))
+const pairArchived = ARCHIVED_ITEMS.map((item, index) => ({
+  ...item,
+  provider: 'h3',
+  providerLabel: 'H3-Image',
+  createdAt: new Date(2026, 11, 16, 14, 5, index).getTime(),
+}))
+
+replies.archived = { status: 200, body: { items: pairArchived } }
+worksWith(pairWorks)
+tree = await mount()
+
+const worksPairEntry = pairEntryOf(tree)
+check('「我的作品」有「对比两张」入口', Boolean(worksPairEntry), textOf(tree).slice(0, 160))
+if (worksPairEntry) worksPairEntry.props.onClick()
+tree = paint()
+const pairBar0 = pairBarOf(tree)
+check(
+  '进入对比选择：作品集底部出现对比操作条，写「已选 0 / 2 张」，「开始对比」先禁用',
+  Boolean(pairBar0) && textOf(pairBar0).includes('已选 0 / 2 张') &&
+    Boolean(buttonInNode(pairBar0, '开始对比')) &&
+    buttonInNode(pairBar0, '开始对比').props.disabled === true,
+  pairBar0 ? textOf(pairBar0) : 'no bar',
+)
+const pairChecks0 = pairChecksOf(tree)
+check(
+  '对比选择态：每张卡片有「选中用于对比」勾选框（角色 checkbox）',
+  pairChecks0.length === WORK_ITEMS.length &&
+    pairChecks0.every((node) => Boolean(node) && node.props['aria-label'] === '选中这张用于对比'),
+  JSON.stringify(pairChecks0.map((node) => node && node.props['aria-label'])),
+)
+
+thumbButtons(tree)[0].props.onClick()
+tree = paint()
+thumbButtons(tree)[1].props.onClick()
+tree = paint()
+const pairBar2 = pairBarOf(tree)
+check(
+  '点两张作品：计数变成「已选 2 / 2 张」且「开始对比」可用',
+  Boolean(pairBar2) && textOf(pairBar2).includes('已选 2 / 2 张') &&
+    Boolean(buttonInNode(pairBar2, '开始对比')) &&
+    buttonInNode(pairBar2, '开始对比').props.disabled === false,
+  pairBar2 ? textOf(pairBar2) : 'no bar',
+)
+const pairChecks2 = pairChecksOf(tree)
+check(
+  '先选的标 1、后选的标 2（决定并排左右与滑动上下）',
+  Boolean(pairChecks2[0]) && textOf(pairChecks2[0]) === '1' && pairChecks2[0].props['aria-checked'] === true &&
+    Boolean(pairChecks2[1]) && textOf(pairChecks2[1]) === '2' && pairChecks2[1].props['aria-checked'] === true,
+  JSON.stringify(pairChecks2.map(textOf)),
+)
+thumbButtons(tree)[2].props.onClick()
+tree = paint()
+check(
+  '第三张不替换已选的两张：仍是 2 / 2，并提示一次只能对比两张',
+  Boolean(pairBarOf(tree)) && textOf(pairBarOf(tree)).includes('已选 2 / 2 张') &&
+    textOf(tree).includes('一次只能对比两张'),
+  textOf(tree).slice(-180),
+)
+
+buttonInNode(pairBarOf(tree), '开始对比').props.onClick()
+tree = paint()
+const pairModal = findByClass(tree, 'mw-pairviewer')[0]
+check(
+  '点「开始对比」打开两张作品对比弹层',
+  Boolean(pairModal) && pairModal.type === 'dialog' && Boolean(pairModal.props.ref) &&
+    String(pairModal.props['aria-label'] || '').includes('对比'),
+  JSON.stringify(pairModal && { label: pairModal.props['aria-label'], cls: pairModal.props.className }),
+)
+const pairSideCols = cmpColsOf(tree)
+const pairSideImgs = pairSideCols.map((col) => findAll(col, (node) => node.type === 'img')[0])
+check(
+  '两张作品对比默认并排：左栏是第 1 张、右栏是第 2 张',
+  pairSideCols.length === 2 && pairSideImgs.length === 2 &&
+    Boolean(pairSideImgs[0]) && pairSideImgs[0].props.src === WORK_ITEMS[0].fileUrl &&
+    Boolean(pairSideImgs[1]) && pairSideImgs[1].props.src === WORK_ITEMS[1].fileUrl,
+  JSON.stringify(pairSideImgs.map((node) => node && node.props.src)),
+)
+const pairCaptions = findAll(
+  viewerOf(tree),
+  (node) => String(node.props.className || '').split(/\s+/).includes('mw-cmpcap'),
+).map((node) => textOf(node))
+check(
+  '两张作品对比的说明带作品序号、模型标签与完整生成时间（如 作品 1 Qwen 2026-12-16 13:34:00）',
+  pairCaptions.length === 2 &&
+    pairCaptions[0] === '作品 1 Qwen 2026-12-16 13:34:00' &&
+    pairCaptions[1] === '作品 2 H3 2026-12-16 13:34:01',
+  JSON.stringify(pairCaptions),
+)
+check(
+  '两张作品对比的说明不出现「参考图」与「只看结果」',
+  !textOf(viewerOf(tree)).includes('参考图') && !textOf(viewerOf(tree)).includes('只看结果'),
+  textOf(viewerOf(tree)).slice(0, 200),
+)
+check(
+  '显示方式有并排与滑动两枚（并排默认选中）',
+  Boolean(modeButtonOf(tree, '并排对比')) && modeButtonOf(tree, '并排对比').props['aria-pressed'] === true &&
+    Boolean(modeButtonOf(tree, '滑动对比')) && modeButtonOf(tree, '滑动对比').props['aria-pressed'] === false &&
+    !modeButtonOf(tree, '只看结果'),
+  modeGroupOf(tree) ? textOf(modeGroupOf(tree)) : 'no group',
+)
+const pairPlus = findAll(
+  viewerRail(tree),
+  (node) => node.type === 'button' && node.props['aria-label'] === '放大',
+)[0]
+if (pairPlus) pairPlus.props.onClick()
+tree = paint()
+const pairImgsZoomed = cmpColsOf(tree).map((col) => findAll(col, (node) => node.type === 'img')[0])
+check(
+  '两张作品对比放大：两图同一倍率同步放大，栏框本身不带变换',
+  Boolean(pairPlus) && pairImgsZoomed.length === 2 &&
+    pairImgsZoomed.every((node) =>
+      /^translate\(0px, 0px\) scale\(1\.25\)$/.test(String((node.props.style || {}).transform || '')),
+    ) &&
+    pairImgsZoomed[0].props.style.transform === pairImgsZoomed[1].props.style.transform &&
+    cmpColsOf(tree).every((col) => {
+      const frame = findByClass(col, 'mw-zoom')[0]
+      return Boolean(frame) && !(frame.props.style && /scale|translate/.test(String(frame.props.style.transform || '')))
+    }),
+  JSON.stringify(pairImgsZoomed.map((node) => node && node.props.style)),
+)
+
+modeButtonOf(tree, '滑动对比').props.onClick()
+tree = paint()
+const pairWipeBox = wipeBoxOf(tree)
+const pairWipeLayers = pairWipeBox ? findAll(pairWipeBox, (node) => node.type === 'img') : []
+check(
+  '两张作品对比的滑动方式：沿用同一矩形，第 1 张在上层、第 2 张在下层',
+  Boolean(pairWipeBox) && pairWipeLayers.length === 2 &&
+    pairWipeLayers[0].props.src === WORK_ITEMS[1].fileUrl &&
+    pairWipeLayers[1].props.src === WORK_ITEMS[0].fileUrl,
+  JSON.stringify(pairWipeLayers.map((node) => node.props.src)),
+)
+check(
+  '切到滑动后选中态移到「滑动对比」，分界线位于 50%',
+  modeButtonOf(tree, '滑动对比').props['aria-pressed'] === true &&
+    Boolean(dividerOf(tree)) && dividerOf(tree).props['aria-valuenow'] === 50,
+  JSON.stringify(dividerOf(tree) && dividerOf(tree).props['aria-valuenow']),
+)
+pressWindowKey('ArrowLeft')
+tree = paint()
+check(
+  '两张作品对比里 ← 键只微调分界线（不翻页），到 46%',
+  Boolean(dividerOf(tree)) && dividerOf(tree).props['aria-valuenow'] === 46,
+  String(dividerOf(tree) && dividerOf(tree).props['aria-valuenow']),
+)
+pressWindowKey('ArrowRight')
+tree = paint()
+check(
+  '→ 键把分界线挪回来',
+  Boolean(dividerOf(tree)) && dividerOf(tree).props['aria-valuenow'] === 50,
+  String(dividerOf(tree) && dividerOf(tree).props['aria-valuenow']),
+)
+
+railButton(tree, '关闭').props.onClick()
+tree = paint()
+check(
+  '关闭两张作品对比后回到列表，并退出对比选择（操作条消失、勾选框消失）',
+  !findByClass(tree, 'mw-pairviewer')[0] && !pairBarOf(tree) &&
+    findAll(tree, (node) => node.props.role === 'checkbox').length === 0,
+  textOf(tree).slice(0, 120),
+)
+pairEntryOf(tree).props.onClick()
+tree = paint()
+check(
+  '再次进入对比选择时计数从 0 / 2 重新开始',
+  Boolean(pairBarOf(tree)) && textOf(pairBarOf(tree)).includes('已选 0 / 2 张'),
+  pairBarOf(tree) ? textOf(pairBarOf(tree)) : 'no bar',
+)
+buttonInNode(pairBarOf(tree), '取消').props.onClick()
+tree = paint()
+check('点「取消」退出对比选择', !pairBarOf(tree) && !pairEntryOf(tree).props['aria-pressed'])
+
+// 归档箱同样能选两张对比
+tabByText(tree, '归档箱（2）').props.onClick()
+await settle()
+tree = paint()
+const archivePairEntry = pairEntryOf(tree)
+check('归档箱也有「对比两张」入口', Boolean(archivePairEntry), textOf(tree).slice(0, 160))
+if (archivePairEntry) archivePairEntry.props.onClick()
+tree = paint()
+check(
+  '归档箱进入对比选择：操作条在归档栏出现',
+  Boolean(pairBarOf(tree)) && textOf(pairBarOf(tree)).includes('已选 0 / 2 张'),
+  pairBarOf(tree) ? textOf(pairBarOf(tree)) : 'no bar',
+)
+thumbButtons(tree)[0].props.onClick()
+tree = paint()
+thumbButtons(tree)[1].props.onClick()
+tree = paint()
+check(
+  '归档箱选中两张后可以开始对比',
+  Boolean(buttonInNode(pairBarOf(tree), '开始对比')) &&
+    buttonInNode(pairBarOf(tree), '开始对比').props.disabled === false,
+  pairBarOf(tree) ? textOf(pairBarOf(tree)) : 'no bar',
+)
+buttonInNode(pairBarOf(tree), '开始对比').props.onClick()
+tree = paint()
+const archivePairImgs = cmpColsOf(tree).map((col) => findAll(col, (node) => node.type === 'img')[0])
+check(
+  '归档箱的两张作品也按选择顺序并排对比',
+  cmpColsOf(tree).length === 2 &&
+    Boolean(archivePairImgs[0]) && archivePairImgs[0].props.src === ARCHIVED_ITEMS[0].fileUrl &&
+    Boolean(archivePairImgs[1]) && archivePairImgs[1].props.src === ARCHIVED_ITEMS[1].fileUrl,
+  JSON.stringify(archivePairImgs.map((node) => node && node.props.src)),
+)
+const archivePairCaptions = findAll(
+  viewerOf(tree),
+  (node) => String(node.props.className || '').split(/\s+/).includes('mw-cmpcap'),
+).map((node) => textOf(node))
+check(
+  '归档箱两张作品对比的说明同样带模型与生成时间',
+  archivePairCaptions.length === 2 &&
+    archivePairCaptions[0] === '作品 1 H3 2026-12-16 14:05:00' &&
+    archivePairCaptions[1] === '作品 2 H3 2026-12-16 14:05:01',
+  JSON.stringify(archivePairCaptions),
+)
+modeButtonOf(tree, '滑动对比').props.onClick()
+tree = paint()
+const archiveWipeBox = wipeBoxOf(tree)
+check(
+  '归档箱的两张作品也能切到滑动对比（仍是同一矩形、上层第 1 张）',
+  Boolean(archiveWipeBox) &&
+    findAll(archiveWipeBox, (node) => node.type === 'img').length === 2 &&
+    findAll(archiveWipeBox, (node) => node.type === 'img')[1].props.src === ARCHIVED_ITEMS[0].fileUrl,
+  archiveWipeBox ? String(textOf(viewerRail(tree))) : 'no wipe box',
+)
+railButton(tree, '关闭').props.onClick()
+tree = paint()
+
+// 跨页签选两张：作品集选一张、归档箱选一张也能对比（选择跨页签保留）
+tabByText(tree, '我的作品').props.onClick()
+await settle()
+tree = paint()
+pairEntryOf(tree).props.onClick()
+tree = paint()
+thumbButtons(tree)[0].props.onClick()
+tree = paint()
+tabByText(tree, '归档箱（2）').props.onClick()
+await settle()
+tree = paint()
+const crossBar1 = pairBarOf(tree)
+check(
+  '切到另一个页签后已选的那张仍保留（已选 1 / 2）',
+  Boolean(crossBar1) && textOf(crossBar1).includes('已选 1 / 2 张'),
+  crossBar1 ? textOf(crossBar1) : 'no bar',
+)
+thumbButtons(tree)[0].props.onClick()
+tree = paint()
+check(
+  '在归档箱里再选一张凑够 2 / 2',
+  Boolean(pairBarOf(tree)) && textOf(pairBarOf(tree)).includes('已选 2 / 2 张'),
+  pairBarOf(tree) ? textOf(pairBarOf(tree)) : 'no bar',
+)
+buttonInNode(pairBarOf(tree), '开始对比').props.onClick()
+tree = paint()
+const crossImgs = cmpColsOf(tree).map((col) => findAll(col, (node) => node.type === 'img')[0])
+check(
+  '跨页签的两张作品也能并排对比（左：作品集那张、右：归档箱那张）',
+  cmpColsOf(tree).length === 2 &&
+    Boolean(crossImgs[0]) && crossImgs[0].props.src === WORK_ITEMS[0].fileUrl &&
+    Boolean(crossImgs[1]) && crossImgs[1].props.src === ARCHIVED_ITEMS[0].fileUrl,
+  JSON.stringify(crossImgs.map((node) => node && node.props.src)),
+)
+railButton(tree, '关闭').props.onClick()
+tree = paint()
 
 if (failed === 0) console.log(`作品画廊检查通过：${passed} 项断言全部成立`)
 if (failed > 0) {

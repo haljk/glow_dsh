@@ -569,6 +569,31 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 完整日期时间：作品下沿标注模型与生成时间时用，如 2026-12-16 13:34:59。 */
+    function fullTimeText(stamp) {
+      const value = Number(stamp)
+      if (!value) return ''
+      try {
+        const date = new Date(value)
+        if (Number.isNaN(date.getTime())) return ''
+        const pad = (n) => String(n).padStart(2, '0')
+        return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+          ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds())
+      } catch {
+        return ''
+      }
+    }
+
+    /** 两张作品并排对比时每张下沿的说明：作品序号 + 模型标签 + 生成时间（有哪项写哪项）。 */
+    function pairCaptionOf(index, item) {
+      const parts = ['作品 ' + (index + 1)]
+      const tag = providerTagOf(item)
+      if (tag) parts.push(tag)
+      const stamp = fullTimeText(item && (item.createdAt || item.finishedAt))
+      if (stamp) parts.push(stamp)
+      return parts.join(' ')
+    }
+
     /** Bytes behind a data URL, without decoding it. */
     function dataUrlBytes(dataUrl) {
       const comma = String(dataUrl || '').indexOf(',')
@@ -1577,11 +1602,13 @@ cursor: pointer; font: inherit; font-size: 13px;
 /* 没有原图时替代对比按钮的那句话：说清楚为什么不能对比，而不是留个灰按钮。 */
 .mw-vnoRef { flex: none; font-size: 11px; line-height: 1.4; color: GrayText;
   text-align: center; overflow-wrap: break-word; }
-/* 并排对比：参考图与结果各占一列、等宽，图都 contain，谁也不会被裁。 */
+/* 并排对比：参考图与结果各占一列、等宽，图都 contain，谁也不会被裁。
+   放大/平移只作用在照片自己身上，栏框是一扇固定大小的窗：画幅不被撑大，
+   超出的部分裁在栏内，不会压到隔壁那一栏；两栏共用同一份变换，放大的是同一处。 */
 .mw-cmprow { display: flex; gap: 12px; width: 100%; height: 100%; min-height: 0; }
 .mw-cmpcol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column;
   min-height: 0; }
-.mw-cmpcol .mw-zoom { flex: 1 1 auto; min-height: 0; height: auto; }
+.mw-cmpcol .mw-zoom { flex: 1 1 auto; min-height: 0; height: auto; overflow: hidden; }
 .mw-cmpcap { flex: none; padding-top: 6px; font-size: 12px; color: GrayText;
   text-align: center; }
 /* 滑动对比：两层必须落在**同一个矩形**里，否则两张图各算各的比例，
@@ -2007,6 +2034,8 @@ cursor: pointer; font: inherit; font-size: 13px;
         // Full-screen gallery: { list, index }. The list is captured at open
         // time so arrow navigation stays predictable while a new job lands.
         const [viewer, setViewer] = React.useState(null)
+        // 两张已完成作品的对比：{ left, right }，只在作品集 / 归档箱里点「对比两张」后打开。
+        const [pairViewer, setPairViewer] = React.useState(null)
         const [viewerActual, setViewerActual] = React.useState(false)
         // 显示方式：默认就是并排对比（有原图时）；滑动对比把两张叠在一起比，
         // 只看结果就是一张大图。
@@ -2091,6 +2120,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           if (forcedSingleRef.current) {
             forcedSingleRef.current = false
             setViewerMode('compare')
+            setViewerActual(false)
           }
         }
 
@@ -3945,7 +3975,7 @@ cursor: pointer; font: inherit; font-size: 13px;
         // preventDefault() cannot stop the page from scrolling.
         React.useEffect(() => {
           const el = stageRef.current
-          if (!el || !viewer) return undefined
+          if (!el || (!viewer && !pairViewer)) return undefined
           const onWheel = (event) => {
             if (viewerActual) return
             event.preventDefault()
@@ -3953,7 +3983,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           }
           el.addEventListener('wheel', onWheel, { passive: false })
           return () => el.removeEventListener('wheel', onWheel)
-        }, [viewer, viewerActual])
+        }, [viewer, pairViewer, viewerActual])
 
         // Keep the selected thumbnail inside the strip: arrows and clicks can
         // move the selection past the visible slice.
@@ -3968,11 +3998,19 @@ cursor: pointer; font: inherit; font-size: 13px;
 
         // 左右方向键翻页（滑动对比时微调分界线）；+/- 缩放。Esc 交给原生 <dialog>，不另写一套。
         React.useEffect(() => {
-          if (!viewer) return undefined
-          const current = viewer.list[Math.min(viewer.index, viewer.list.length - 1)]
+          if (!viewer && !pairViewer) return undefined
+          const current = viewer ? viewer.list[Math.min(viewer.index, viewer.list.length - 1)] : null
           const onKey = (event) => {
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
               const dir = event.key === 'ArrowRight' ? 1 : -1
+              // 两张作品对比没有「翻页」：左右方向键只在滑动对比里微调分界线。
+              if (pairViewer) {
+                if (compareLayout === 'wipe') {
+                  event.preventDefault()
+                  setCut((value) => Math.min(100, Math.max(0, value + dir * 4)))
+                }
+                return
+              }
               if (
                 viewerMode === 'compare' &&
                 compareLayout === 'wipe' &&
@@ -3996,7 +4034,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           }
           window.addEventListener('keydown', onKey)
           return () => window.removeEventListener('keydown', onKey)
-        }, [viewer, viewerMode, compareLayout])
+        }, [viewer, pairViewer, viewerMode, compareLayout])
 
         const imageCaps = caps && caps.image ? caps.image : null
         const imageOk = imageCaps ? Boolean(imageCaps.ok) : caps ? false : undefined
@@ -4619,6 +4657,8 @@ cursor: pointer; font: inherit; font-size: 13px;
               delete next[name]
               return next
             })
+            // 对比选中里同样别留已经删掉的那张。
+            setPairPicked((current) => current.filter((item) => item.name !== name))
             setViewer((current) => {
               if (!current) return current
               const list = current.list.filter((item) => item.name !== name)
@@ -6639,6 +6679,11 @@ cursor: pointer; font: inherit; font-size: 13px;
         const batchBusyRef = React.useRef(false)
         const batchPickedList = Object.keys(batchPicked).map((name) => batchPicked[name])
 
+        // ---- 对比两张已完成作品：作品集与归档箱都能选，选中的两张跨页签保留。
+        // pairPicked 是数组（保留点选顺序）：第 1 张在左（滑动时是上层），第 2 张在右（下层）。
+        const [pairPickOn, setPairPickOn] = React.useState(false)
+        const [pairPicked, setPairPicked] = React.useState([])
+
         // 导出要的是「这个范围里的全部」，所以一页一页读到读不满为止：
         // 服务端每页最多 200 条，只取一页的话归档一多就会悄悄漏掉后面的图。
         const BATCH_PAGE = 200
@@ -6688,6 +6733,10 @@ cursor: pointer; font: inherit; font-size: 13px;
         }
 
         function enterBatch() {
+          if (pairPickOn) {
+            setPairPickOn(false)
+            setPairPicked([])
+          }
           setBatchPicked({})
           setBatchOn(true)
           loadBatch(batchRange)
@@ -6728,6 +6777,55 @@ cursor: pointer; font: inherit; font-size: 13px;
           if (batchBusyRef.current) return
           setBatchPicked({})
           setBatchNote('')
+        }
+
+        /** 进入「选两张对比」：与批量导出互斥；清掉上次的选择。 */
+        function enterPairPick() {
+          if (batchBusyRef.current) return
+          if (batchOn) {
+            setBatchOn(false)
+            setBatchPicked({})
+            setBatchNote('')
+          }
+          setPairPicked([])
+          setPairPickOn(true)
+        }
+
+        function exitPairPick() {
+          setPairPickOn(false)
+          setPairPicked([])
+        }
+
+        function togglePairPick() {
+          if (pairPickOn) exitPairPick()
+          else enterPairPick()
+        }
+
+        /** 选/取消一张用于对比：最多两张；第三张不替换已选的，提示先取消一张。 */
+        function pickPairItem(item) {
+          const at = pairPicked.findIndex((entry) => entry.name === item.name)
+          if (at >= 0) {
+            setPairPicked(pairPicked.filter((entry) => entry.name !== item.name))
+            return
+          }
+          if (pairPicked.length >= 2) {
+            notify('一次只能对比两张作品：先取消一张，再选下一张')
+            return
+          }
+          setPairPicked(pairPicked.concat([item]))
+        }
+
+        /** 选满两张后开始对比：默认并排；退出选择态并清空勾选。 */
+        function openPairCompare() {
+          if (pairPicked.length !== 2) return
+          setPairViewer({ left: pairPicked[0], right: pairPicked[1] })
+          setViewer(null)
+          setViewerActual(false)
+          setCompareLayout('side')
+          setCut(50)
+          resetZoom()
+          setPairPickOn(false)
+          setPairPicked([])
         }
 
         /** A picture on disk, ready to be drawn; throws when it cannot be read. */
@@ -6859,6 +6957,9 @@ cursor: pointer; font: inherit; font-size: 13px;
 
         function renderCard(item, list, index) {
           const picked = Boolean(batchPicked[item.name])
+          const pairIndex = pairPickOn
+            ? pairPicked.findIndex((entry) => entry.name === item.name)
+            : -1
           return h(
             'div',
             { key: item.name, className: 'mw-card' },
@@ -6874,15 +6975,36 @@ cursor: pointer; font: inherit; font-size: 13px;
                   },
                   picked ? '✓' : '',
                 )
-              : null,
+              : pairPickOn
+                ? h(
+                    'button',
+                    {
+                      type: 'button', className: 'mw-check', role: 'checkbox',
+                      'aria-checked': pairIndex >= 0,
+                      'aria-label': pairIndex >= 0
+                        ? '取消对比第 ' + (pairIndex + 1) + ' 张'
+                        : '选中这张用于对比',
+                      title: pairIndex >= 0 ? '取消选中这张' : '选中这张用于对比',
+                      disabled: batchBusy,
+                      onClick: () => pickPairItem(item),
+                    },
+                    pairIndex >= 0 ? String(pairIndex + 1) : '',
+                  )
+                : null,
             h(
               'button',
               {
                 type: 'button', className: 'mw-thumbbtn',
                 // In picking mode the picture is a checkbox, not a door.
-                title: batchOn ? '点一下选中或取消' : '点一下放大查看',
-                'aria-label': batchOn ? '点一下选中或取消' : '放大查看这张图片',
-                onClick: () => (batchOn ? pickItem(item) : openViewer(list, index)),
+                title: pairPickOn
+                  ? '点一下选中或取消对比'
+                  : batchOn ? '点一下选中或取消' : '点一下放大查看',
+                'aria-label': pairPickOn
+                  ? '点一下选中或取消对比'
+                  : batchOn ? '点一下选中或取消' : '放大查看这张图片',
+                onClick: () => (pairPickOn
+                  ? pickPairItem(item)
+                  : batchOn ? pickItem(item) : openViewer(list, index)),
               },
               h(
                 // 统一方框：两栏共用这一个容器类，卡片高度因此一样齐。
@@ -6940,7 +7062,7 @@ cursor: pointer; font: inherit; font-size: 13px;
         }
 
         const historyOnly = history.filter((entry) => !results.some((item) => item.name === entry.name))
-        const gridClass = batchOn ? 'mw-grid mw-picking' : 'mw-grid'
+        const gridClass = batchOn || pairPickOn ? 'mw-grid mw-picking' : 'mw-grid'
 
         // ---- 作品栏的计数与分页。屏上 = 这一次的结果 + 历史里已读到的几页。
         // 与归档箱同一套「已显示 X / 共 N 张」，作品多到不止首屏 60 张时也读得到底。
@@ -7052,6 +7174,45 @@ cursor: pointer; font: inherit; font-size: 13px;
               ),
             )
 
+        // ---- 对比两张的操作条：与批量导出的操作条同一套位置与样式，两个页签都挂。
+        const pairBar = !pairPickOn
+          ? null
+          : h(
+              'div',
+              { className: 'mw-batchbar', role: 'region', 'aria-label': '对比两张作品' },
+              h('span', { className: 'mw-batchcount' }, '已选 ' + pairPicked.length + ' / 2 张'),
+              h(
+                'span',
+                { className: 'mw-hint' },
+                pairPicked.length === 2
+                  ? '先选的在左（滑动时在上），后选的在右（在下）'
+                  : '点两张已完成的作品；先选的在左，后选的在右',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny',
+                  disabled: batchBusy || pairPicked.length === 0,
+                  onClick: () => setPairPicked([]),
+                },
+                '清空',
+              ),
+              h(
+                'button',
+                { type: 'button', className: 'mw-btn tiny', disabled: batchBusy, onClick: exitPairPick },
+                '取消',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button', className: 'mw-btn tiny primary',
+                  disabled: batchBusy || pairPicked.length !== 2,
+                  onClick: openPairCompare,
+                },
+                '开始对比',
+              ),
+            )
+
         // ---- 右侧两栏：页签决定看到哪一栏，树上只挂当前这一栏。
         const worksEmpty = results.length === 0 && historyOnly.length === 0
         const tabsNode = h(
@@ -7094,6 +7255,16 @@ cursor: pointer; font: inherit; font-size: 13px;
               'button',
               {
                 type: 'button', className: 'mw-btn tiny', style: { marginLeft: 'auto' },
+                'aria-pressed': pairPickOn, disabled: batchBusy,
+                title: pairPickOn ? '退出对比选择' : '选两张已完成的作品对比（并排 / 滑动）',
+                onClick: togglePairPick,
+              },
+              '对比两张',
+            ),
+            h(
+              'button',
+              {
+                type: 'button', className: 'mw-btn tiny',
                 'aria-pressed': batchOn, disabled: batchBusy,
                 title: batchOn ? '退出勾选，回到看图的用法' : '勾几张，拼成 PDF（每 50 张一份，手机上好翻）',
                 onClick: toggleBatch,
@@ -7123,6 +7294,7 @@ cursor: pointer; font: inherit; font-size: 13px;
               : h('div', { className: gridClass }, historyOnly.map((item, index) => renderCard(item, historyOnly, index)))
             : null,
           worksMoreNode,
+          pairBar,
           batchBar,
         )
 
@@ -7196,6 +7368,21 @@ cursor: pointer; font: inherit; font-size: 13px;
             className: 'mw-pane', role: 'tabpanel', id: 'glow-pane-archive',
             'aria-labelledby': 'glow-tab-archive',
           },
+          h(
+            'div',
+            { className: 'mw-sec' },
+            '归档作品',
+            h(
+              'button',
+              {
+                type: 'button', className: 'mw-btn tiny', style: { marginLeft: 'auto' },
+                'aria-pressed': pairPickOn, disabled: batchBusy,
+                title: pairPickOn ? '退出对比选择' : '选两张归档作品对比（并排 / 滑动）',
+                onClick: togglePairPick,
+              },
+              '对比两张',
+            ),
+          ),
           // 「已显示 X / 共 N 张」放在网格上方：先告诉用户全貌，再让他看图。
           // 它是一句普通文字，不是 live region：面板已经有一个 polite 播报（toast），
           // 再挂一个会把整块数字反复念成噪音；翻页的结果由那一条 toast 播报。
@@ -7205,6 +7392,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           archivedItems.length > 0 ? archiveErrorNode : null,
           archiveBody,
           archivedItems.length > 0 ? archiveMoreNode : null,
+          pairBar,
         )
 
         const resultsPane = h(
@@ -7314,19 +7502,22 @@ cursor: pointer; font: inherit; font-size: 13px;
          * 是这张：修图应该整张看到，比例不一样的原图宁可被裁掉两边，也不能
          * 把两张挤歪。形状优先用解码后的真实尺寸，记录的 size 只是我们要求的。
          */
+        // 滑动对比的底图（也是矩形比例的依据）：原图对比里是结果图；
+        // 两张已完成作品对比里是后选的那张（第 2 张）。
+        const wipeTarget = pairViewer ? pairViewer.right : viewed
         const [wipeNatural, setWipeNatural] = React.useState(null)
-        React.useEffect(() => setWipeNatural(null), [viewed])
+        React.useEffect(() => setWipeNatural(null), [wipeTarget])
 
         const wipeAspect = React.useMemo(() => {
           if (wipeNatural && wipeNatural.w > 0 && wipeNatural.h > 0) {
             return wipeNatural.w / wipeNatural.h
           }
-          const match = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(resultSizeOf(viewed))
+          const match = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(resultSizeOf(wipeTarget))
           if (!match) return null
           const w = Number(match[1])
           const hgt = Number(match[2])
           return w > 0 && hgt > 0 ? w / hgt : null
-        }, [viewed, wipeNatural])
+        }, [wipeTarget, wipeNatural])
 
         const [wipeArea, setWipeArea] = React.useState({ w: 0, h: 0 })
         React.useEffect(() => {
@@ -7358,7 +7549,7 @@ cursor: pointer; font: inherit; font-size: 13px;
             if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
             observer.disconnect()
           }
-        }, [viewer, viewerMode, compareLayout, viewerActual])
+        }, [viewer, pairViewer, viewerMode, compareLayout, viewerActual])
 
         /** 把结果的宽高比放进量到的区域里，绝不裁结果本身。 */
         const wipeBox = React.useMemo(() => {
@@ -7389,7 +7580,7 @@ cursor: pointer; font: inherit; font-size: 13px;
 
         function onStagePointerDown(event) {
           if (event.button !== 0 || viewerActual) return
-          const isWipe = comparing && compareLayout === 'wipe'
+          const isWipe = (comparing || Boolean(pairViewer)) && compareLayout === 'wipe'
           const rect = isWipe && wipeRef.current &&
             typeof wipeRef.current.getBoundingClientRect === 'function'
             ? wipeRef.current.getBoundingClientRect()
@@ -7436,7 +7627,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           dragRef.current = null
           setDragging(false)
           if (!drag || drag.id !== event.pointerId) return
-          if (drag.kind === 'swipe' && viewer && viewer.list.length > 1) {
+          if (drag.kind === 'swipe' && viewer && !pairViewer && viewer.list.length > 1) {
             const dx = event.clientX - drag.startX
             const dy = event.clientY - drag.startY
             if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) stepViewer(dx < 0 ? 1 : -1)
@@ -7476,8 +7667,11 @@ cursor: pointer; font: inherit; font-size: 13px;
           ? (viewed.name || '') + (resultSizeOf(viewed) ? ' · ' + prettySize(resultSizeOf(viewed)) : '')
           : ''
 
-        /** 并排对比：参考图（最多三张）与结果并排，两列等宽，都 contain。 */
-        function sideStageOf(item) {
+        /**
+         * 并排对比的一栏。缩放/平移只作用在照片自己身上，栏框是固定大小的窗；
+         * 原图对比（参考图 N + 生成结果）与两张已完成作品对比共用这一套布局。
+         */
+        function sideStageOf(cols) {
           return h(
             'div',
             Object.assign(
@@ -7487,48 +7681,61 @@ cursor: pointer; font: inherit; font-size: 13px;
             h(
               'div',
               { className: 'mw-cmprow' },
-              refShown.map((ref, index) =>
+              cols.map((col) =>
                 h(
                   'div',
-                  { key: ref.key, className: 'mw-cmpcol' },
+                  { key: col.key, className: 'mw-cmpcol' },
                   h(
                     'div',
-                    { className: 'mw-zoom', style: zoomStyle },
+                    { className: 'mw-zoom' },
                     h(Img, {
                       className: 'mw-viewerimg',
-                      src: ref.src,
-                      alt: '参考图 ' + (index + 1),
-                      fallback: '这张参考图读不出来',
+                      src: col.src,
+                      alt: col.alt,
+                      title: col.title,
+                      fallback: col.fallback,
+                      style: zoomStyle,
                     }),
                   ),
-                  h('div', { className: 'mw-cmpcap' }, '参考图 ' + (index + 1)),
+                  h('div', { className: 'mw-cmpcap' }, col.caption),
                 ),
-              ),
-              h(
-                'div',
-                { className: 'mw-cmpcol' },
-                h(
-                  'div',
-                  { className: 'mw-zoom', style: zoomStyle },
-                  h(Img, {
-                    className: 'mw-viewerimg',
-                    src: item.fileUrl,
-                    alt: '生成结果',
-                    title: resultTitle,
-                    fallback: '这张图打不开了，可以试试下载或刷新',
-                  }),
-                ),
-                h('div', { className: 'mw-cmpcap' }, '生成结果'),
               ),
             ),
           )
         }
 
+        /** 原图对比的并排两/多栏：先最多三张参考图，最后是结果图。 */
+        function compareColsOf(item, refs) {
+          return refs
+            .map((ref, index) => ({
+              key: ref.key,
+              src: ref.src,
+              alt: '参考图 ' + (index + 1),
+              fallback: '这张参考图读不出来',
+              caption: '参考图 ' + (index + 1),
+            }))
+            .concat([
+              {
+                key: 'result:' + (item.name || ''),
+                src: item.fileUrl,
+                alt: '生成结果',
+                title: resultTitle,
+                fallback: '这张图打不开了，可以试试下载或刷新',
+                caption: '生成结果',
+              },
+            ])
+        }
+
         /**
-         * 滑动对比：结果在下、原图在上，两层填同一个矩形（按结果的比例），
-         * 分界线一拖就露出下面的结果。
+         * 滑动对比：底图在下、上层图盖在上面，两层填同一个矩形（按底图的比例），
+         * 分界线一拖就露出下面的图。原图对比里上层是原图；两张作品对比里是第 1 张、
+         * 底图是第 2 张（沿用同一套矩形与分界线逻辑）。
          */
-        function wipeStageOf(item, refs) {
+        function wipeStageOf(item, refs, pairMode) {
+          const bottomAlt = pairMode ? '作品 2' : '生成结果'
+          const topAlt = pairMode ? '作品 1' : '原图'
+          const bottomFallback = pairMode ? '第二张作品读不出来' : '结果图没打开'
+          const topFallback = pairMode ? '第一张作品读不出来' : '原图读不出来了'
           return h(
             'div',
             Object.assign(
@@ -7549,8 +7756,8 @@ cursor: pointer; font: inherit; font-size: 13px;
                 },
                 h(Img, {
                   src: item.fileUrl,
-                  alt: '生成结果',
-                  fallback: '结果图没打开',
+                  alt: bottomAlt,
+                  fallback: bottomFallback,
                   onLoad: (event) => {
                     const el = event.currentTarget
                     if (!el || !el.naturalWidth) return
@@ -7568,7 +7775,7 @@ cursor: pointer; font: inherit; font-size: 13px;
                     style: { clipPath: 'inset(0 ' + (100 - cut) + '% 0 0)' },
                   },
                   h(Img, {
-                    src: refs[0].src, alt: '原图', fallback: '原图读不出来了',
+                    src: refs[0].src, alt: topAlt, fallback: topFallback,
                   }),
                 ),
                 // 分界线画在照片上，不是图片下面的一条滑块。
@@ -7609,10 +7816,19 @@ cursor: pointer; font: inherit; font-size: 13px;
           )
         }
 
+        /** 两张作品对比的显示方式：沿用同一套并排 / 滑动布局，切换时复位缩放。 */
+        function setPairLayout(layout) {
+          setCompareLayout(layout)
+          resetZoom()
+        }
+
         /** 点一下切换显示方式：并排 / 滑动 / 只看结果。 */
         const onMode = (mode, layout) => () => {
           // 用户自己选了「只看结果」就不是被逼的，换图时别再自作主张切回来。
           if (mode === 'single') forcedSingleRef.current = false
+          // 对比时没有「按实际像素看」：从只看结果带着 1:1 切回来要把这个状态关掉，
+          // 否则滚轮、缩放按钮与拖动都被旧状态挡住，键盘却还能放大。
+          if (mode === 'compare') setViewerActual(false)
           setViewerMode(mode)
           if (layout) setCompareLayout(layout)
           resetZoom()
@@ -7634,8 +7850,8 @@ cursor: pointer; font: inherit; font-size: 13px;
                   { className: 'mw-viewerbody' },
                   comparing
                     ? compareLayout === 'side'
-                      ? sideStageOf(viewed)
-                      : wipeStageOf(viewed, viewedRefs)
+                      ? sideStageOf(compareColsOf(viewed, refShown))
+                      : wipeStageOf(viewed, viewedRefs, false)
                     : singleStageOf(viewed),
                   h(
                     'div',
@@ -7786,6 +8002,103 @@ cursor: pointer; font: inherit; font-size: 13px;
                         title: '删除这张图（会先问一句）',
                         onClick: () => askDelete(viewed),
                       }),
+                    ),
+                    h('span', { className: 'mw-viewerhint' }, '滚轮或 + / − 缩放 · 双击复位 · 拖动平移'),
+                  ),
+                ),
+              )
+            : null
+
+        // 两张已完成作品对比：沿用原图对比的并排栏（固定画幅、栏内裁切）与滑动矩形，
+        // 只保留对比需要的操作（关闭 / 显示方式 / 缩放），不混入单张作品的下载、归档、删除。
+        const pairCompareCols = pairViewer
+          ? [
+              {
+                key: 'pair-left:' + (pairViewer.left.name || ''),
+                src: pairViewer.left.fileUrl,
+                alt: pairCaptionOf(0, pairViewer.left),
+                title: pairViewer.left.name || '',
+                fallback: '第一张作品读不出来',
+                caption: pairCaptionOf(0, pairViewer.left),
+              },
+              {
+                key: 'pair-right:' + (pairViewer.right.name || ''),
+                src: pairViewer.right.fileUrl,
+                alt: pairCaptionOf(1, pairViewer.right),
+                title: pairViewer.right.name || '',
+                fallback: '第二张作品读不出来',
+                caption: pairCaptionOf(1, pairViewer.right),
+              },
+            ]
+          : []
+
+        const pairViewerNode =
+          pairViewer && pairViewer.left && pairViewer.right
+            ? h(
+                Modal,
+                {
+                  open: true,
+                  className: 'mw-viewer mw-pairviewer',
+                  label: '对比两张作品',
+                  initialFocus: closeViewerRef,
+                  onClose: () => setPairViewer(null),
+                },
+                h(
+                  'div',
+                  { className: 'mw-viewerbody' },
+                  compareLayout === 'side'
+                    ? sideStageOf(pairCompareCols)
+                    : wipeStageOf(
+                        pairViewer.right,
+                        [{ key: 'pair-left', src: pairViewer.left.fileUrl }],
+                        true,
+                      ),
+                  h(
+                    'div',
+                    {
+                      className: 'mw-viewerbar mw-vrail mw-vrail-center',
+                      role: 'group', 'aria-label': '对比操作',
+                    },
+                    h(
+                      'div',
+                      { className: 'mw-vpage', title: '对比两张已完成的作品' },
+                      h('span', { className: 'mw-vpagefull' }, '作品对比（2 张）'),
+                      h('span', { className: 'mw-vpageshort' }, '对比 2 张'),
+                    ),
+                    viewerLabelButton('关闭', '✕', {
+                      className: 'mw-vbtn', ref: closeViewerRef,
+                      title: '关闭（Esc）', onClick: () => setPairViewer(null),
+                    }),
+                    h(
+                      'div',
+                      { className: 'mw-vcmpgroup', role: 'group', 'aria-label': '显示方式' },
+                      viewerLabelButton('并排对比', '并排', {
+                        className: 'mw-vbtn' + (compareLayout === 'side' ? ' on' : ''),
+                        'aria-pressed': compareLayout === 'side',
+                        title: '并排对比：两张作品左右各一张（默认）',
+                        onClick: () => setPairLayout('side'),
+                      }),
+                      viewerLabelButton('滑动对比', '滑动', {
+                        className: 'mw-vbtn' + (compareLayout === 'wipe' ? ' on' : ''),
+                        'aria-pressed': compareLayout === 'wipe',
+                        title: '滑动对比：两张作品叠在一起，拖分界线看差别',
+                        onClick: () => setPairLayout('wipe'),
+                      }),
+                    ),
+                    h(
+                      'div',
+                      { className: 'mw-zoomgroup', role: 'group', 'aria-label': '缩放' },
+                      h('button', {
+                        type: 'button', className: 'mw-vbtn', disabled: zoom <= 1,
+                        'aria-label': '缩小', title: '缩小（- 键）',
+                        onClick: () => zoomBy(1 / 1.25),
+                      }, '−'),
+                      h('span', { className: 'mw-zoomval' }, Math.round(zoom * 100) + '%'),
+                      h('button', {
+                        type: 'button', className: 'mw-vbtn', disabled: zoom >= 5,
+                        'aria-label': '放大', title: '放大（+ 键）',
+                        onClick: () => zoomBy(1.25),
+                      }, '+'),
                     ),
                     h('span', { className: 'mw-viewerhint' }, '滚轮或 + / − 缩放 · 双击复位 · 拖动平移'),
                   ),
@@ -8201,7 +8514,10 @@ cursor: pointer; font: inherit; font-size: 13px;
           'div',
           // `data-glow-root` + tabIndex -1 give the window-wide notice somewhere
           // to land focus after it opens this panel and removes itself.
-          { className: batchOn ? 'mw-root mw-batch' : 'mw-root', ref: rootRef, 'data-glow-root': '', tabIndex: -1 },
+          {
+            className: batchOn || pairPickOn ? 'mw-root mw-batch' : 'mw-root',
+            ref: rootRef, 'data-glow-root': '', tabIndex: -1,
+          },
           h('style', null, CSS),
           head,
           h(
@@ -8234,6 +8550,7 @@ cursor: pointer; font: inherit; font-size: 13px;
           configConfirmDialog,
           settingsDialog(),
           viewerNode,
+          pairViewerNode,
         )
       }
     }
