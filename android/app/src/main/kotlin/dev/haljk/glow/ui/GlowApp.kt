@@ -200,11 +200,14 @@ fun GlowApp(vm: GlowViewModel) {
             seeded.value = true
             jobs.forEach { snapshot -> if (!snapshot.isActive) handledJobIds.add(snapshot.id) }
             draftAtLastSubmit = vm.draftFingerprint()
-            lastQueuedJobId = jobs.lastOrNull { it.isActive }?.id
+            // 注册表按新任务在前排列：取第一个（最新的）活跃任务，别把重试挂到较旧的那条上。
+            lastQueuedJobId = jobs.firstOrNull { it.isActive }?.id
             return@LaunchedEffect
         }
-        jobs.filter { it.isActive && it.id !in watchedJobIds }.forEach { snapshot ->
-            watchedJobIds.add(snapshot.id)
+        val newlyActive = jobs.filter { it.isActive && it.id !in watchedJobIds }
+        newlyActive.forEach { watchedJobIds.add(it.id) }
+        // 同一帧出现多个新任务时也只认最新的那个（列表同样新任务在前），避免基准被较旧的覆盖。
+        newlyActive.firstOrNull()?.let { snapshot ->
             draftAtLastSubmit = vm.draftFingerprint()
             lastQueuedJobId = snapshot.id
         }
@@ -237,7 +240,12 @@ fun GlowApp(vm: GlowViewModel) {
                 actionLabel = if (retryable) "重试" else null,
                 duration = SnackbarDuration.Long,
             )
-            if (retryable && answer == SnackbarResult.ActionPerformed) vm.submit()
+            // 弹条可能停留好几秒：用户在这段时间改了草稿的话，点「重试」不能再把下一张发出去。
+            if (retryable && answer == SnackbarResult.ActionPerformed &&
+                snapshot.id == lastQueuedJobId && vm.draftFingerprint() == draftAtLastSubmit
+            ) {
+                vm.submit()
+            }
         }
     }
 
