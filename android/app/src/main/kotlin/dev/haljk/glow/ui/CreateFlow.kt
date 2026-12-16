@@ -398,7 +398,7 @@ private fun FavoriteStrip(
 }
 
 @Composable
-private fun RunningProgress(snapshot: JobRegistry.Snapshot) {
+private fun RunningProgress(snapshot: JobRegistry.Snapshot, activeCount: Int = 1) {
     val isEdit = snapshot.summary.startsWith("精修")
     val verb = if (isEdit) "正在修图" else "正在生成"
     val label = when {
@@ -410,13 +410,8 @@ private fun RunningProgress(snapshot: JobRegistry.Snapshot) {
         else -> "$verb…"
     }
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-        Text(
-            "$verb，可以离开这一页；结果好了会进「作品」，完成时会直接给你看",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        )
+        // 任务进行中不再锁住这一页：用户可以直接改草稿并提交下一张（服务端本来就会排队）。
+        // 进度只作为提示，不顶掉主按钮；也不写成长段说明，免得把输入与底部按钮挤出屏幕。
         Text(
             label,
             style = TextStyle(
@@ -428,6 +423,15 @@ private fun RunningProgress(snapshot: JobRegistry.Snapshot) {
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
         )
+        if (activeCount > 1) {
+            Text(
+                "另有 ${activeCount - 1} 个任务在排队或生成",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            )
+        }
         val percent = snapshot.percent
         if (percent != null && snapshot.stage != JobRegistry.Stage.QUEUED) {
             LinearProgressIndicator(
@@ -451,6 +455,7 @@ private fun RunningProgress(snapshot: JobRegistry.Snapshot) {
 internal fun CreateScreen(
     vm: GlowViewModel,
     running: JobRegistry.Snapshot?,
+    activeCount: Int = 1,
     onMore: () -> Unit,
     onText: () -> Unit,
     onAllFavorites: () -> Unit,
@@ -462,7 +467,6 @@ internal fun CreateScreen(
     val launchPick: () -> Unit = {
         pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
-    val busy = running != null
 
     Column(
         Modifier
@@ -505,7 +509,7 @@ internal fun CreateScreen(
                 .padding(horizontal = 20.dp),
         ) {
             Spacer(Modifier.height(4.dp))
-            PhotoStage(vm = vm, enabled = !busy, onPick = launchPick)
+            PhotoStage(vm = vm, onPick = launchPick)
             Spacer(Modifier.height(16.dp))
             Text(
                 "想让这张图怎么变？",
@@ -515,21 +519,19 @@ internal fun CreateScreen(
             Spacer(Modifier.height(8.dp))
             PromptField(
                 vm = vm,
-                enabled = !busy,
+                enabled = true,
                 placeholder = "比如：背景换成海边日落，保持原来的光线和肤色",
             )
             Spacer(Modifier.height(10.dp))
-            if (!busy) {
-                FavoriteStrip(vm = vm, onAll = onAllFavorites)
-                Spacer(Modifier.height(14.dp))
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    QuietLink(
-                        "没有照片？写一句话出图",
-                        onClick = onText,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
+            FavoriteStrip(vm = vm, onAll = onAllFavorites)
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                QuietLink(
+                    "没有照片？写一句话出图",
+                    onClick = onText,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -542,31 +544,30 @@ internal fun CreateScreen(
                     .padding(horizontal = 16.dp)
                     .padding(top = 6.dp, bottom = 6.dp),
             ) {
-                if (busy) {
-                    RunningProgress(running)
-                } else {
-                    val hint = when {
-                        vm.refs.isEmpty() && vm.prompt.isBlank() ->
-                            "先选一张照片，再写一句想让这张图怎么变"
-                        vm.refs.isEmpty() -> "先选一张照片"
-                        vm.prompt.isBlank() -> "写一句想让这张图怎么变"
-                        else -> null
-                    }
-                    if (hint != null) {
-                        Text(
-                            hint,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        )
-                    }
-                    GoldButton(
-                        label = "开始修图",
-                        enabled = vm.canSubmit(),
-                        onClick = { vm.submit() },
+                if (running != null) {
+                    RunningProgress(running, activeCount)
+                }
+                val hint = when {
+                    vm.refs.isEmpty() && vm.prompt.isBlank() ->
+                        "先选一张照片，再写一句想让这张图怎么变"
+                    vm.refs.isEmpty() -> "先选一张照片"
+                    vm.prompt.isBlank() -> "写一句想让这张图怎么变"
+                    else -> null
+                }
+                if (hint != null) {
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                     )
                 }
+                GoldButton(
+                    label = "开始修图",
+                    enabled = vm.canSubmit(),
+                    onClick = { vm.submit() },
+                )
             }
             GlowTabBar(current = RootScreen.CREATE, onPick = onTab)
         }
@@ -576,7 +577,6 @@ internal fun CreateScreen(
 @Composable
 private fun PhotoStage(
     vm: GlowViewModel,
-    enabled: Boolean,
     onPick: () -> Unit,
 ) {
     val ref = vm.refs.firstOrNull()
@@ -590,7 +590,8 @@ private fun PhotoStage(
             .aspectRatio(5f / 4f)
             .clip(shape)
             .then(
-                if (enabled && ref == null) {
+                // 任务在跑时也要能换下一张照片：服务端会排队，页面的草稿不该被锁住。
+                if (ref == null) {
                     Modifier.clickable(role = Role.Button, onClick = onPick)
                 } else {
                     Modifier
@@ -640,21 +641,19 @@ private fun PhotoStage(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                if (enabled) {
-                    Surface(
-                        onClick = onPick,
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.glow.mediaGlass,
-                        border = BorderStroke(1.dp, MaterialTheme.glow.mediaLine),
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-                    ) {
-                        Text(
-                            "换一张",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.glow.onScrim,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                        )
-                    }
+                Surface(
+                    onClick = onPick,
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.glow.mediaGlass,
+                    border = BorderStroke(1.dp, MaterialTheme.glow.mediaLine),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                ) {
+                    Text(
+                        "换一张",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.glow.onScrim,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                    )
                 }
             }
         }
@@ -666,6 +665,7 @@ private fun PhotoStage(
 internal fun TextScreen(
     vm: GlowViewModel,
     running: JobRegistry.Snapshot?,
+    activeCount: Int = 1,
     onBack: () -> Unit,
     onTemplate: () -> Unit,
     onStyle: () -> Unit,
@@ -674,7 +674,6 @@ internal fun TextScreen(
     onAllFavorites: () -> Unit,
     onSaveFavorite: () -> Unit,
 ) {
-    val busy = running != null
     Column(
         Modifier
             .fillMaxSize()
@@ -697,38 +696,36 @@ internal fun TextScreen(
             Spacer(Modifier.height(8.dp))
             PromptField(
                 vm = vm,
-                enabled = !busy,
+                enabled = true,
                 placeholder = "大白话就行，比如：平静湖面上的木船和倒影",
                 minLines = 5,
             )
             Spacer(Modifier.height(10.dp))
-            if (!busy) {
-                FavoriteStrip(vm = vm, onAll = onAllFavorites)
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    QuietLink("用模板填", onClick = onTemplate, style = MaterialTheme.typography.labelMedium)
-                    Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    QuietLink("加点风格", onClick = onStyle, style = MaterialTheme.typography.labelMedium)
-                    Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    QuietLink("看会发送什么", onClick = onInstruction, style = MaterialTheme.typography.labelMedium)
-                    Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    // Saving from this page is the only way a 写一句话 sentence reaches its own
-                    // shelf: 更多选项 hangs off the photo home, which always speaks for 改图.
-                    QuietLink("存为常用", onClick = onSaveFavorite, style = MaterialTheme.typography.labelMedium)
-                }
-                Spacer(Modifier.height(12.dp))
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    QuietLink(
-                        "画幅与清晰度：${vm.outputSummary()}",
-                        onClick = onOutput,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
+            FavoriteStrip(vm = vm, onAll = onAllFavorites)
+            Spacer(Modifier.height(14.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                QuietLink("用模板填", onClick = onTemplate, style = MaterialTheme.typography.labelMedium)
+                Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                QuietLink("加点风格", onClick = onStyle, style = MaterialTheme.typography.labelMedium)
+                Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                QuietLink("看会发送什么", onClick = onInstruction, style = MaterialTheme.typography.labelMedium)
+                Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Saving from this page is the only way a 写一句话 sentence reaches its own
+                // shelf: 更多选项 hangs off the photo home, which always speaks for 改图.
+                QuietLink("存为常用", onClick = onSaveFavorite, style = MaterialTheme.typography.labelMedium)
+            }
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                QuietLink(
+                    "画幅与清晰度：${vm.outputSummary()}",
+                    onClick = onOutput,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -741,24 +738,23 @@ internal fun TextScreen(
                 .padding(top = 6.dp, bottom = 10.dp)
                 .navigationBarsPadding(),
         ) {
-            if (busy) {
-                RunningProgress(running)
-            } else {
-                if (vm.prompt.isBlank()) {
-                    Text(
-                        "写一句描述，再点「生成图片」",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    )
-                }
-                GoldButton(
-                    label = "生成图片",
-                    enabled = vm.canSubmit(),
-                    onClick = { vm.submit() },
+            if (running != null) {
+                RunningProgress(running, activeCount)
+            }
+            if (vm.prompt.isBlank()) {
+                Text(
+                    "写一句描述，再点「生成图片」",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 )
             }
+            GoldButton(
+                label = "生成图片",
+                enabled = vm.canSubmit(),
+                onClick = { vm.submit() },
+            )
         }
     }
 }
@@ -768,6 +764,7 @@ internal fun TextScreen(
 internal fun TemplateScreen(
     vm: GlowViewModel,
     running: JobRegistry.Snapshot?,
+    activeCount: Int = 1,
     onBack: () -> Unit,
     onInstruction: () -> Unit,
     onGenerate: () -> Unit,
@@ -813,18 +810,17 @@ internal fun TemplateScreen(
                 .navigationBarsPadding(),
         ) {
             if (running != null) {
-                RunningProgress(running)
-            } else {
-                GoldButton(
-                    label = "生成图片",
-                    enabled = vm.canSubmit(),
-                    onClick = {
-                        vm.useTemplate = true
-                        vm.submit()
-                        onGenerate()
-                    },
-                )
+                RunningProgress(running, activeCount)
             }
+            GoldButton(
+                label = "生成图片",
+                enabled = vm.canSubmit(),
+                onClick = {
+                    vm.useTemplate = true
+                    vm.submit()
+                    onGenerate()
+                },
+            )
         }
     }
 }

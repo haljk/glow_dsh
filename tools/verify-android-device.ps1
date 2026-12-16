@@ -38,6 +38,10 @@ New-Item -ItemType Directory -Force -Path $outPath | Out-Null
 
 $results = [System.Collections.Generic.List[object]]::new()
 $script:startedByUs = $false
+$script:stubProc = $null
+$script:stubReverse = $false
+$script:stubPort = 0
+$script:stubBase = ''
 
 function Step($name, [scriptblock]$body) {
     Write-Host "== $name" -ForegroundColor Cyan
@@ -179,6 +183,28 @@ function Get-ColorBounds($img, [int]$r, [int]$g, [int]$b, [int]$tol = 18, [int]$
         MinX = $minX; MaxX = $maxX; MinY = $minY; MaxY = $maxY
         Width = ($maxX - $minX + $step); Height = ($maxY - $minY + $step); Count = $count
     }
+}
+
+function Get-StubState {
+    return Invoke-RestMethod -Uri "$($script:stubBase)/__state" -TimeoutSec 5
+}
+
+# 假队列（tools/stub-queue.mjs）跑在宿主机的一个空闲高端口；设备用 adb reverse 把设备上的
+# 127.0.0.1:9742（应用默认的 H3 队列地址）接到这个端口，这样不用改设置、不占用宿主机 9742
+# （它可能已被真实服务或别的东西占着），也能在设备上制造「正在生成 / 排队」的真实运行态（第 14 步）。
+function Start-StubQueue {
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    $listener.Stop()
+    $script:stubPort = $port
+    $script:stubBase = "http://127.0.0.1:$port"
+    $script:stubProc = Start-Process -FilePath 'node' -ArgumentList (Join-Path $repo 'tools\stub-queue.mjs'), "$port" -PassThru -WindowStyle Hidden
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+        try { $state = Get-StubState; if ($state) { return } } catch { Start-Sleep -Milliseconds 300 }
+    }
+    throw "假队列 20 秒内没有起来（端口 $port）"
 }
 
 # ---------------------------------------------------------------------------
@@ -572,7 +598,110 @@ Step '作品页瀑布流按真实画面比例（像素核对）' {
     Write-Host "   高卡 $($red.Height)px / 方卡 $($green.Height)px / 横卡 $($blue.Height)px；第三张 top=$($third.MinY) 夹在 $shortBottom 与 $longBottom 之间"
 }
 
+Step '任务进行中仍可继续创作（假队列，前台切回后不锁页）' {
+    Start-StubQueue
+    Invoke-RestMethod -Uri "$($script:stubBase)/__config" -Method Post -ContentType 'application/json' -Body '{"queuedMs":4000,"runningMs":40000,"failMode":"ok"}' -TimeoutSec 5 | Out-Null
+    Adb reverse --remove tcp:9742 | Out-Null
+    Adb reverse tcp:9742 "tcp:$($script:stubPort)" | Out-Null
+    $script:stubReverse = $true
+
+    # 作品页 → 底部「创作」→ 首页 → 「写一句话出图」
+    $ui = Get-Ui
+    Tap-Node (Find-Node $ui '创作')
+    $homeUi = Get-Home
+    Tap-Node (Find-Node $homeUi '没有照片？写一句话出图')
+    Start-Sleep -Seconds 2
+    $text = Get-Ui
+    if (-not (Find-Node $text '写一句话出图')) { throw '没有进入写一句话出图页' }
+    $field = $text.SelectNodes('//node[@class="android.widget.EditText"]') | Select-Object -First 1
+    if (-not $field) { throw '写一句话页找不到输入框' }
+    Tap-Node $field
+    Start-Sleep -Milliseconds 800
+    Adb shell input text 'first' | Out-Null
+    Start-Sleep -Milliseconds 500
+    # 收起键盘（返回键只关输入法，不离开页面）；随后点按钮发起第一个任务
+    Adb shell input keyevent 4 | Out-Null
+    Start-Sleep -Milliseconds 700
+    $ui = Get-Ui
+    $send = Find-Node $ui '生成图片'
+    if (-not $send) { throw '写一句话页找不到「生成图片」' }
+    Tap-Node $send
+
+    $deadline = (Get-Date).AddSeconds(25)
+    $count = 0
+    while ((Get-Date) -lt $deadline) {
+        try { $state = Get-StubState; $count = @($state.jobs).Count; if ($count -ge 1) { break } } catch { }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($count -lt 1) { throw '假队列 25 秒内没收到第一个任务（可能没提交成功）' }
+
+    # 后台 → 前台：先回桌面，再把应用拉回前台，复现用户反馈的场景
+    Adb shell input keyevent 3 | Out-Null
+    Start-Sleep -Seconds 2
+    Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
+    Start-Sleep -Seconds 2
+    $after = Get-Ui
+    $runningNode = $after.SelectNodes('//node[@text]') | Where-Object { $_.text -like '正在生成*' } | Select-Object -First 1
+    if (-not $runningNode) { throw '切回前台后没有看到「正在生成」进度提示' }
+    $sendAfter = Find-Node $after '生成图片'
+    if (-not $sendAfter) { throw '任务进行中「生成图片」按钮消失（仍像旧版一样被进度区顶掉了）' }
+    $fieldAfter = $after.SelectNodes('//node[@class="android.widget.EditText"]') | Select-Object -First 1
+    if (-not $fieldAfter) { throw '任务进行中找不到输入框' }
+    if ($fieldAfter.enabled -eq 'false') { throw '任务进行中，输入框被禁用（页面仍被锁）' }
+    if ($sendAfter.enabled -eq 'false') { throw '任务进行中，「生成图片」按钮被禁用（不能提交下一张）' }
+
+    # 任务进行中继续改这句、再提交一次
+    Tap-Node $fieldAfter
+    Start-Sleep -Milliseconds 800
+    Adb shell input text 'next' | Out-Null
+    Start-Sleep -Milliseconds 500
+    Adb shell input keyevent 4 | Out-Null
+    Start-Sleep -Milliseconds 700
+    $edited = Get-Ui
+    $fieldEdited = $edited.SelectNodes('//node[@class="android.widget.EditText"]') | Select-Object -First 1
+    if (-not $fieldEdited -or ($fieldEdited.text -notlike '*firstnext*')) {
+        throw "任务进行中无法继续编辑输入框（当前文本：$($fieldEdited.text)）"
+    }
+    $sendAgain = Find-Node $edited '生成图片'
+    if (-not $sendAgain) { throw '改完下一张后找不到「生成图片」' }
+    if ($sendAgain.enabled -eq 'false') { throw '改完下一张后「生成图片」仍被禁用' }
+    Tap-Node $sendAgain
+
+    $deadline = (Get-Date).AddSeconds(25)
+    $count = 0
+    while ((Get-Date) -lt $deadline) {
+        try { $state = Get-StubState; $count = @($state.jobs).Count; if ($count -ge 2) { break } } catch { }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($count -lt 2) { throw "任务进行中提交第二个任务失败：假队列只收到 $count 个任务" }
+    Start-Sleep -Seconds 1
+    $two = Get-Ui
+    $extra = $two.SelectNodes('//node[@text]') | Where-Object { $_.text -like '另有*个任务*' } | Select-Object -First 1
+    if (-not $extra) { throw '有两个任务在跑/排队时没有显示「另有 N 个任务在排队或生成」' }
+    Shot '12-running-next-task'
+
+    # 回首页也应是可编辑的（旧版首页被锁）
+    Back-Key
+    Start-Sleep -Seconds 1
+    $homeRunning = Get-Home
+    $homeField = $homeRunning.SelectNodes('//node[@class="android.widget.EditText"]') | Select-Object -First 1
+    if (-not $homeField) { throw '首页在任务进行中找不到输入框' }
+    if ($homeField.enabled -eq 'false') { throw '首页在任务进行中仍是锁的：输入框被禁用' }
+    if (-not (Find-Node $homeRunning '开始修图')) { throw '首页在任务进行中「开始修图」按钮被顶掉了' }
+    if (-not (Find-Node $homeRunning '没有照片？写一句话出图')) { throw '首页在任务进行中缺少「写一句话出图」入口' }
+    Shot '12b-home-running'
+    Write-Host "   假队列收到 $count 个任务；前台切回后仍可编辑并提交下一张（$($extra.text)）"
+}
+
 # ---------------------------------------------------------------------------
+
+if ($script:stubReverse) {
+    Adb reverse --remove tcp:9742 | Out-Null
+}
+if ($script:stubProc) {
+    try { Stop-Process -Id $script:stubProc.Id -Force -ErrorAction SilentlyContinue } catch { }
+    $script:stubProc = $null
+}
 
 if (-not $KeepEmulator -and $startedByUs) {
     Adb emu kill | Out-Null

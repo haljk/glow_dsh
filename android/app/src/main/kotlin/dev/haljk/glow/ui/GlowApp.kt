@@ -184,44 +184,60 @@ fun GlowApp(vm: GlowViewModel) {
     // they had just finished: only a job that ends after we started watching counts.
     val seeded = remember { mutableStateOf(false) }
     val handledJobIds = remember { mutableSetOf<String>() }
+    // The page no longer locks while a job runs, so a finished job must not assume the
+    // user is still waiting on it: remember the draft each newly queued job was sent
+    // from, and only auto-open a result while that same draft is still on screen and
+    // nothing else is running. Otherwise the user is composing the next picture.
+    val watchedJobIds = remember { mutableSetOf<String>() }
+    var draftAtLastSubmit by remember { mutableStateOf(vm.draftFingerprint()) }
+    var lastQueuedJobId by remember { mutableStateOf<String?>(null) }
 
-    // A finished job opens its result on the creation pages; elsewhere it just lands in
-    // 作品/任务, exactly like before. Nothing is auto-cleared from the registry.
+    // A finished job opens its result on the creation pages only while the user is still
+    // waiting on the draft it was queued from; while composing the next picture (or while
+    // another job is still running) it only lands in 作品/任务 and the page stays put.
     LaunchedEffect(jobs) {
         if (!seeded.value) {
             seeded.value = true
             jobs.forEach { snapshot -> if (!snapshot.isActive) handledJobIds.add(snapshot.id) }
+            draftAtLastSubmit = vm.draftFingerprint()
+            lastQueuedJobId = jobs.lastOrNull { it.isActive }?.id
             return@LaunchedEffect
+        }
+        jobs.filter { it.isActive && it.id !in watchedJobIds }.forEach { snapshot ->
+            watchedJobIds.add(snapshot.id)
+            draftAtLastSubmit = vm.draftFingerprint()
+            lastQueuedJobId = snapshot.id
         }
         val ended = jobs.filter { it.id !in handledJobIds && !it.isActive }
         if (ended.isEmpty()) return@LaunchedEffect
         vm.onJobFinished()
-        ended.forEach { snapshot ->
-            handledJobIds.add(snapshot.id)
-            when (snapshot.stage) {
-                JobRegistry.Stage.DONE -> {
-                    val names = runCatching { vm.taskStore.find(snapshot.id)?.resultNames }.getOrNull().orEmpty()
-                    val name = names.firstOrNull()
-                    if (screenNow == RootScreen.CREATE || screenNow == RootScreen.TEXT) {
-                        if (name != null) {
-                            resultName = name
-                            screen = RootScreen.RESULT
-                        } else {
-                            vm.post("结果已经出来了，去「作品」里看")
-                        }
-                    }
-                }
-                JobRegistry.Stage.FAILED -> {
-                    val reason = snapshot.message.takeIf { it.isNotBlank() } ?: "这次没生成成功"
-                    val answer = snackbar.showSnackbar(
-                        message = reason,
-                        actionLabel = "重试",
-                        duration = SnackbarDuration.Long,
-                    )
-                    if (answer == SnackbarResult.ActionPerformed) vm.submit()
-                }
-                else -> Unit
+        ended.forEach { snapshot -> handledJobIds.add(snapshot.id) }
+        val activeLeft = jobs.any { it.isActive }
+        val waitingOnSameDraft = vm.draftFingerprint() == draftAtLastSubmit
+        val onCreationPage = screenNow == RootScreen.CREATE || screenNow == RootScreen.TEXT
+        val lastDone = ended.lastOrNull { it.stage == JobRegistry.Stage.DONE }
+        if (lastDone != null && onCreationPage) {
+            val names = runCatching { vm.taskStore.find(lastDone.id)?.resultNames }.getOrNull().orEmpty()
+            val name = names.firstOrNull()
+            if (name != null && !activeLeft && waitingOnSameDraft) {
+                resultName = name
+                screen = RootScreen.RESULT
+            } else {
+                vm.post(if (name != null) "刚才那张已经好了，在「作品」里等你" else "结果已经出来了，去「作品」里看")
             }
+        }
+        ended.filter { it.stage == JobRegistry.Stage.FAILED }.forEach { snapshot ->
+            val reason = snapshot.message.takeIf { it.isNotBlank() } ?: "这次没生成成功"
+            // 重试 sends whatever draft is on screen now. Offer it only for the job queued
+            // from that same draft; for an older failure the task page's 填回面板 is the
+            // honest way back, not silently sending the next picture twice.
+            val retryable = snapshot.id == lastQueuedJobId && vm.draftFingerprint() == draftAtLastSubmit
+            val answer = snackbar.showSnackbar(
+                message = reason,
+                actionLabel = if (retryable) "重试" else null,
+                duration = SnackbarDuration.Long,
+            )
+            if (retryable && answer == SnackbarResult.ActionPerformed) vm.submit()
         }
     }
 
@@ -250,7 +266,9 @@ fun GlowApp(vm: GlowViewModel) {
         return
     }
 
-    val running = jobs.firstOrNull { it.isActive }
+    val activeJobs = jobs.filter { it.isActive }
+    val running = activeJobs.firstOrNull()
+    val activeCount = activeJobs.size
 
     Box(Modifier.fillMaxSize()) {
         when (screen) {
@@ -258,6 +276,7 @@ fun GlowApp(vm: GlowViewModel) {
                 CreateScreen(
                     vm = vm,
                     running = running,
+                    activeCount = activeCount,
                     onMore = {
                         moreFrom = RootScreen.CREATE
                         moreScenario = Scenario.RETOUCH
@@ -278,6 +297,7 @@ fun GlowApp(vm: GlowViewModel) {
                 TextScreen(
                     vm = vm,
                     running = running,
+                    activeCount = activeCount,
                     onBack = { screen = RootScreen.CREATE },
                     onTemplate = {
                         instrFrom = RootScreen.TEXT
@@ -315,6 +335,7 @@ fun GlowApp(vm: GlowViewModel) {
                 TemplateScreen(
                     vm = vm,
                     running = running,
+                    activeCount = activeCount,
                     onBack = {
                         vm.useTemplate = false
                         screen = RootScreen.TEXT

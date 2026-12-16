@@ -1,6 +1,7 @@
 package dev.haljk.glow.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -191,19 +192,89 @@ class WorkbenchUiTest {
     // --------------------------------------------------------- progress and result
 
     @Test
-    fun `a running job replaces the button with progress and locks the page`() {
+    fun `a running job leaves the home usable so the next retouch can be prepared`() {
         val vm = model()
-        JobRegistry.start("t-run", "精修 · 1 张", 1)
-        JobRegistry.submitted("t-run", "job-run")
-        JobRegistry.stage("t-run", JobRegistry.Stage.RUNNING, percent = 65)
+        vm.pickRef(listOf("content://next-photo"))
         compose.setContent { GlowTheme { GlowApp(vm) } }
         compose.waitForIdle()
 
+        JobRegistry.start("t-run", "精修 · 1 张", 1)
+        JobRegistry.submitted("t-run", "job-run")
+        JobRegistry.stage("t-run", JobRegistry.Stage.RUNNING, percent = 65)
+        compose.waitForIdle()
+
+        // Progress is still visible, but it no longer replaces the button or locks the page:
+        // the server queues jobs, so the next retouch must be preparable right away.
         compose.onNodeWithText("正在修图 · 65%").assertExists()
-        compose.onNodeWithText("开始修图").assertDoesNotExist()
-        // Nothing on this page may start a second job while this one is running.
-        compose.onNodeWithText("没有照片？写一句话出图").assertDoesNotExist()
-        compose.onNodeWithText("全部").assertDoesNotExist()
+        compose.onNodeWithText("开始修图").assertExists().assertIsNotEnabled()
+        compose.onNodeWithText("换一张").assertExists()
+        compose.onNodeWithText("常用").assertExists()
+        compose.onNodeWithText("没有照片？写一句话出图").assertExists()
+
+        compose.onNode(hasSetTextAction()).assertIsEnabled().performTextInput("再改成海边")
+        compose.waitForIdle()
+        // With the photo and a sentence, the next retouch is ready to submit while the first runs.
+        compose.onNodeWithText("开始修图").assertIsEnabled()
+        compose.onNodeWithText("正在修图 · 65%").assertExists()
+    }
+
+    @Test
+    fun `a running job leaves the write and template pages usable for the next picture`() {
+        val vm = model()
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+        openTextPage()
+        compose.onNode(hasSetTextAction()).performTextInput("第一张的描述")
+        compose.waitForIdle()
+
+        JobRegistry.start("t-run-text", "生成 · 1 张", 1)
+        JobRegistry.submitted("t-run-text", "job-run-text")
+        JobRegistry.stage("t-run-text", JobRegistry.Stage.RUNNING, percent = 65)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("正在生成 · 65%").assertExists()
+        compose.onNodeWithText("生成图片").assertExists().assertIsEnabled()
+        compose.onNodeWithText("用模板填").assertExists()
+        compose.onNodeWithText("存为常用").assertExists()
+        compose.onNode(hasSetTextAction()).assertIsEnabled().performTextInput("，再加一只船")
+        compose.waitForIdle()
+        compose.onNodeWithText("生成图片").assertIsEnabled()
+
+        // A second running job is counted on the progress block, not hidden.
+        JobRegistry.start("t-run-text-2", "生成 · 1 张", 1)
+        JobRegistry.submitted("t-run-text-2", "job-run-text-2")
+        compose.waitForIdle()
+        compose.onNodeWithText("另有 1 个任务在排队或生成").assertExists()
+
+        compose.onNodeWithText("用模板填").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("按模板填").assertExists()
+        compose.onNodeWithText("生成图片").assertExists().assertIsEnabled()
+    }
+
+    @Test
+    fun `a finished job does not take over while the next draft is being edited`() {
+        val item = saveResult("done-while-composing")
+        val vm = model()
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+        openTextPage()
+        compose.onNode(hasSetTextAction()).performTextInput("下一张：秋天的湖面")
+        compose.waitForIdle()
+
+        JobRegistry.start("t-next", "生成 · 1 张", 1)
+        JobRegistry.submitted("t-next", "job-next")
+        compose.waitForIdle()
+        // The user keeps writing the next picture while the previous one is still running.
+        compose.onNode(hasSetTextAction()).performTextInput("，再加一点薄雾")
+        compose.waitForIdle()
+        JobRegistry.finish("t-next", 1, listOf(item.name))
+        compose.waitForIdle()
+
+        // The result must not replace the draft that is being written.
+        compose.onNodeWithText("写一句话出图").assertExists()
+        compose.onNodeWithText("存到相册").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertIsEnabled()
     }
 
     @Test

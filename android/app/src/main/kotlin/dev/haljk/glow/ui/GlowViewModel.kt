@@ -533,6 +533,32 @@ class GlowViewModel(
         Scenario.RETOUCH -> refs.isNotEmpty() && prompt.isNotBlank()
     }
 
+    /**
+     * Identifies the draft on screen (what a submit would send right now).
+     *
+     * Several jobs may run at once and the page no longer locks while one does, so "a job
+     * finished" no longer means "the user is still waiting on it". The app compares this
+     * value with the draft captured when the job was queued: an unchanged value means the
+     * user is still waiting (auto-opening the result is welcome), a changed one means they
+     * are composing the next picture (do not take the page away from them).
+     */
+    fun draftFingerprint(): String = listOf(
+        scenarioName(),
+        prompt,
+        refs.joinToString(",") { it.uri },
+        useTemplate.toString(),
+        textHero,
+        textLook,
+        textScene,
+        textText,
+        textStyle,
+        ratio.id,
+        quality.name,
+        autoSize.toString(),
+        batchCount.toString(),
+        seedText,
+    ).joinToString("|")
+
     fun submitBlockedReason(): String? = when {
         scenario == Scenario.TEXT && !useTemplate && prompt.isBlank() -> "先写一句描述"
         scenario == Scenario.RETOUCH && refs.isEmpty() -> "还差一张图"
