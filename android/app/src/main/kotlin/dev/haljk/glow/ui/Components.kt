@@ -49,8 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -212,109 +215,118 @@ fun GalleryTile(
     onCompare: (() -> Unit)? = null,
 ) {
     val bitmap = rememberFileBitmap(file, targetPx = 420)
-    Column(
+    // 作品卡的高度跟着画面真实比例走：竖图高、横图矮、方图方（设计稿 library.html 的瀑布流）。
+    // 之前这里是固定 1:1 / 0.72，所有图被裁成一样大，用户在作品页一眼就看到"全是一样大的方块"。
+    val ratio = if (item.width > 0 && item.height > 0) {
+        item.width.toFloat() / item.height.toFloat()
+    } else {
+        1f
+    }
+    val shape = RoundedCornerShape(20.dp)
+    val metaShadow = Shadow(
+        color = Color.Black.copy(alpha = 0.82f),
+        offset = Offset(0f, 1f),
+        blurRadius = 4f,
+    )
+    Box(
         Modifier
             .fillMaxWidth()
+            .aspectRatio(ratio)
+            .clip(shape)
+            // Same shape and colour whether or not the bitmap has arrived: a
+            // "载入中" label next to loaded images reads as a broken file.
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            // Selection has to be visible on the picture itself: a count in the
+            // title ("已选 1 项") does not tell you which one, and batch delete
+            // makes guessing expensive.
+            .then(
+                if (selected) {
+                    Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape)
+                } else {
+                    Modifier
+                },
+            )
             .then(
                 if (onLongPress != null) {
                     Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongPress)
                 } else {
                     Modifier.clickable { onOpen() }
                 },
-            ),
+            )
+            .testTag("gallery-tile-${item.name}"),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(if (item.ratio > 0.4f) 1f else 0.72f)
-                .clip(RoundedCornerShape(16.dp))
-                // Same shape and colour whether or not the bitmap has arrived: a
-                // "载入中" label next to loaded images reads as a broken file.
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                // Selection has to be visible on the picture itself: a count in the
-                // title ("已选 1 项") does not tell you which one, and batch delete
-                // makes guessing expensive.
-                .then(
-                    if (selected) {
-                        Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
-                    } else {
-                        Modifier
-                    },
-                ),
-        ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = item.note.ifBlank { "生成结果" },
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            // Drawn after the image on purpose: a badge declared before a fillMaxSize
-            // Image ends up underneath it, which is why the first attempt showed no tick.
-            if (selected) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.Check,
-                        contentDescription = "已选中",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-            }
-            }
-            // Which service made it, on the picture itself: a result outlives the setting
-            // that produced it, and two services draw differently, so the tag has to travel
-            // with the card rather than be inferred from today's setting.
-            ProviderTag(
-                provider = item.provider,
-                onDark = true,
-                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = item.note.ifBlank { "生成结果" },
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
             )
-            if (onCompare != null) {
-                // The comparison lives one level deep (open the photo, then pick 并排);
-                // without this chip a result that does have an original is indistinguishable
-                // from one that does not.
-                Text(
-                    "对比",
-                    color = MaterialTheme.glow.onScrim,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.glow.scrim.copy(alpha = 0.62f))
-                        .clickable { onCompare() }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+        }
+        // Drawn after the image on purpose: a badge declared before a fillMaxSize
+        // Image ends up underneath it, which is why the first attempt showed no tick.
+        if (selected) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "已选中",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(17.dp),
                 )
             }
         }
-        if (item.note.isNotBlank()) {
-            Spacer(Modifier.height(5.dp))
+        if (onCompare != null) {
+            // The comparison lives one level deep (open the photo, then pick 并排);
+            // without this chip a result that does have an original is indistinguishable
+            // from one that does not. 设计稿把它放在右上角。
             Text(
-                item.note,
+                "对比",
+                color = MaterialTheme.glow.onScrim,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.glow.scrim.copy(alpha = 0.62f))
+                    .clickable { onCompare() }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
-        // The size the service said it made, then the one the file measures. It used to be
-        // absent from the card entirely, and an empty string must not become "0×0".
-        val size = shownSize(item.actualSize, item.width, item.height)
-        Text(
-            listOf(relativeTime(item.createdAt), size).filter { it.isNotEmpty() }.joinToString(" · "),
-            style = MaterialTheme.typography.labelMedium,
-            // 75% ink measured 3.44:1 on the page; a 14sp line needs 4.5:1.
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // 服务与尺寸叠在画面底部（设计稿的 work-meta）：服务用短名，尺寸优先用服务自报的，
+        // 没有就取文件量出来的宽高。文字带阴影，亮图上也读得清；不再额外压一层渐变，
+        // 否则按真实颜色核对瀑布流卡片大小时会被遮住。
+        Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                providerShortLabel(item.provider),
+                color = MaterialTheme.glow.onScrim,
+                style = MaterialTheme.typography.labelMedium.copy(shadow = metaShadow),
+                maxLines = 1,
+            )
+            Spacer(Modifier.weight(1f))
+            val size = shownSize(item.actualSize, item.width, item.height)
+            if (size.isNotBlank()) {
+                Text(
+                    size,
+                    color = MaterialTheme.glow.onScrim,
+                    style = MaterialTheme.typography.labelMedium.copy(shadow = metaShadow),
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

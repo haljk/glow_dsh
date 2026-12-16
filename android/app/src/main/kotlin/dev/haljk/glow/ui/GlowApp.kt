@@ -47,11 +47,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1044,7 +1043,7 @@ private fun LibraryScreen(
     // 归档箱 is not a separate place: it is the same list with a filter, so a result has
     // one home instead of two screens that both claim to show "what you made".
     var archivedOnly by remember { mutableStateOf(false) }
-    val gridState = rememberLazyGridState()
+    val gridState = rememberLazyStaggeredGridState()
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -1163,13 +1162,16 @@ private fun LibraryScreen(
                     )
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                // 瀑布流：两列各自往下排，卡片高度由画面真实比例决定（设计稿 library.html 的
+                // columns:2 + 每卡 aspect-ratio）。等行高的旧网格会按同行的最高卡留白，
+                // 竖图/横图混排时右边一列全是空洞。
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
                     modifier = Modifier.widthIn(max = ContentMaxWidth).fillMaxHeight(),
                     state = gridState,
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalItemSpacing = 10.dp,
                 ) {
                     items(list, key = { it.name }) { item ->
                         GalleryTile(

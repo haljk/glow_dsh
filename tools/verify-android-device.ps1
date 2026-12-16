@@ -127,6 +127,60 @@ function Shot([string]$name) {
     Adb pull /sdcard/shot.png (Join-Path $outPath "$name.png") | Out-Null
 }
 
+function New-SolidPng([string]$path, [int]$width, [int]$height, [int]$r, [int]$g, [int]$b) {
+    Add-Type -AssemblyName System.Drawing
+    $bmp = New-Object System.Drawing.Bitmap($width, $height)
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $gfx.Clear([System.Drawing.Color]::FromArgb(255, $r, $g, $b))
+    $gfx.Dispose()
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+}
+
+function Get-BitmapPixels([string]$path) {
+    Add-Type -AssemblyName System.Drawing
+    $bmp = [System.Drawing.Bitmap]::FromFile($path)
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $bmp.Height)
+    $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bytes = New-Object byte[] ($data.Stride * $data.Height)
+    [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+    $stride = $data.Stride
+    $w = $bmp.Width
+    $h = $bmp.Height
+    $bmp.UnlockBits($data)
+    $bmp.Dispose()
+    return [pscustomobject]@{ Width = $w; Height = $h; Stride = $stride; Data = $bytes }
+}
+
+# 在真实截图里找一块纯色（瀑布流种子图的实色）的包围盒；采样步长 2 像素够用，也快。
+function Get-ColorBounds($img, [int]$r, [int]$g, [int]$b, [int]$tol = 18, [int]$step = 2) {
+    $bytes = $img.Data
+    $minX = $img.Width
+    $maxX = -1
+    $minY = $img.Height
+    $maxY = -1
+    $count = 0
+    for ($y = 0; $y -lt $img.Height; $y += $step) {
+        $row = $y * $img.Stride
+        for ($x = 0; $x -lt $img.Width; $x += $step) {
+            $i = $row + $x * 4
+            if ([Math]::Abs([int]$bytes[$i + 2] - $r) -le $tol -and
+                [Math]::Abs([int]$bytes[$i + 1] - $g) -le $tol -and
+                [Math]::Abs([int]$bytes[$i] - $b) -le $tol) {
+                if ($x -lt $minX) { $minX = $x }
+                if ($x -gt $maxX) { $maxX = $x }
+                if ($y -lt $minY) { $minY = $y }
+                if ($y -gt $maxY) { $maxY = $y }
+                $count++
+            }
+        }
+    }
+    return [pscustomobject]@{
+        MinX = $minX; MaxX = $maxX; MinY = $minY; MaxY = $maxY
+        Width = ($maxX - $minX + $step); Height = ($maxY - $minY + $step); Count = $count
+    }
+}
+
 # ---------------------------------------------------------------------------
 
 Step '模拟器就绪' {
@@ -229,6 +283,18 @@ Step '启动应用' {
     # 再补回通知权限（pm clear 会把 install -g 授的运行时权限一并清掉）。
     Adb shell pm clear dev.haljk.glow | Out-Null
     Adb shell pm grant dev.haljk.glow android.permission.POST_NOTIFICATIONS | Out-Null
+    # 种子作品：三张纯色图，三种真实比例（竖 2:3、方 1:1、横 3:2）。第 13 步用它们在截图里
+    # 量卡片的像素包围盒——等行高网格会把第三张排在最高那列下面，瀑布流会先接较短那列。
+    $gallerySeed = Join-Path $outPath 'gallery-seed'
+    New-Item -ItemType Directory -Force -Path $gallerySeed | Out-Null
+    New-SolidPng (Join-Path $gallerySeed 'masonry-tall.png') 600 900 200 30 30
+    New-SolidPng (Join-Path $gallerySeed 'masonry-square.png') 800 800 30 170 70
+    New-SolidPng (Join-Path $gallerySeed 'masonry-wide.png') 900 600 30 80 210
+    Adb shell run-as dev.haljk.glow mkdir -p files/gallery | Out-Null
+    foreach ($seedName in @('masonry-tall.png', 'masonry-square.png', 'masonry-wide.png')) {
+        Adb push (Join-Path $gallerySeed $seedName) "/data/local/tmp/$seedName" | Out-Null
+        Adb shell run-as dev.haljk.glow cp "/data/local/tmp/$seedName" "files/gallery/$seedName" | Out-Null
+    }
     Adb shell am force-stop dev.haljk.glow | Out-Null
     Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
     Start-Sleep -Seconds 2
@@ -450,6 +516,60 @@ Step '切回 H3 并进入作品页' {
     Require-Texts $gallery '作品页' @('作品')
     if (-not (Find-Node $gallery '创作')) { throw '作品页缺少底部导航「创作」' }
     Shot '10-gallery'
+}
+
+Step '作品页瀑布流按真实画面比例（像素核对）' {
+    $gallery = Get-Ui
+    Require-Texts $gallery '作品页（含三张种子作品）' @('作品', '全部 3', '已归档 0')
+    Shot '11-gallery-masonry'
+    $shot = Join-Path $outPath '11-gallery-masonry.png'
+    $img = Get-BitmapPixels $shot
+    # 种子图颜色（红=竖 2:3，绿=方 1:1，蓝=横 3:2）。
+    $red = Get-ColorBounds $img 200 30 30
+    $green = Get-ColorBounds $img 30 170 70
+    $blue = Get-ColorBounds $img 30 80 210
+    $geometry = @(
+        "截图 $($img.Width)x$($img.Height)（采样步长 2px）"
+        "高卡（红，种子 600x900）: x=$($red.MinX)..$($red.MaxX) y=$($red.MinY)..$($red.MaxY) 宽=$($red.Width) 高=$($red.Height) 像素=$($red.Count)"
+        "方卡（绿，种子 800x800）: x=$($green.MinX)..$($green.MaxX) y=$($green.MinY)..$($green.MaxY) 宽=$($green.Width) 高=$($green.Height) 像素=$($green.Count)"
+        "横卡（蓝，种子 900x600）: x=$($blue.MinX)..$($blue.MaxX) y=$($blue.MinY)..$($blue.MaxY) 宽=$($blue.Width) 高=$($blue.Height) 像素=$($blue.Count)"
+    )
+    [System.IO.File]::WriteAllLines((Join-Path $outPath 'masonry-geometry.txt'), $geometry, (New-Object System.Text.UTF8Encoding($false)))
+    foreach ($pair in @(@('高卡（红）', $red), @('方卡（绿）', $green), @('横卡（蓝）', $blue))) {
+        if ($pair[1].Count -lt 2000) { throw "$($pair[0]) 在作品页截图里找不到（像素 $($pair[1].Count)），作品卡可能没有按真实画面显示" }
+    }
+    if (-not ($red.Height -gt $green.Height -and $green.Height -gt $blue.Height)) {
+        throw "三张卡片高度没有随画面比例不同：高卡 $($red.Height) / 方卡 $($green.Height) / 横卡 $($blue.Height)（一样高就是把图裁成了同尺寸）"
+    }
+    foreach ($card in @($red, $green, $blue)) {
+        if ([Math]::Abs($card.Width - $green.Width) -gt 24) {
+            throw "三张卡片宽度不一致：高卡 $($red.Width) / 方卡 $($green.Width) / 横卡 $($blue.Width)"
+        }
+    }
+    $tallExpected = $green.Width * 900.0 / 600.0
+    $wideExpected = $green.Width * 600.0 / 900.0
+    if ([Math]::Abs($red.Height - $tallExpected) -gt $tallExpected * 0.12) {
+        throw "高卡高度 $($red.Height) 与 2:3 预期 $([Math]::Round($tallExpected)) 不符"
+    }
+    if ([Math]::Abs($blue.Height - $wideExpected) -gt $wideExpected * 0.12) {
+        throw "横卡高度 $($blue.Height) 与 3:2 预期 $([Math]::Round($wideExpected)) 不符"
+    }
+    $lefts = @($red.MinX, $green.MinX, $blue.MinX) | Sort-Object -Unique
+    if ($lefts.Count -ne 2) { throw "三张卡片没有落成两列：左边界 $($lefts -join ', ')" }
+    $cards = @(
+        [pscustomobject]@{ Name = '高卡（红）'; MinY = $red.MinY; MaxY = $red.MaxY }
+        [pscustomobject]@{ Name = '方卡（绿）'; MinY = $green.MinY; MaxY = $green.MaxY }
+        [pscustomobject]@{ Name = '横卡（蓝）'; MinY = $blue.MinY; MaxY = $blue.MaxY }
+    )
+    $sorted = @($cards | Sort-Object MinY)
+    if ([Math]::Abs($sorted[0].MinY - $sorted[1].MinY) -gt 8) { throw "前两张卡片没有并排起头：$($sorted[0].MinY) / $($sorted[1].MinY)" }
+    $shortBottom = [Math]::Min($sorted[0].MaxY, $sorted[1].MaxY)
+    $longBottom = [Math]::Max($sorted[0].MaxY, $sorted[1].MaxY)
+    $third = $sorted[2]
+    if (-not ($third.MinY -gt $shortBottom -and $third.MinY -lt $longBottom)) {
+        throw "第三张（$($third.Name)）没有接在较短那列下面：top=$($third.MinY)，两列底部 $shortBottom / $longBottom（等行高网格会落在 $longBottom 之下）"
+    }
+    Write-Host "   高卡 $($red.Height)px / 方卡 $($green.Height)px / 横卡 $($blue.Height)px；第三张 top=$($third.MinY) 夹在 $shortBottom 与 $longBottom 之间"
 }
 
 # ---------------------------------------------------------------------------

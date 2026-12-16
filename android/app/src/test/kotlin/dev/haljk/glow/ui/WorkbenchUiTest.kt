@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -88,6 +89,9 @@ class WorkbenchUiTest {
         keepReferenceCopies: Boolean = false,
         isEdit: Boolean = false,
         scenario: String = ResultScenario.TEXT,
+        width: Int = 1536,
+        height: Int = 1024,
+        actualSize: String = "1536x1024",
     ) = GalleryStore(File(RuntimeEnvironment.getApplication().filesDir, "gallery"))
         .also { it.ensureDir() }
         .save(
@@ -96,8 +100,8 @@ class WorkbenchUiTest {
             prompt = "把城市天际线换成碧绿海滩",
             note = note,
             seed = 7L,
-            width = 1536,
-            height = 1024,
+            width = width,
+            height = height,
             seconds = 20.0,
             revisedPrompt = "",
             referenceBytes = referenceBytes,
@@ -105,7 +109,7 @@ class WorkbenchUiTest {
             isEditResult = isEdit,
             scenario = scenario,
             provider = provider,
-            actualSize = "1536x1024",
+            actualSize = actualSize,
         )
 
     // ------------------------------------------------------------- the new home
@@ -319,6 +323,42 @@ class WorkbenchUiTest {
         compose.onNodeWithText("Qwen").assertExists()
         // The size the service said it produced, not a blank and not 0×0.
         compose.onNodeWithText("1536×1024", substring = true).assertExists()
+    }
+
+    @Test
+    fun `the library flows as a two-column waterfall using each picture's own proportions`() {
+        saveResult("masonry-wide", width = 1600, height = 800, actualSize = "1600x800")
+        saveResult("masonry-square", width = 1024, height = 1024, actualSize = "1024x1024")
+        saveResult("masonry-tall", width = 800, height = 1600, actualSize = "800x1600")
+        val vm = launch()
+
+        compose.onNodeWithText("作品").performClick()
+        compose.waitForIdle()
+
+        fun bounds(name: String) =
+            compose.onNodeWithTag("gallery-tile-$name")
+                .fetchSemanticsNode().boundsInRoot
+        val wide = bounds("masonry-wide.png")
+        val square = bounds("masonry-square.png")
+        val tall = bounds("masonry-tall.png")
+        val w = wide.width
+
+        // 卡片高度跟着画面真实比例：2:1 横图是半个方卡高，1:1 是方卡，1:2 竖图是两倍高。
+        // 旧实现恒用 1:1（窄图 0.72），三者高度会一样，这条断言就是专门拦它的。
+        assertEquals("wide 2:1 card is half as tall as it is wide", w * 0.5f, wide.height, w * 0.04f)
+        assertEquals("square 1:1 card is square", w, square.height, w * 0.04f)
+        assertEquals("tall 1:2 card is twice as tall as it is wide", w * 2f, tall.height, w * 0.04f)
+        assertTrue("all three heights differ", tall.height > square.height && square.height > wide.height)
+
+        // 瀑布流而不是等行高网格：前两张并排起头，第三张接在较短那列下面，
+        // 不会等较高那一列结束才出现（等行高网格的第三张 top 一定在 longBottom 之下）。
+        val order = vm.activeItems.map { bounds(it.name) }
+        assertEquals("the first two cards start on the same row", order[0].top, order[1].top, 2f)
+        assertTrue("the first two cards sit in different columns", order[0].left != order[1].left)
+        val shortBottom = minOf(order[0].bottom, order[1].bottom)
+        val longBottom = maxOf(order[0].bottom, order[1].bottom)
+        assertTrue("the third card waits for the shorter column", order[2].top > shortBottom)
+        assertTrue("the third card does not wait for the taller column", order[2].top < longBottom)
     }
 
     // ------------------------------------------------------------- settings (2.3)
