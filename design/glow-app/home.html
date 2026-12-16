@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="dsh-design" content="app 390x844">
-<meta name="dsh-states" content="empty:还没选照片, ready:选好照片填好提示词, generating:正在修图">
+<meta name="dsh-states" content="empty:还没选照片, ready:选好照片填好提示词, generating:正在修图, done:任务完成，可查看">
 <title>创作 · 阁楼</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
@@ -15,6 +15,7 @@
   html[data-state="empty"] .flow-app .e { display: block; }
   html[data-state="generating"] .flow-app .g { display: block; }
   html[data-state="ready"] .flow-app .flow-go { display: inline-flex; }
+  html[data-state="done"] .flow-app .flow-go { display: inline-flex; }
   /* 正在修图时锁住这一步的输入与次要链接 */
   html[data-state="generating"] .flow-app .say-chips,
   html[data-state="generating"] .flow-app .flow-alt,
@@ -88,6 +89,11 @@
       <span class="flow-progress-num tnum" id="flow-progress-label">正在修图 · 65%</span>
       <progress class="flow-progress-line" max="100" value="65" aria-labelledby="flow-progress-label"></progress>
     </div>
+  </div>
+
+  <div class="flow-toast" role="status" aria-live="polite">
+    <p>刚才那张已经好了</p>
+    <a class="btn btn-primary btn-sm" href="viewer.html">查看</a>
   </div>
 
   <div class="tabbar-wrap">

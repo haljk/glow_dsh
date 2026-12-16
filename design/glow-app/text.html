@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="dsh-design" content="app 390x844">
-<meta name="dsh-states" content="empty:还没写描述, ready:写好描述">
+<meta name="dsh-states" content="empty:还没写描述, ready:写好描述, done:任务完成，可查看">
 <title>写一句话出图 · 阁楼</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
@@ -13,6 +13,7 @@
   html[data-state="empty"] .text-app .r { display: none; }
   html[data-state="empty"] .text-app .e { display: block; }
   html[data-state="ready"] .text-app .flow-go { display: inline-flex; }
+  html[data-state="done"] .text-app .flow-go { display: inline-flex; }
 </style>
 </head>
 <body>
@@ -54,6 +55,11 @@
     <p class="flow-hint e">先写一句想画什么</p>
     <a class="btn btn-primary btn-lg btn-block flow-go" href="library.html">生成图片</a>
     <button class="btn btn-primary btn-lg btn-block is-disabled e" type="button" disabled>生成图片</button>
+  </div>
+
+  <div class="flow-toast" role="status" aria-live="polite">
+    <p>刚才那张已经好了</p>
+    <a class="btn btn-primary btn-sm" href="viewer.html?state=solo">查看</a>
   </div>
 
 </div>

@@ -291,7 +291,7 @@ class WorkbenchUiTest {
     }
 
     @Test
-    fun `a finished job stays on the page and leaves the result to the works detail`() {
+    fun `a finished job shows a prompt whose 查看 action opens the works detail`() {
         val item = saveResult("done-text")
         val vm = model()
         compose.setContent { GlowTheme { GlowApp(vm) } }
@@ -302,17 +302,16 @@ class WorkbenchUiTest {
         JobRegistry.finish("t-done", 1, listOf(item.name))
         compose.waitForIdle()
 
-        // 独立「结果」页已去掉：任务完成后不切页，也不出现旧结果页的按钮。
-        compose.onNodeWithText("阁楼").assertExists()
-        compose.onNodeWithText("开始修图").assertExists()
-        compose.onNodeWithText("结果").assertDoesNotExist()
-        compose.onNodeWithText("存到相册").assertDoesNotExist()
+        // 不自动截图/打开任何结果页：只在底部提示条里给「刚才那张已经好了」+「查看」。
+        compose.onNodeWithText("刚才那张已经好了").assertExists()
+        compose.onNodeWithText("查看").assertExists()
+        compose.onNodeWithText("按这张重做").assertDoesNotExist()
         compose.onNodeWithText("再改一张").assertDoesNotExist()
         compose.onNodeWithText("再写一张").assertDoesNotExist()
         compose.onNodeWithText("看这张大图").assertDoesNotExist()
 
-        // 结果只在「作品」里打开作品详情（唯一的查看页）。
-        vm.openResult(item.name)
+        // 点提示里的「查看」→ 唯一作品详情（查看/对比）页。
+        compose.onNodeWithText("查看").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("按这张重做").assertExists()
         compose.onNodeWithText("继续改这张").assertExists()
@@ -323,7 +322,7 @@ class WorkbenchUiTest {
     }
 
     @Test
-    fun `an edit result opens in the works detail with the original and compare controls`() {
+    fun `a finished edit job prompts 查看 and opens the works detail with compare controls`() {
         val item = saveResult(
             "done-edit",
             note = "把城市天际线换成碧绿海滩",
@@ -336,7 +335,15 @@ class WorkbenchUiTest {
         compose.setContent { GlowTheme { GlowApp(vm) } }
         compose.waitForIdle()
 
-        vm.openResult(item.name)
+        JobRegistry.start("t-edit", "精修 · 1 张", 1)
+        JobRegistry.submitted("t-edit", "job-edit")
+        JobRegistry.finish("t-edit", 1, listOf(item.name))
+        compose.waitForIdle()
+
+        // 先给提示、不自动打开；点「查看」才进唯一的作品详情。
+        compose.onNodeWithText("刚才那张已经好了").assertExists()
+        compose.onNodeWithText("按这张重做").assertDoesNotExist()
+        compose.onNodeWithText("查看").performClick()
         compose.waitForIdle()
 
         // 保留的「作品详情」页：原图/结果切换 + 切换/并排/滑动 + 作品操作。

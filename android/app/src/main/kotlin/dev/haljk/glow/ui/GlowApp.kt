@@ -70,6 +70,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -183,8 +184,8 @@ fun GlowApp(vm: GlowViewModel) {
     // they had just finished: only a job that ends after we started watching counts.
     val seeded = remember { mutableStateOf(false) }
     val handledJobIds = remember { mutableSetOf<String>() }
-    // 结果页已去掉：结果只进「作品」，在作品里打开作品详情（查看页）。这里仅记录最近一次
-    // 提交的草稿，供失败弹条的「重试」判断是否还是同一张草稿，不再自动跳任何结果页。
+    // 结果页已去掉：结果只进「作品」。这里仍记录最近一次提交的草稿，供失败弹条的「重试」
+    // 判断是否还是同一张草稿；任务完成时不自动跳页，只给一条带「查看」动作的提示。
     val watchedJobIds = remember { mutableSetOf<String>() }
     var draftAtLastSubmit by remember { mutableStateOf(vm.draftFingerprint()) }
     var lastQueuedJobId by remember { mutableStateOf<String?>(null) }
@@ -209,11 +210,26 @@ fun GlowApp(vm: GlowViewModel) {
         if (ended.isEmpty()) return@LaunchedEffect
         vm.onJobFinished()
         ended.forEach { snapshot -> handledJobIds.add(snapshot.id) }
-        // 不再有结果页：不切页、不打开任何结果页；结果只在「作品」里打开作品详情。
-        // 用户正好在创作页时只提醒一句，免得以为任务没完成。
-        val onCreationPage = screenNow == RootScreen.CREATE || screenNow == RootScreen.TEXT
-        if (onCreationPage && ended.any { it.stage == JobRegistry.Stage.DONE }) {
-            vm.post("刚才那张已经好了，在「作品」里等你")
+        // 不再有独立「结果」页，也不自动跳页：任务完成时在根级弹条里给一句提示 + 「查看」按钮；
+        // 点「查看」进入该结果的唯一作品详情（查看/对比）页。提示在任何页面都出现（不依赖当前页，
+        // 也不看草稿是否改过——因为不会抢页面）。
+        val lastDone = ended.lastOrNull { it.stage == JobRegistry.Stage.DONE }
+        if (lastDone != null) {
+            val names = runCatching { vm.taskStore.find(lastDone.id)?.resultNames }.getOrNull().orEmpty()
+            val name = names.firstOrNull()
+            if (name != null) {
+                val answer = snackbar.showSnackbar(
+                    message = "刚才那张已经好了",
+                    actionLabel = "查看",
+                    duration = SnackbarDuration.Long,
+                )
+                if (answer == SnackbarResult.ActionPerformed) {
+                    vm.openInSideBySide = false
+                    vm.openResult(name)
+                }
+            } else {
+                vm.post("结果已经出来了，去「作品」里看")
+            }
         }
         ended.filter { it.stage == JobRegistry.Stage.FAILED }.forEach { snapshot ->
             val reason = snapshot.message.takeIf { it.isNotBlank() } ?: "这次没生成成功"
@@ -249,8 +265,8 @@ fun GlowApp(vm: GlowViewModel) {
                 onBackToWorkbench = { screen = RootScreen.CREATE },
             )
             // A job can fail while the viewer is open; the reason and 重试 must not be hidden under it.
-            SnackbarHost(
-                hostState = snackbar,
+            GlowSnackbarHost(
+                snackbar,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -468,16 +484,61 @@ fun GlowApp(vm: GlowViewModel) {
             }
         }
 
-        // One host above every page carries job failures (reason + 重试), so landing on
-        // 任务 / 设置 when a job fails never hides the message. Library's Scaffold no longer
-        // draws its own host, so the snackbar is shown exactly once.
-        SnackbarHost(
-            hostState = snackbar,
+        // One host above every page carries job failures (reason + 重试) and the completion
+        // prompt (刚才那张已经好了 + 查看), so landing on 任务 / 设置 when a job finishes never
+        // hides the message. Library's Scaffold no longer draws its own host, so it shows once.
+        GlowSnackbarHost(
+            snackbar,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 86.dp),
         )
+    }
+}
+
+/**
+ * 完成/失败提示条的外形按设计稿 `design/glow-app` 的墨金提示条：深色浮层、浅色文字、
+ * 右侧香槟金胶囊按钮（44dp 高）。默认 Material 提示条是浅底深字，与这套深色界面不一致。
+ */
+@Composable
+private fun GlowSnackbarHost(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier,
+) {
+    SnackbarHost(hostState = hostState, modifier = modifier) { data ->
+        val actionLabel = data.visuals.actionLabel
+        val shape = RoundedCornerShape(16.dp)
+        Snackbar(
+            shape = shape,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, shape),
+            action = actionLabel?.let { label ->
+                {
+                    Surface(
+                        onClick = { data.performAction() },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            },
+        ) {
+            Text(data.visuals.message, style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
 
