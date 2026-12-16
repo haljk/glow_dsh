@@ -218,14 +218,18 @@ fun GlowApp(vm: GlowViewModel) {
             val names = runCatching { vm.taskStore.find(lastDone.id)?.resultNames }.getOrNull().orEmpty()
             val name = names.firstOrNull()
             if (name != null) {
-                val answer = snackbar.showSnackbar(
-                    message = "刚才那张已经好了",
-                    actionLabel = "查看",
-                    duration = SnackbarDuration.Long,
-                )
-                if (answer == SnackbarResult.ActionPerformed) {
-                    vm.openInSideBySide = false
-                    vm.openResult(name)
+                // 提示条放在独立的协程里：两个任务前后脚完成时，jobs 变化会重启上面的
+                // LaunchedEffect，若在这里直接 await showSnackbar，提示会被取消掉。
+                scope.launch {
+                    val answer = snackbar.showSnackbar(
+                        message = "刚才那张已经好了",
+                        actionLabel = "查看",
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (answer == SnackbarResult.ActionPerformed) {
+                        vm.openInSideBySide = false
+                        vm.openResult(name)
+                    }
                 }
             } else {
                 vm.post("结果已经出来了，去「作品」里看")

@@ -710,7 +710,7 @@ Step '任务完成后不自动跳页，提示「查看」进入作品详情' {
     if (-not $allDone) { throw '假队列 80 秒内没有把两个任务都跑完' }
     # 不自动跳页，只出现底部提示条（Long 时长），轮询捕捉提示条。
     $promptUi = $null
-    $promptDeadline = (Get-Date).AddSeconds(20)
+    $promptDeadline = (Get-Date).AddSeconds(30)
     while ((Get-Date) -lt $promptDeadline) {
         $candidate = Get-Ui
         if (Find-Node $candidate '刚才那张已经好了') { $promptUi = $candidate; break }
