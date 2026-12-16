@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="plain">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="plain:直接发送, template:按模板拼好">
+<title>会发送的指令 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .instr .only-template { display: none; }
+  html[data-state="template"] .instr .only-plain { display: none; }
+  html[data-state="template"] .instr .only-template { display: block; }
+
+  .instr .instr-lead { font-size: var(--text-sm); color: var(--color-muted); line-height: 1.75; margin: 0 2px 14px; text-wrap: balance; }
+  .instr .instruction-card { padding: 18px; }
+  .instr .instruction-text { font-size: var(--text-md); line-height: 1.85; letter-spacing: 0.01em; }
+  .instr .mark {
+    background: var(--color-primary-soft);
+    color: var(--color-primary-strong);
+    padding: 0 2px;
+    border-radius: 4px;
+  }
+  .instr .instr-foot .note { margin-bottom: 10px; }
+  .instr .instr-foot .note span { text-wrap: balance; }
+</style>
+</head>
+<body>
+<div class="app instr">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="会发送的指令" back="home.html"></c-subbar>
+
+  <main class="scroll">
+    <div class="only-plain">
+      <p class="instr-lead">发出去的就是这一句，一个字都不改；连「图1」也原样发。</p>
+      <section class="card instruction-card" aria-label="要发送的内容">
+        <p class="instruction-text">平静湖面上的木船和倒影，清晨薄雾</p>
+      </section>
+    </div>
+
+    <div class="only-template">
+      <p class="instr-lead">金色是你写的那句，其余是应用补的这些约束。</p>
+      <section class="card instruction-card" aria-label="按模板拼好的内容">
+        <p class="instruction-text">生成一张1:1 方形图片，用于<mark class="mark">干净</mark>风格的画面。画面主体：<mark class="mark">雨后的旧书店里的小女孩</mark>。外观：<mark class="mark">米色风衣，长发</mark>。场景：<mark class="mark">雨后的旧书店，暖黄的吊灯</mark>。光线明亮均匀，画面干净。风格：<mark class="mark">干净</mark>。画面不含任何文字、字母、数字与水印。</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footbar safe-bottom instr-foot">
+    <div class="note">
+      <svg class="icon" aria-hidden="true"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+      <span>你说的话不会被悄悄改写；分享给别人的时候，发出去的也是这一整段。</span>
+    </div>
+    <a class="btn btn-primary btn-block" href="home.html">知道了</a>
+  </footer>
+
+</div>
+</body>
+</html>

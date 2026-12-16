@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="all">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="all:全部作品, archived:已归档, select:多选中, archivedselect:归档里多选, delete:删除确认, empty:空状态">
+<title>作品 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 四个状态各自成为一列，状态之间整块切换 */
+  .lib-state { display: none; flex: 1 1 auto; min-height: 0; flex-direction: column; }
+  html[data-state="all"] .lib-state.is-all,
+  html[data-state="archived"] .lib-state.is-archived,
+  html[data-state="select"] .lib-state.is-select,
+  html[data-state="archivedselect"] .lib-state.is-archivedselect,
+  html[data-state="delete"] .lib-state.is-delete,
+  html[data-state="empty"] .lib-state.is-empty { display: flex; }
+  html[data-state="delete"] .lib-state.is-delete { position: relative; flex: 1; }
+
+  .lib-grow { flex: 1; }
+  .lib-choice {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 8px;
+    border-radius: var(--radius-full);
+    font-size: var(--text-sm);
+    color: var(--color-primary-strong);
+    white-space: nowrap;
+    transition: background var(--dur) var(--ease);
+  }
+  .lib-choice:active { background: var(--color-surface-2); }
+  .lib-selectbar .topline-title { flex: 1; min-width: 0; }
+
+  .lib-count {
+    font-size: var(--text-xs);
+    color: var(--color-muted);
+    line-height: 1.5;
+    margin: 10px 2px;
+  }
+  .lib-archnote {
+    font-size: var(--text-xs);
+    color: var(--color-muted);
+    line-height: 1.6;
+    margin: 10px 2px 0;
+  }
+  .lib-more { display: flex; justify-content: center; padding: 4px 0 8px; }
+
+  /* 作品卡片：竖图高、横图矮、方图方，比例由每张卡片内联的 aspect-ratio 决定 */
+  .lib-card,
+  .lib-pick {
+    display: block;
+    width: 100%;
+    border-radius: var(--radius-xl);
+    overflow: hidden;
+    background: var(--color-surface-2);
+    transition: transform var(--dur-fast) var(--ease);
+  }
+  .lib-card:active,
+  .lib-pick:active { transform: scale(0.985); }
+  .lib-open { position: absolute; inset: 0; display: block; }
+  .lib-card img { width: 100%; height: 100%; object-fit: cover; }
+  .lib-pick { padding: 0; text-align: left; }
+  .lib-pick img { width: 100%; height: 100%; object-fit: cover; }
+  .lib-card .work-meta .spacer { flex: 1 1 auto; }
+  .lib-pick .work-meta .spacer { flex: 1 1 auto; }
+
+  /* 对比角标：视作独立入口，点击区保持 44 高 */
+  .lib-card .lib-cmp {
+    top: 6px;
+    right: 6px;
+    height: auto;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 12px;
+    font-size: var(--text-xs);
+    gap: 5px;
+    transition: transform var(--dur-fast) var(--ease);
+  }
+  .lib-cmp:active { transform: scale(0.96); }
+
+  /* 多选态底部操作条 */
+  .lib-foot { padding-top: 10px; }
+  .lib-actions { display: flex; gap: 8px; }
+  .lib-act { flex: 1; min-width: 0; min-height: 48px; padding: 0 12px; font-size: var(--text-sm); }
+  .lib-delnote {
+    margin-top: 8px;
+    font-size: var(--text-xs);
+    line-height: 1.55;
+    color: var(--color-muted);
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <c-statusbar></c-statusbar>
+
+  <!-- 全部作品 -->
+  <section class="lib-state is-all" aria-label="全部作品">
+    <header class="topline">
+      <h1 class="page-title">作品</h1>
+      <span class="lib-grow"></span>
+      <a class="lib-choice" href="library.html?state=select">选择</a>
+      <a class="icon-btn" href="settings.html" aria-label="设置">
+        <svg class="icon"><use href="icons.svg#ic-tabler-settings-outline"></use></svg>
+      </a>
+    </header>
+
+    <main class="scroll">
+      <div class="seg" role="tablist" aria-label="作品筛选">
+        <a class="on" href="library.html" role="tab" aria-selected="true">全部 <span class="seg-count">24</span></a>
+        <a href="library.html?state=archived" role="tab" aria-selected="false">已归档 <span class="seg-count">3</span></a>
+      </div>
+
+      <p class="lib-count tnum">已显示 10 / 共 24 张</p>
+
+      <div class="masonry">
+        <div class="work lib-card" style="aspect-ratio: 2 / 3">
+          <a class="lib-open" href="viewer.html" aria-label="查看作品：古镇红灯笼小巷，H3，1024×1536">
+            <img src="assets/ai-photo-scenery-06.jpg" alt="傍晚挂着红灯笼的古镇小巷">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+          </a>
+          <a class="shot-tag lib-cmp" href="compare.html?state=side" aria-label="对比原图和结果">
+            <svg class="icon"><use href="icons.svg#ic-tabler-photo-check-outline"></use></svg>对比
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 1 / 1">
+          <a class="lib-open" href="viewer.html?state=solo" aria-label="查看作品：床头柜台灯，Qwen，1024×1024">
+            <img src="assets/ai-photo-hotel-08.jpg" alt="床头柜上的暖光台灯">
+            <span class="work-meta"><span>Qwen</span><span class="spacer"></span><span class="tnum">1024×1024</span></span>
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 3 / 2">
+          <a class="lib-open" href="viewer.html" aria-label="查看作品：山村民宿卧室，H3，1536×1024">
+            <img src="assets/ai-photo-hotel-01.jpg" alt="山村民宿里窗边的卧室">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1536×1024</span></span>
+          </a>
+          <a class="shot-tag lib-cmp" href="compare.html?state=side" aria-label="对比原图和结果">
+            <svg class="icon"><use href="icons.svg#ic-tabler-photo-check-outline"></use></svg>对比
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 2 / 3">
+          <a class="lib-open" href="viewer.html" aria-label="查看作品：木椅上的皮质手提包，H3，1024×1536">
+            <img src="assets/ai-photo-fashion-06.jpg" alt="放在木椅上的棕色皮质手提包">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+          </a>
+          <a class="shot-tag lib-cmp" href="compare.html?state=side" aria-label="对比原图和结果">
+            <svg class="icon"><use href="icons.svg#ic-tabler-photo-check-outline"></use></svg>对比
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 1 / 1">
+          <a class="lib-open" href="viewer.html?state=solo" aria-label="查看作品：莓果蛋糕，Qwen，1024×1024">
+            <img src="assets/ai-photo-food-08.jpg" alt="放着莓果的奶油蛋糕">
+            <span class="work-meta"><span>Qwen</span><span class="spacer"></span><span class="tnum">1024×1024</span></span>
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 3 / 2">
+          <a class="lib-open" href="viewer.html" aria-label="查看作品：秋天林间小路，H3，1536×1024">
+            <img src="assets/ai-photo-scenery-04.jpg" alt="秋天铺满落叶的林间小路">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1536×1024</span></span>
+          </a>
+          <a class="shot-tag lib-cmp" href="compare.html?state=side" aria-label="对比原图和结果">
+            <svg class="icon"><use href="icons.svg#ic-tabler-photo-check-outline"></use></svg>对比
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 2 / 3">
+          <a class="lib-open" href="viewer.html?state=solo" aria-label="查看作品：窗边石头浴缸，H3，896×1216">
+            <img src="assets/ai-photo-hotel-05.jpg" alt="窗边的石头浴缸和叠好的毛巾">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">896×1216</span></span>
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 1 / 1">
+          <a class="lib-open" href="viewer.html?state=solo" aria-label="查看作品：极简腕表，Qwen，1024×1024">
+            <img src="assets/ai-photo-fashion-08.jpg" alt="手腕上的极简手表">
+            <span class="work-meta"><span>Qwen</span><span class="spacer"></span><span class="tnum">1024×1024</span></span>
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 3 / 4">
+          <a class="lib-open" href="viewer.html?state=solo" aria-label="查看作品：窗台冰美式，H3，896×1216">
+            <img src="assets/ai-photo-drink-06.jpg" alt="窗台上的一杯冰美式咖啡">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">896×1216</span></span>
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 4 / 3">
+          <a class="lib-open" href="viewer.html?state=solo" aria-label="查看作品：晨雾山景，Qwen，1216×896">
+            <img src="assets/ai-photo-scenery-01.jpg" alt="晨雾里的山峦与小村庄">
+            <span class="work-meta"><span>Qwen</span><span class="spacer"></span><span class="tnum">1216×896</span></span>
+          </a>
+        </div>
+      </div>
+
+      <div class="lib-more">
+        <a class="link" href="library.html">
+          <svg class="icon"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg>
+          加载更多（还有 14 张）
+        </a>
+      </div>
+    </main>
+
+    <div class="tabbar-wrap">
+      <c-tabbar active="works"></c-tabbar>
+    </div>
+  </section>
+
+  <!-- 已归档 -->
+  <section class="lib-state is-archived" aria-label="已归档作品">
+    <header class="topline">
+      <h1 class="page-title">作品</h1>
+      <span class="lib-grow"></span>
+      <a class="lib-choice" href="library.html?state=archivedselect">选择</a>
+      <a class="icon-btn" href="settings.html" aria-label="设置">
+        <svg class="icon"><use href="icons.svg#ic-tabler-settings-outline"></use></svg>
+      </a>
+    </header>
+
+    <main class="scroll">
+      <div class="seg" role="tablist" aria-label="作品筛选">
+        <a href="library.html" role="tab" aria-selected="false">全部 <span class="seg-count">24</span></a>
+        <a class="on" href="library.html?state=archived" role="tab" aria-selected="true">已归档 <span class="seg-count">3</span></a>
+      </div>
+
+      <p class="lib-archnote">归档只是收起来，文件不会被删；点开卡片可以移出归档。</p>
+      <p class="lib-count tnum">已显示 3 / 共 3 张</p>
+
+      <div class="masonry">
+        <div class="work lib-card" style="aspect-ratio: 2 / 3">
+          <a class="lib-open" href="viewer.html?state=archived" aria-label="查看已归档作品：纸灯笼木楼梯，H3，1024×1536">
+            <img src="assets/ai-photo-hotel-06.jpg" alt="挂着纸灯笼的木楼梯">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+          </a>
+          <a class="shot-tag lib-cmp" href="compare.html?state=side" aria-label="对比原图和结果">
+            <svg class="icon"><use href="icons.svg#ic-tabler-photo-check-outline"></use></svg>对比
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 2 / 3">
+          <a class="lib-open" href="viewer.html?state=archived" aria-label="查看已归档作品：纯色背景前的穿搭，H3，1024×1536">
+            <img src="assets/ai-photo-fashion-05.jpg" alt="纯色背景前的一身穿搭">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+          </a>
+        </div>
+
+        <div class="work lib-card" style="aspect-ratio: 4 / 3">
+          <a class="lib-open" href="viewer.html?state=archived" aria-label="查看已归档作品：后厨摆盘，H3，1216×896">
+            <img src="assets/ai-photo-food-03.jpg" alt="后厨里正在摆盘的意面">
+            <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1216×896</span></span>
+          </a>
+        </div>
+      </div>
+    </main>
+
+    <div class="tabbar-wrap">
+      <c-tabbar active="works"></c-tabbar>
+    </div>
+  </section>
+
+  <!-- 多选态 -->
+  <section class="lib-state is-select" aria-label="多选作品">
+    <header class="topline lib-selectbar">
+      <a class="icon-btn" href="library.html" aria-label="退出多选">
+        <svg class="icon"><use href="icons.svg#ic-tabler-x-outline"></use></svg>
+      </a>
+      <h1 class="topline-title">已选 2 项</h1>
+      <button class="lib-choice" type="button">全选</button>
+    </header>
+
+    <main class="scroll">
+      <div class="masonry">
+        <button class="work lib-pick is-selected" type="button" aria-pressed="true" aria-label="已选中：古镇红灯笼小巷" style="aspect-ratio: 2 / 3">
+          <img src="assets/ai-photo-scenery-06.jpg" alt="傍晚挂着红灯笼的古镇小巷">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+        </button>
+
+        <button class="work lib-pick" type="button" aria-pressed="false" aria-label="未选中：床头柜台灯" style="aspect-ratio: 1 / 1">
+          <img src="assets/ai-photo-hotel-08.jpg" alt="床头柜上的暖光台灯">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>Qwen</span><span class="spacer"></span><span class="tnum">1024×1024</span></span>
+        </button>
+
+        <button class="work lib-pick" type="button" aria-pressed="false" aria-label="未选中：莓果蛋糕" style="aspect-ratio: 1 / 1">
+          <img src="assets/ai-photo-food-08.jpg" alt="放着莓果的奶油蛋糕">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>Qwen</span><span class="spacer"></span><span class="tnum">1024×1024</span></span>
+        </button>
+
+        <button class="work lib-pick is-selected" type="button" aria-pressed="true" aria-label="已选中：木椅上的皮质手提包" style="aspect-ratio: 2 / 3">
+          <img src="assets/ai-photo-fashion-06.jpg" alt="放在木椅上的棕色皮质手提包">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+        </button>
+
+        <button class="work lib-pick" type="button" aria-pressed="false" aria-label="未选中：秋天林间小路" style="aspect-ratio: 3 / 2">
+          <img src="assets/ai-photo-scenery-04.jpg" alt="秋天铺满落叶的林间小路">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1536×1024</span></span>
+        </button>
+
+        <button class="work lib-pick" type="button" aria-pressed="false" aria-label="未选中：黑糖珍珠奶茶" style="aspect-ratio: 2 / 3">
+          <img src="assets/ai-photo-drink-05.jpg" alt="一杯黑糖珍珠奶茶">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+        </button>
+      </div>
+    </main>
+
+    <div class="footbar safe-bottom lib-foot">
+      <div class="lib-actions">
+        <button class="btn btn-secondary lib-act" type="button">
+          <svg class="icon"><use href="icons.svg#ic-tabler-folder-outline"></use></svg>归档
+        </button>
+        <a class="btn btn-danger lib-act" href="library.html?state=delete">
+          <svg class="icon"><use href="icons.svg#ic-tabler-trash-outline"></use></svg>删除
+        </a>
+      </div>
+      <p class="lib-delnote">删除会连图片、描述和参考图副本一起删掉，不能恢复。</p>
+    </div>
+  </section>
+
+  <!-- 已归档里多选 -->
+  <section class="lib-state is-archivedselect" aria-label="在归档里多选">
+    <header class="topline lib-selectbar">
+      <a class="icon-btn" href="library.html?state=archived" aria-label="退出多选">
+        <svg class="icon"><use href="icons.svg#ic-tabler-x-outline"></use></svg>
+      </a>
+      <h1 class="topline-title">已选 2 项</h1>
+      <button class="lib-choice" type="button">全选</button>
+    </header>
+
+    <main class="scroll">
+      <div class="masonry">
+        <button class="work lib-pick is-selected" type="button" aria-pressed="true" aria-label="已选中：纸灯笼木楼梯" style="aspect-ratio: 2 / 3">
+          <img src="assets/ai-photo-hotel-06.jpg" alt="挂着纸灯笼的木楼梯">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+        </button>
+        <button class="work lib-pick is-selected" type="button" aria-pressed="true" aria-label="已选中：纯色背景前的穿搭" style="aspect-ratio: 2 / 3">
+          <img src="assets/ai-photo-fashion-05.jpg" alt="纯色背景前的一身穿搭">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1024×1536</span></span>
+        </button>
+        <button class="work lib-pick" type="button" aria-pressed="false" aria-label="未选中：后厨摆盘" style="aspect-ratio: 4 / 3">
+          <img src="assets/ai-photo-food-03.jpg" alt="后厨里正在摆盘的意面">
+          <span class="work-check"><svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="work-meta"><span>H3</span><span class="spacer"></span><span class="tnum">1216×896</span></span>
+        </button>
+      </div>
+    </main>
+
+    <div class="footbar safe-bottom lib-foot">
+      <div class="lib-actions">
+        <button class="btn btn-secondary lib-act" type="button">
+          <svg class="icon"><use href="icons.svg#ic-tabler-folder-outline"></use></svg>移出归档
+        </button>
+        <a class="btn btn-danger lib-act" href="library.html?state=delete">
+          <svg class="icon"><use href="icons.svg#ic-tabler-trash-outline"></use></svg>删除
+        </a>
+      </div>
+      <p class="lib-delnote">移出归档后回到全部作品，文件不会被删；删除才真删，不能恢复。</p>
+    </div>
+  </section>
+
+  <!-- 批量删除二次确认 -->
+  <section class="lib-state is-delete" aria-label="确认删除">
+    <div class="scrim">
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="lib-del-title">
+        <h2 id="lib-del-title">删除 2 项？</h2>
+        <p>这 2 项的图片、描述与参考图副本会一起删掉，不能恢复。</p>
+        <div class="dialog-actions">
+          <a class="btn btn-secondary" href="library.html?state=select" autofocus>取消</a>
+          <a class="btn btn-danger" href="library.html">删除</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 空状态 -->
+  <section class="lib-state is-empty" aria-label="还没有作品">
+    <header class="topline">
+      <h1 class="page-title">作品</h1>
+      <span class="lib-grow"></span>
+      <a class="icon-btn" href="settings.html" aria-label="设置">
+        <svg class="icon"><use href="icons.svg#ic-tabler-settings-outline"></use></svg>
+      </a>
+    </header>
+
+    <main class="scroll">
+      <div class="empty">
+        <div class="empty-art">
+          <svg class="icon"><use href="icons.svg#ic-tabler-photo-outline"></use></svg>
+        </div>
+        <h2 class="empty-title">还没有作品</h2>
+        <p class="empty-note">写下第一句话，就能生成第一张。</p>
+        <a class="btn btn-primary" href="text.html">去写一句话</a>
+      </div>
+    </main>
+
+    <div class="tabbar-wrap">
+      <c-tabbar active="works"></c-tabbar>
+    </div>
+  </section>
+</div>
+</body>
+</html>

@@ -1,0 +1,121 @@
+/* 阁楼 App 重设计 · 设计变量
+   风格：墨金影像（深色高级）— 近黑画室、香槟金点睛、大图为主角
+   唯一强调色：--color-primary（香槟金），只给主操作与关键选中态 */
+/* dsh-fonts: noto-serif-sc | 设计台字体库（SIL OFL 1.1，免费可商用），文件在 dsh-fonts/。这段由设计台管，别手改 */
+@font-face { font-family: "Noto Serif SC"; src: url("dsh-fonts/noto-serif-sc.woff2") format("woff2"); font-weight: 200 900; font-display: swap; }
+/* /dsh-fonts */
+:root {
+  /* 颜色：按角色定义 */
+  --color-bg: #0E0E10;                 /* 页面底 */
+  --color-bg-deep: #08080A;            /* 沉浸查看器 / 更深底 */
+  --color-surface: #18181B;            /* 卡片、输入区 */
+  --color-surface-2: #202024;          /* 抬升表面、输入框底 */
+  --color-surface-3: #2A2A2F;          /* 悬浮、按压、分段槽 */
+  --color-text: #F2EFE9;               /* 正文 */
+  --color-muted: #A19C93;              /* 次要文字（对底 7:1+） */
+  --color-line: #2C2C30;               /* 边框、分割线 */
+  --color-line-strong: #3A3A40;        /* 输入框描边 */
+  --color-line-subtle: rgb(242 239 233 / 0.07); /* 发丝线 */
+  --color-primary: #C9A86A;            /* 主色：关键按钮、选中态 */
+  --color-primary-strong: #DDBC7C;     /* 主色高亮文字（深底上） */
+  --color-primary-ink: #17140E;        /* 主色上的文字 */
+  --color-primary-soft: rgb(201 168 106 / 0.14); /* 主色浅染底 */
+  --color-accent: #E8E2D6;             /* 点睛浅色，少用 */
+  --color-success: #8FC9A5;
+  --color-success-soft: rgb(143 201 165 / 0.14);
+  --color-warning: #D8B26A;
+  --color-warning-soft: rgb(216 178 106 / 0.14);
+  --color-danger: #E58A7B;
+  --color-danger-soft: rgb(229 138 123 / 0.14);
+  --color-scrim: rgb(4 4 6 / 0.66);
+
+  /* 字体 */
+  --font-sans: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Noto Serif SC", "Songti SC", "SimSun", serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* 字号阶梯 */
+  --text-2xs: 12px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 26px;
+  --text-2xl: 34px;
+  --text-3xl: 40px;
+  --text-4xl: 56px;
+
+  /* 间距 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  /* 圆角 */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-2xl: 24px;
+  --radius-3xl: 28px;
+  --radius-full: 999px;
+
+  /* 阴影（深色：低透明叠层） */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-md: 0 2px 8px rgb(0 0 0 / 0.35), 0 16px 40px -12px rgb(0 0 0 / 0.55);
+  --shadow-lg: 0 4px 12px rgb(0 0 0 / 0.35), 0 28px 64px -16px rgb(0 0 0 / 0.65);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.06);
+
+  /* 动效三档 */
+  --dur-fast: 120ms;
+  --dur: 200ms;
+  --dur-sheet: 320ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast: 0ms; --dur: 0ms; --dur-sheet: 0ms; }
+}
+
+/* 派生色：主色/语义色的浅边与图上的文字层 */
+:root {
+  --color-gold-line: rgb(201 168 106 / 0.3);
+  --color-gold-line-soft: rgb(201 168 106 / 0.5);
+  --color-gold-line-strong: rgb(201 168 106 / 0.42);
+  --color-gold-line-faint: rgb(201 168 106 / 0.26);
+  --color-gold-line-soft2: rgb(201 168 106 / 0.28);
+  --color-success-line: rgb(143 201 165 / 0.4);
+  --color-warning-line: rgb(216 178 106 / 0.4);
+  --color-warning-line-soft: rgb(216 178 106 / 0.28);
+  --color-danger-line: rgb(229 138 123 / 0.4);
+  --color-danger-line-soft: rgb(229 138 123 / 0.35);
+  --color-danger-line-faint: rgb(229 138 123 / 0.28);
+  --color-media-ink: #F2EFE9;
+  --color-media-ink-soft: rgb(242 239 233 / 0.7);
+  --color-media-glass: rgb(10 10 12 / 0.55);
+  --color-media-glass-soft: rgb(10 10 12 / 0.35);
+  --color-media-border: rgb(255 255 255 / 0.08);
+  --color-media-border-strong: rgb(255 255 255 / 0.14);
+  --color-badge-bg: rgb(14 14 16 / 0.55);
+  --color-dialog: #1B1B1F;
+  --color-knob-ink: #17140E;
+  --color-pure: #000000;
+  --color-glass: rgb(24 24 27 / 0.88);
+  --color-glass-line: rgb(242 239 233 / 0.14);
+  --gradient-media: linear-gradient(to top, rgb(6 6 8 / 0.78) 0%, rgb(6 6 8 / 0.2) 42%, transparent 66%);
+  --gradient-media-strong: linear-gradient(to top, rgb(6 6 8 / 0.78), transparent);
+  --shadow-gold: 0 10px 26px -12px rgb(201 168 106 / 0.6);
+  --shadow-knob: 0 8px 24px rgb(0 0 0 / 0.45);
+  --shadow-knob-line: 0 0 0 1px rgb(0 0 0 / 0.25);
+  --shadow-knob-sm: 0 1px 3px rgb(0 0 0 / 0.4);
+  --shadow-knob-md: 0 2px 8px rgb(0 0 0 / 0.4);
+  --shadow-inset-knob: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+}

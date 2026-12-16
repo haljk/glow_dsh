@@ -1,0 +1,116 @@
+{
+  "screens": {
+    "home.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "text.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "result.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "more.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "template.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "style.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "output.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "instruction.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "settings.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "favorite-save.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "library.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "favorites.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "favorite-edit.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "viewer.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "compare.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "tasks.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "pairing.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "import.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    }
+  },
+  "devices": [
+    "390x844"
+  ],
+  "format": "dsh-design-studio/page-settings@1"
+}

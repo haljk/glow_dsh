@@ -158,6 +158,13 @@ Step '安装 APK' {
     # 后面的断言全部读不到（这一轮就是踩在这上面）。
     $install = Adb install -r -t -g $apkPath
     if ($install -notmatch 'Success') { throw "安装失败：$($install.Trim())" }
+    # 把这次验的到底是哪个包写进报告：版本名来自安装后的包信息，摘要来自 APK 文件本身，
+    # 这样报告能和构建脚本打印的版本、产物对上，不会出现「验的是旧包」的疑问。
+    $packageInfo = Adb shell dumpsys package dev.haljk.glow
+    $versionLine = ($packageInfo -split "`n" | Where-Object { $_ -match 'versionName=' } | Select-Object -First 1)
+    if ($versionLine -and $versionLine -match 'versionName=([^\s]+)') { $script:apkVersion = $Matches[1] } else { $script:apkVersion = '（读不到）' }
+    $script:apkSha256 = (Get-FileHash -Algorithm SHA256 -Path $apkPath).Hash
+    Write-Host "   版本 $($script:apkVersion) / SHA256 $($script:apkSha256.Substring(0, 16))…"
 }
 
 function Clear-PermissionDialogs {
@@ -182,21 +189,35 @@ function Clear-PermissionDialogs {
     }
 }
 
-function Get-Workbench([int]$Seconds = 90) {
-    # 看的是「界面树里有没有工作台」，不是「焦点在不在我们身上」：
-    # 这台模拟器是多项目共用的，别的测试包（adfucker / zhibo8）会抢焦点并把自己顶到前面，
-    # 只看焦点会把「被抢了一下」误判成「应用没起来」。被抢就再拉一次，直到工作台真的画出来。
-    # 判据只看界面树：`dumpsys window` 的 mCurrentFocus 在这台设备上经常先报 launcher
-    # （应用已经画在屏幕上、焦点却还挂在桌面），拿它当判据会把「已经在跑」误判成「没起来」。
+function Get-Home([int]$Seconds = 90) {
+    # 判据同旧版：只看界面树里「首页四步」有没有画出来，不看焦点（这台设备是多项目共用的，
+    # 别的测试包会抢焦点，`dumpsys window` 的 mCurrentFocus 经常滞后）。
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
         $ui = Get-Ui
-        if (Find-Node $ui '写一句话出图') { return $ui }
+        if ((Find-Node $ui '开始修图') -and (Find-Node $ui '阁楼')) { return $ui }
         Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
         Start-Sleep -Seconds 2
         Clear-PermissionDialogs
     }
-    throw '应用没有进入前台，或工作台一直没有画出来'
+    throw '应用没有进入前台，或创作首页一直没有画出来'
+}
+
+function Scroll-ToText([string]$text, [int]$swipes = 5) {
+    # 设置页比一屏长：目标可能在下面。每次 swipe 后再 dump，找到就返回节点（坐标仍有效）。
+    for ($i = 0; $i -le $swipes; $i++) {
+        $ui = Get-Ui
+        $node = Find-Node $ui $text
+        if ($node) { return $node }
+        Adb shell input swipe 540 1700 540 700 300 | Out-Null
+        Start-Sleep -Milliseconds 800
+    }
+    return $null
+}
+
+function Back-Key {
+    Adb shell input keyevent 4 | Out-Null
+    Start-Sleep -Milliseconds 900
 }
 
 Step '启动应用' {
@@ -204,27 +225,60 @@ Step '启动应用' {
     foreach ($other in @('com.adfucker.debug', 'android.zhibo8')) {
         Adb shell am force-stop $other | Out-Null
     }
+    # 本次验的是新界面，从干净的应用数据开始：清掉上次运行留下的设置与作品，
+    # 再补回通知权限（pm clear 会把 install -g 授的运行时权限一并清掉）。
+    Adb shell pm clear dev.haljk.glow | Out-Null
+    Adb shell pm grant dev.haljk.glow android.permission.POST_NOTIFICATIONS | Out-Null
     Adb shell am force-stop dev.haljk.glow | Out-Null
     Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
     Start-Sleep -Seconds 2
     Clear-PermissionDialogs
-    $null = Get-Workbench
-    Shot '01-workbench'
+    $null = Get-Home
+    Shot '01-home'
 }
 
-Step '工作台两个场景与主按钮' {
+Step '首页只留核心四步' {
     $ui = Get-Ui
-    Require-Texts $ui '工作台' @('写一句话出图', '拿一张图精修', '生成图片')
-    Require-Texts $ui '工作台' @('按模板填')
-    # 两套出图服务是 2.3.0 起的固定能力：工作台上要能看见这一行，以及两套服务的名字。
-    # 胶囊上只写短名（H3 / Qwen）：型号全名留在设置页的状态行，工作台这一行不再重复一遍。
-    Require-Texts $ui '工作台的图像服务' @('图像服务', 'H3', 'Qwen')
+    Require-Texts $ui '首页四步' @('阁楼', '选一张照片', '点一下，从相册里挑一张', '想让这张图怎么变？', '开始修图', '创作', '作品', '任务')
+    Require-Texts $ui '首页的空态' @('常用', '还没有常用词', '管理', '没有照片？写一句话出图', '先选一张照片，再写一句想让这张图怎么变')
+    # 旧版常驻在首页的东西（场景切换、服务芯片、模板/输出/最近作品、旧管理入口）都不该再出现。
+    foreach ($gone in @('拿一张图精修', '写一句话出图', '按模板填', '图像服务', 'H3', 'Qwen', '全部作品', '全部 ›')) {
+        if (Find-Node $ui $gone) { throw "首页不该再出现旧版元素：$gone" }
+    }
+    Shot '01-home-four-steps'
+}
+
+Step '写一句话出图入口与模板页' {
+    $ui = Get-Ui
+    Tap-Node (Find-Node $ui '没有照片？写一句话出图')
+    Start-Sleep -Seconds 1
+    $text = Get-Ui
+    Require-Texts $text '写一句话出图页' @('写一句话出图', '想画什么？', '用模板填', '加点风格', '看会发送什么', '画幅与清晰度：1:1 · 高清 · 1 张', '生成图片')
+    Shot '02-text-page'
+    Tap-Node (Find-Node $text '用模板填')
+    Start-Sleep -Seconds 1
+    $tpl = Get-Ui
+    Require-Texts $tpl '模板页' @('按模板填', '主角', '外观', '场景', '风格', '文字', '看会发送什么', '生成图片')
+    Shot '03-template-page'
+    Back-Key
+    Back-Key
+    $null = Get-Home
+}
+
+Step '更多选项入口' {
+    $ui = Get-Home
+    Tap-Node (Find-Desc $ui '更多选项')
+    Start-Sleep -Seconds 1
+    $more = Get-Ui
+    Require-Texts $more '更多选项页' @('更多选项', '输出设置 · 写一句话', '输出比例 · 精修', '图像服务与地址', '常用提示词', '把当前这句话存为常用', '看会发送什么', '按模板填', '加点风格')
+    Shot '04-more-options'
+    Back-Key
+    $null = Get-Home
 }
 
 Step '常用提示词两份清单与两重过滤（模拟器实测）' {
-    # 2.4.0 起常用提示词按出图模式分成两份清单，条目自己记 mode（`mode` 是归属，版本上的 mode 只是镜像）。
-    # 三个条目：改图只有 H3 版、改图两版都有、文生图只有 H3 版。文件是 version 2 形状；
-    # 老形状（裸数组）也读得进来，但读进来一律归改图，验不出「分两份」，所以这里必须写新形状。
+    # 新版首页是「改图」页：常用词条只列当前清单里当前服务（H3）能发的条目（最多三条）；
+    # 其余在「全部」打开的常用提示词页（两个页签）；编辑仍在管理浮层里。
     $seed = Join-Path $outPath 'favorites-seed.json'
     $json = @(
         '{'
@@ -243,54 +297,51 @@ Step '常用提示词两份清单与两重过滤（模拟器实测）' {
     Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
     Start-Sleep -Seconds 2
     Clear-PermissionDialogs
-    $ui = Get-Workbench
-    # 一、文生图场景只该看见文生图那份清单里的条目。
-    Tap-Node (Find-Node $ui '写一句话出图')
+    $ui = Get-Home
+
+    # 一、首页（改图）只列改图清单里当前服务能发的两条，文生图那条不出现。
+    Require-Texts $ui '首页的常用词' @('常用', '改图H3版', '改图两版', '全部')
+    if (Find-Node $ui '文生图一条') { throw '首页（改图）不该出现文生图清单里的条目' }
+    Shot '05-home-favorites'
+
+    # 二、全部 → 常用提示词页：两个页签各报各的条数，默认落在改图。
+    Tap-Node (Find-Node $ui '全部')
     Start-Sleep -Seconds 1
-    $textUi = Get-Ui
-    Require-Texts $textUi '文生图场景的常用提示词' @('文生图一条')
-    if (Find-Node $textUi '改图两版') { throw '文生图场景不该出现改图清单里的条目' }
-    Shot '01b-favorites-text-list'
+    $picker = Get-Ui
+    Require-Texts $picker '常用提示词页' @('常用提示词', '改图 2/10', '写一句话 1/10', '改图H3版', '改图两版')
+    if (Find-Node $picker '文生图一条') { throw '改图页签下不该列出文生图清单的条目' }
+    Shot '06-favorites-edit-tab'
 
-    # 二、切到精修：只该看见改图那两条。
-    Tap-Node (Find-Node $textUi '拿一张图精修')
-    Start-Sleep -Seconds 2
-    $editUi = Get-Ui
-    Require-Texts $editUi '精修场景的常用提示词' @('改图H3版', '改图两版')
-    if (Find-Node $editUi '文生图一条') { throw '精修场景不该出现文生图清单里的条目' }
-
-    # 三、同一份清单里再按服务过滤：切到 Qwen，只剩两版都有的那条。
-    Tap-Node (Find-Node $editUi 'Qwen')
-    Start-Sleep -Seconds 2
-    $qwenUi = Get-Ui
-    Require-Texts $qwenUi 'Qwen 下的常用提示词' @('改图两版')
-    if (Find-Node $qwenUi '改图H3版') { throw 'Qwen 下不该出现只有 H3 版的条目' }
-    Shot '01c-favorites-qwen'
-    Tap-Node (Find-Node $qwenUi 'H3')
+    # 三、切到写一句话页签：只列文生图那条。
+    Tap-Node (Find-Node $picker '写一句话 1/10')
     Start-Sleep -Seconds 1
+    $textTab = Get-Ui
+    Require-Texts $textTab '写一句话页签' @('文生图一条')
+    if (Find-Node $textTab '改图H3版') { throw '写一句话页签下不该列出改图清单的条目' }
+    Shot '07-favorites-text-tab'
 
-    # 四、管理浮层：两份清单页签各自报数，名单只列当前页签那一份。
-    $h3Ui = Get-Ui
-    Tap-Node (Find-Node $h3Ui '管理')
+    # 四、管理浮层：同一个管理页，两份清单页签各自报数，名单只列当前页签那一份。
+    Tap-Node (Find-Node $textTab '管理')
     Start-Sleep -Seconds 2
     $sheet = Get-Ui
-    Require-Texts $sheet '管理浮层的两份清单页签' @('文生图 1/10', '改图 2/10')
-    # 从精修场景打开，落在改图那份：名单里是改图两条，文生图那条不在这份清单里。
-    Require-Texts $sheet '管理浮层的改图清单' @('改图H3版', '改图两版')
-    if (Find-Node $sheet '文生图一条') { throw '改图页签下不该列出文生图清单的条目' }
-    Shot '01d-favorites-manager-edit-tab'
-    Tap-Node (Find-Node $sheet '文生图 1/10')
+    Require-Texts $sheet '管理浮层的页签与写一句话清单' @('文生图 1/10', '改图 2/10', '文生图一条')
+    if (Find-Node $sheet '改图H3版') { throw '管理浮层：写一句话页签下不该列出改图清单的条目' }
+    Tap-Node (Find-Node $sheet '改图 2/10')
     Start-Sleep -Seconds 2
-    $textSheet = Get-Ui
-    Require-Texts $textSheet '管理浮层的文生图清单' @('文生图一条')
-    if (Find-Node $textSheet '改图H3版') { throw '文生图页签下不该列出改图清单的条目' }
-    Shot '01e-favorites-manager-text-tab'
-    Adb shell input keyevent 4 | Out-Null
-    Start-Sleep -Seconds 1
+    $editSheet = Get-Ui
+    Require-Texts $editSheet '管理浮层的改图清单' @('改图H3版', '改图两版')
+    if (Find-Node $editSheet '文生图一条') { throw '管理浮层：改图页签下不该列出文生图清单的条目' }
+    Shot '08-favorites-manager-edit-tab'
+    Back-Key
+    Back-Key
+    $null = Get-Home
 }
 Step '设置页：服务地址与配置导出 / 导入' {
-    $ui = Get-Ui
-    Tap-Node (Find-Desc $ui '设置')
+    $ui = Get-Home
+    Tap-Node (Find-Desc $ui '更多选项')
+    Start-Sleep -Seconds 1
+    $more = Get-Ui
+    Tap-Node (Find-Node $more '图像服务与地址')
     Start-Sleep -Seconds 1
     $settings = Get-Ui
     # 2.5 起「电脑地址」卡提到「图像服务」之后，页面比一屏长：上半段直接断言，
@@ -316,8 +367,9 @@ Step '切到 Qwen 再切回 H3' {
 }
 
 Step '导出一份配置文件' {
-    $ui = Get-Ui
-    Tap-Node (Find-Node $ui '导出配置文件')
+    $node = Scroll-ToText '导出配置文件' 5
+    if (-not $node) { throw '设置页里没找到「导出配置文件」（或页面太短、滚不动）' }
+    Tap-Node $node
     Start-Sleep -Seconds 3
     # Capture the share sheet itself: "the file was written" and "the system offered a way
     # to send it" are two different claims, and only the second one is why this is a share.
@@ -347,28 +399,57 @@ Step '导出一份配置文件' {
     Write-Host "   $latest"
 }
 
-Step '回到工作台并进入全部作品' {
-    # Bring the task back to the front instead of guessing how many BACKs to press: a sheet
-    # that was still open used to swallow the first one and leave the app on settings.
+Step '服务切到 Qwen：首页常用词只剩两版都有的' {
+    # 重启回首页（页面状态不持久），再从 更多选项 → 图像服务与地址 保存 Qwen。
+    Adb shell am force-stop dev.haljk.glow | Out-Null
     Adb shell am start -n dev.haljk.glow/.MainActivity | Out-Null
     Start-Sleep -Seconds 2
-    $ui = Get-Ui
-    # The app keeps its page in memory, so bringing the task forward lands back on settings.
-    $back = Find-Desc $ui '返回'
-    if ($back) { Tap-Node $back } else { Adb shell input keyevent KEYCODE_BACK | Out-Null }
+    $ui = Get-Home
+    Tap-Node (Find-Desc $ui '更多选项')
+    Start-Sleep -Seconds 1
+    $more = Get-Ui
+    Tap-Node (Find-Node $more '图像服务与地址')
+    Start-Sleep -Seconds 1
+    $settings = Get-Ui
+    Tap-Node (Find-Node $settings 'Qwen')
+    Start-Sleep -Seconds 1
+    $save = Scroll-ToText '保存并生效' 5
+    if (-not $save) { throw '设置页没找到「保存并生效」' }
+    Tap-Node $save
     Start-Sleep -Seconds 2
-    $ui = Get-Ui
-    $all = Find-Node $ui '全部 ›'
-    if (-not $all) {
-        # 没有作品时工作台不显示「全部」，这不算失败——只要能回到工作台就行
-        Require-Texts $ui '工作台' @('写一句话出图')
-        return
-    }
-    Tap-Node $all
+    Back-Key
+    Back-Key
+    $homeUi = Get-Home
+    Require-Texts $homeUi 'Qwen 下首页的常用词' @('改图两版', '全部')
+    if (Find-Node $homeUi '改图H3版') { throw 'Qwen 下首页不该出现只有 H3 版的条目' }
+    if (Find-Node $homeUi '文生图一条') { throw '首页（改图）不该出现文生图清单里的条目' }
+    Shot '09-home-qwen-favorites'
+}
+
+Step '切回 H3 并进入作品页' {
+    $ui = Get-Home
+    Tap-Node (Find-Desc $ui '更多选项')
+    Start-Sleep -Seconds 1
+    $more = Get-Ui
+    Tap-Node (Find-Node $more '图像服务与地址')
+    Start-Sleep -Seconds 1
+    $settings = Get-Ui
+    Tap-Node (Find-Node $settings 'H3')
+    Start-Sleep -Seconds 1
+    $save = Scroll-ToText '保存并生效' 5
+    if (-not $save) { throw '设置页没找到「保存并生效」' }
+    Tap-Node $save
+    Start-Sleep -Seconds 2
+    Back-Key
+    Back-Key
+    $homeUi = Get-Home
+    Require-Texts $homeUi '切回 H3 后的首页常用词' @('改图H3版', '改图两版')
+    Tap-Node (Find-Node $homeUi '作品')
     Start-Sleep -Seconds 1
     $gallery = Get-Ui
-    Require-Texts $gallery '全部作品' @('全部作品')
-    Shot '05-gallery'
+    Require-Texts $gallery '作品页' @('作品')
+    if (-not (Find-Node $gallery '创作')) { throw '作品页缺少底部导航「创作」' }
+    Shot '10-gallery'
 }
 
 # ---------------------------------------------------------------------------
@@ -383,6 +464,8 @@ $report = Join-Path $outPath 'report.txt'
 $lines = @()
 $lines += "设备验收 $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 $lines += "APK: $apkPath"
+$lines += "版本: $($script:apkVersion)"
+$lines += "SHA256: $($script:apkSha256)"
 $lines += "输出: $outPath"
 $lines += ''
 foreach ($r in $results) {

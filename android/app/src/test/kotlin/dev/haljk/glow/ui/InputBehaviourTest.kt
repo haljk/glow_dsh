@@ -17,10 +17,10 @@ import org.robolectric.annotation.Config
 /**
  * Input behaviour, verified without a device.
  *
- * The emulator was ambiguous here: a tap sometimes landed on the settings button
- * and sometimes did nothing, which is also what a stale uiautomator dump looks
- * like. These tests answer the question directly — can the field be focused, take
- * text, and does the primary action light up once there is something to send.
+ * The emulator was ambiguous here: a tap sometimes landed on the wrong control and
+ * sometimes did nothing, which is also what a stale uiautomator dump looks like. These
+ * tests answer the question directly — can the field be focused, take text, and does the
+ * primary action light up once the page's one requirement is met.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
@@ -47,27 +47,31 @@ class InputBehaviourTest {
     }
 
     @Test
-    fun `typing enables the primary action`() {
+    fun `typing enables the primary action on the write page`() {
         val vm = launch()
-        // Disabled while there is nothing to send.
-        compose.onNodeWithText("先写一句描述").assertExists()
+        // The home is the photo-retouch page: a sentence alone cannot be sent there.
+        compose.onNodeWithText("没有照片？写一句话出图").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("写一句描述，再点「生成图片」").assertExists()
 
         compose.onNode(hasSetTextAction()).performTextInput("一盏暖光台灯")
         compose.waitForIdle()
 
         // The hint clears, which only happens when the action becomes available.
-        compose.onNodeWithText("先写一句描述").assertDoesNotExist()
+        compose.onNodeWithText("写一句描述，再点「生成图片」").assertDoesNotExist()
         org.junit.Assert.assertEquals("一盏暖光台灯", vm.prompt)
     }
 
     @Test
-    fun `the add-photo tile is a real target in retouch mode`() {
+    fun `the home photo target is a real target and asks for one photo and one sentence`() {
         launch()
-        compose.onNodeWithText("拿一张图精修").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("先选一张图").assertExists()
-        compose.onNodeWithText("② 想让这张图怎么变").assertExists()
-        // 2.0 removed the preset row; nothing on this card may offer 处理方式 again.
+        compose.onNodeWithText("选一张照片").assertExists()
+        compose.onNodeWithText("点一下，从相册里挑一张").assertExists()
+        compose.onNodeWithText("想让这张图怎么变？").assertExists()
+        compose.onNodeWithText("先选一张照片，再写一句想让这张图怎么变").assertExists()
+        // One photo, one sentence, sent as written: nothing on this card offers treatments.
         compose.onNodeWithText("处理方式").assertDoesNotExist()
+        compose.onNodeWithText("直发模式").assertDoesNotExist()
     }
 }

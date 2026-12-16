@@ -63,7 +63,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import android.app.Activity
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -147,15 +146,15 @@ fun ViewerScreen(
     // here regardless of the app theme — otherwise light mode draws dark icons on the
     // black chrome and the status bar disappears.
     val view = LocalView.current
-    val darkTheme = isSystemInDarkTheme()
     DisposableEffect(Unit) {
         val activity = view.context as? Activity
         val controller = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
         controller?.isAppearanceLightStatusBars = false
         controller?.isAppearanceLightNavigationBars = false
         onDispose {
-            controller?.isAppearanceLightStatusBars = !darkTheme
-            controller?.isAppearanceLightNavigationBars = !darkTheme
+            // The whole app is dark-only now, so the bars keep light icons after closing.
+            controller?.isAppearanceLightStatusBars = false
+            controller?.isAppearanceLightNavigationBars = false
         }
     }
 
@@ -981,7 +980,7 @@ private fun ZoomableImage(file: File?, actualPixels: Boolean = false) {
     }
 }
 
-private suspend fun export(context: Context, file: File?, post: (String) -> Unit) {
+internal suspend fun export(context: Context, file: File?, post: (String) -> Unit) {
     if (file == null || !file.isFile) {
         post("找不到这张图")
         return

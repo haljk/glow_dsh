@@ -1,0 +1,52 @@
+<nav class="tabbar" aria-label="主导航" data-active="{{active | create}}">
+  <a class="tab" data-tab="create" href="home.html" aria-label="创作">
+    <svg class="icon"><use href="icons.svg#ic-tabler-brush-outline"></use></svg>
+    <span>创作</span>
+  </a>
+  <a class="tab" data-tab="works" href="library.html" aria-label="作品">
+    <svg class="icon"><use href="icons.svg#ic-tabler-layout-grid-outline"></use></svg>
+    <span>作品</span>
+  </a>
+  <a class="tab" data-tab="tasks" href="tasks.html" aria-label="任务">
+    <svg class="icon"><use href="icons.svg#ic-tabler-clock-outline"></use></svg>
+    <span>任务</span>
+  </a>
+</nav>
+<style>
+  .tabbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px;
+    border-radius: var(--radius-full);
+    background: var(--color-glass);
+    border: 0.5px solid var(--color-glass-line);
+    box-shadow: var(--shadow-md), var(--highlight);
+    backdrop-filter: blur(24px) saturate(160%);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+  }
+  .tabbar .tab {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 46px;
+    border-radius: var(--radius-full);
+    color: var(--color-muted);
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease), transform var(--dur-fast) var(--ease);
+  }
+  .tabbar .tab:active { transform: scale(0.96); }
+  .tabbar .tab .icon { width: 19px; height: 19px; }
+  .tabbar[data-active="create"] .tab[data-tab="create"],
+  .tabbar[data-active="works"] .tab[data-tab="works"],
+  .tabbar[data-active="tasks"] .tab[data-tab="tasks"] {
+    background: var(--color-primary-soft);
+    color: var(--color-primary-strong);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--color-gold-line-faint);
+  }
+</style>

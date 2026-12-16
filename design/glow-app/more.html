@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<title>更多选项 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .more-app .scroll { padding-bottom: 34px; }
+  .more-lead { margin: 2px 2px 8px; font-size: var(--text-sm); line-height: 1.7; color: var(--color-muted); }
+  .more-app .group-label { margin: 14px 0 6px 4px; }
+  .more-app .list { margin-bottom: 0; }
+  .more-app .list-row { padding: 9px 16px; min-height: 52px; }
+  .more-app .list-row .list-icon { color: var(--color-muted); }
+  .more-app .list-row .list-title,
+  .more-app .list-row .list-sub { display: block; }
+  .more-app .list-row .list-sub { margin-top: 3px; }
+  .more-app .chev { margin-left: auto; }
+</style>
+</head>
+<body>
+<div class="app more-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="更多选项" back="home.html"></c-subbar>
+
+  <main class="scroll">
+    <p class="more-lead">首页只留「选照片、写一句、开始修图」。不常用的都在这里。</p>
+
+    <p class="group-label">出图与地址</p>
+    <div class="list">
+      <a class="list-row is-tap" href="output.html">
+        <span class="list-icon"><svg class="icon"><use href="icons.svg#ic-tabler-photo-outline"></use></svg></span>
+        <span class="list-main">
+          <span class="list-title">输出设置 · 写一句话</span>
+          <span class="list-sub">画幅、清晰度与张数</span>
+        </span>
+        <span class="chev"><svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg></span>
+      </a>
+      <a class="list-row is-tap" href="output.html?state=retouch">
+        <span class="list-icon"><svg class="icon"><use href="icons.svg#ic-tabler-photo-check-outline"></use></svg></span>
+        <span class="list-main">
+          <span class="list-title">输出比例 · 精修</span>
+          <span class="list-sub">跟随原图，或手动指定比例</span>
+        </span>
+        <span class="chev"><svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg></span>
+      </a>
+      <a class="list-row is-tap" href="settings.html">
+        <span class="list-icon"><svg class="icon"><use href="icons.svg#ic-tabler-settings-outline"></use></svg></span>
+        <span class="list-main">
+          <span class="list-title">图像服务与地址</span>
+          <span class="list-sub">H3 / Qwen、连哪台电脑、导出与导入配置</span>
+        </span>
+        <span class="chev"><svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg></span>
+      </a>
+    </div>
+
+    <p class="group-label">提示词</p>
+    <div class="list">
+      <a class="list-row is-tap" href="favorites.html">
+        <span class="list-icon"><svg class="icon"><use href="icons.svg#ic-tabler-bookmark-outline"></use></svg></span>
+        <span class="list-main">
+          <span class="list-title">常用提示词</span>
+          <span class="list-sub">管理「改图」与「写一句话」两份清单</span>
+        </span>
+        <span class="chev"><svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg></span>
+      </a>
+      <a class="list-row is-tap" href="favorite-save.html">
+        <span class="list-icon"><svg class="icon"><use href="icons.svg#ic-tabler-bookmark-plus-outline"></use></svg></span>
+        <span class="list-main">
+          <span class="list-title">把当前这句话存为常用</span>
+          <span class="list-sub">下次点一下就能填回来</span>
+        </span>
+        <span class="chev"><svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg></span>
+      </a>
+      <a class="list-row is-tap" href="instruction.html">
+        <span class="list-icon"><svg class="icon"><use href="icons.svg#ic-tabler-eye-outline"></use></svg></span>
+        <span class="list-main">
+          <span class="list-title">看会发送什么</span>
+          <span class="list-sub">发送前看一眼最终内容</span>
+        </span>
+        <span class="chev"><svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg></span>
+      </a>
+    </div>
+
+    <p class="group-label">写一句话出图时</p>
+    <div class="list">
+      <a class="list-row is-tap" href="template.html">
+        <span class="list-icon"><svg class="icon"><use href="icons.svg#ic-tabler-file-outline"></use></svg></span>
+        <span class="list-main">
+          <span class="list-title">按模板填</span>
+          <span class="list-sub">五个格子各填一句</span>
+        </span>
+        <span class="chev"><svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg></span>
+      </a>
+      <a class="list-row is-tap" href="style.html">
+        <span class="list-icon"><svg class="icon"><use href="icons.svg#ic-tabler-brush-outline"></use></svg></span>
+        <span class="list-main">
+          <span class="list-title">加点风格</span>
+          <span class="list-sub">电影感、光线、镜头这些词</span>
+        </span>
+        <span class="chev"><svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg></span>
+      </a>
+    </div>
+  </main>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<title>加点风格 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .stylepage .style-lead { font-size: var(--text-sm); color: var(--color-muted); line-height: 1.75; margin: 0 2px 10px; text-wrap: balance; }
+  .stylepage .card { padding: 14px; }
+  .stylepage .now-label { display: block; font-size: var(--text-xs); letter-spacing: 0.06em; color: var(--color-muted); margin-bottom: 6px; }
+  .stylepage .now-sentence { font-size: var(--text-md); line-height: 1.7; }
+  .stylepage .group-label { margin: 14px 0 6px 4px; }
+  .stylepage .chip-row { display: flex; flex-wrap: wrap; gap: 6px 6px; }
+  .stylepage .style-hint { margin-top: 12px; }
+  .stylepage .style-hint span { text-wrap: balance; }
+</style>
+</head>
+<body>
+<div class="app stylepage">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="加点风格" back="text.html"></c-subbar>
+
+  <main class="scroll">
+    <p class="style-lead">点一下就把这个词接到你正在写的那句话后面。</p>
+
+    <section class="card" aria-label="现在的描述">
+      <span class="now-label">现在的描述</span>
+      <p class="now-sentence">平静湖面上的木船和倒影，清晨薄雾</p>
+    </section>
+
+    <h2 class="group-label">风格</h2>
+    <div class="chip-row" role="group" aria-label="风格">
+      <button class="chip on" type="button" aria-pressed="true">
+        <svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg>电影感
+      </button>
+      <button class="chip" type="button" aria-pressed="false">日系清新</button>
+      <button class="chip" type="button" aria-pressed="false">产品摄影</button>
+      <button class="chip" type="button" aria-pressed="false">水墨国风</button>
+      <button class="chip" type="button" aria-pressed="false">3D 渲染</button>
+      <button class="chip" type="button" aria-pressed="false">胶片颗粒</button>
+    </div>
+
+    <h2 class="group-label">光线</h2>
+    <div class="chip-row" role="group" aria-label="光线">
+      <button class="chip" type="button" aria-pressed="false">自然晨光</button>
+      <button class="chip" type="button" aria-pressed="false">柔和棚拍光</button>
+      <button class="chip" type="button" aria-pressed="false">侧逆光</button>
+      <button class="chip on" type="button" aria-pressed="true">
+        <svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg>黄金时刻
+      </button>
+      <button class="chip" type="button" aria-pressed="false">阴天漫射</button>
+      <button class="chip" type="button" aria-pressed="false">夜灯氛围</button>
+    </div>
+
+    <h2 class="group-label">镜头</h2>
+    <div class="chip-row" role="group" aria-label="镜头">
+      <button class="chip" type="button" aria-pressed="false">特写</button>
+      <button class="chip" type="button" aria-pressed="false">半身</button>
+      <button class="chip" type="button" aria-pressed="false">全身</button>
+      <button class="chip" type="button" aria-pressed="false">俯视</button>
+      <button class="chip" type="button" aria-pressed="false">微距</button>
+      <button class="chip" type="button" aria-pressed="false">广角环境</button>
+      <button class="chip" type="button" aria-pressed="false">浅景深</button>
+    </div>
+
+    <div class="note style-hint">
+      <svg class="icon" aria-hidden="true"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+      <span>已加 2 个词：电影感、黄金时刻。再点一下别的词就接着加，回到输入框里改也照常。</span>
+    </div>
+  </main>
+
+  <footer class="footbar safe-bottom">
+    <a class="btn btn-primary btn-block" href="text.html">完成</a>
+  </footer>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="preview">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="preview:导入前预览, confirm:再次确认">
+<title>导入配置 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .imp-app .scroll { padding-bottom: 28px; }
+  .imp-title { margin: 4px 2px 4px; }
+  .imp-lead { margin: 0 2px 16px; overflow-wrap: anywhere; }
+  .imp-info { padding: 6px 16px; }
+  .imp-info dl { margin: 0; }
+  .imp-info .kv { padding: 9px 0; }
+  .imp-note { margin-top: 12px; }
+  .imp-foot { display: flex; gap: 10px; }
+  .imp-foot .btn { flex: 1; min-width: 0; }
+  .imp-scrim { display: none; }
+  html[data-state="confirm"] .imp-scrim { display: flex; }
+  html[data-state="confirm"] .imp-app > *:not(.imp-scrim) { visibility: hidden; }
+</style>
+</head>
+<body>
+<div class="app imp-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="导入配置" back="settings.html"></c-subbar>
+
+  <main class="scroll">
+    <h2 class="section-title imp-title">这份配置里有什么</h2>
+    <p class="page-lead imp-lead">从 glow-config-20261215-1130.json 读到的内容。确认后会整份覆盖本机设置。</p>
+
+    <div class="card imp-info">
+      <dl>
+        <div class="kv"><dt>导出时间</dt><dd class="tnum">2026-12-15 11:30</dd></div>
+        <div class="kv"><dt>来源</dt><dd>另一个阁楼客户端</dd></div>
+        <div class="kv"><dt>图像服务</dt><dd>H3-Image</dd></div>
+        <div class="kv"><dt>出图方式</dt><dd>队列</dd></div>
+        <div class="kv"><dt>队列地址</dt><dd>http://100.99.63.62:9742</dd></div>
+        <div class="kv"><dt>Qwen 队列地址</dt><dd>http://100.99.63.62:9745</dd></div>
+        <div class="kv"><dt>同步地址（回退用）</dt><dd>http://100.99.63.62:9741</dd></div>
+        <div class="kv"><dt>出图最长</dt><dd>900 秒</dd></div>
+        <div class="kv"><dt>常用提示词</dt><dd>6 条（文生图 3 · 改图 3）</dd></div>
+      </dl>
+    </div>
+
+    <div class="note warn imp-note">
+      <svg class="icon"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+      <div>导入是整体替换：本机这 8 项设置与常用提示词会被文件里的顶掉，换完不能撤回。</div>
+    </div>
+  </main>
+
+  <div class="footbar safe-bottom imp-foot">
+    <a class="btn btn-secondary" href="settings.html">不导入</a>
+    <a class="btn btn-primary" href="import.html?state=confirm">确认覆盖</a>
+  </div>
+
+  <div class="scrim imp-scrim">
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="imp-dialog-title">
+      <h2 id="imp-dialog-title">确认覆盖本机配置？</h2>
+      <p>本机的 8 项设置与 6 条常用提示词会被这份文件替换，换完不能撤回。</p>
+      <div class="dialog-actions">
+        <a class="btn btn-secondary" href="import.html?state=preview" autofocus>先不导入</a>
+        <a class="btn btn-danger" href="settings.html">覆盖</a>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

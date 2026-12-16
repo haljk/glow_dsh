@@ -304,7 +304,7 @@ class FavoriteManagerTest {
         compose.waitForIdle()
 
         compose.onNodeWithText(
-            "「文生图」这份清单还没有条目。在工作台「写一句话出图」里写一句，点「存为常用」，它就落在这份清单里。",
+            "「文生图」这份清单还没有条目。在「写一句话出图」页写好一句，点「存为常用」存下来，它就落在这份清单里。",
         ).assertExists()
         compose.onNodeWithText("文生图 0/10").assertExists()
         compose.onNodeWithText("改图第二条").assertDoesNotExist()
@@ -313,7 +313,7 @@ class FavoriteManagerTest {
         compose.waitForIdle()
         compose.onNodeWithText("改图第二条").assertExists()
         compose.onNodeWithText(
-            "「文生图」这份清单还没有条目。在工作台「写一句话出图」里写一句，点「存为常用」，它就落在这份清单里。",
+            "「文生图」这份清单还没有条目。在「写一句话出图」页写好一句，点「存为常用」存下来，它就落在这份清单里。",
         ).assertDoesNotExist()
     }
 

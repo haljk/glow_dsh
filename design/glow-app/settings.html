@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="h3">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="h3:H3-Image 已选, qwen:Qwen-Image 已选, reset:恢复默认确认">
+<title>设置 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .settings-app .scroll { padding-bottom: 28px; }
+  .set-lead { margin: 2px 2px 14px; font-size: var(--text-sm); line-height: 1.7; color: var(--color-muted); }
+  .set-status { padding: 12px 14px; border-radius: var(--radius-lg); }
+  .set-status-row { display: flex; align-items: center; gap: 10px; }
+  .set-status-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: var(--text-sm); font-weight: 500; }
+  .set-status-sub { margin-top: 4px; font-size: var(--text-xs); color: var(--color-muted); }
+  .set-status .btn { flex: none; padding: 0 16px; }
+  .set-card { padding: 16px; }
+  .set-row { width: 100%; text-align: left; }
+  .set-row .list-title, .set-row .list-sub { display: block; }
+  .set-row .list-sub { margin-top: 3px; }
+  .set-row .chev { display: inline-flex; align-items: center; }
+  .set-row:active { background: var(--color-surface-2); }
+  .set-storage { padding: 2px 16px; }
+  .set-storage .form-row { padding: 12px 0; }
+  .set-switch-btn {
+    flex: none;
+    margin: -8px -6px -8px 0;
+    min-width: 60px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-full);
+    transition: transform var(--dur-fast) var(--ease);
+  }
+  .set-switch-btn:active { transform: scale(0.94); }
+  .set-note { margin-top: 12px; }
+  .set-tail { margin-top: 22px; text-align: center; }
+  .set-tail p { font-size: var(--text-xs); line-height: 1.7; color: var(--color-muted); }
+  .set-tail .set-version { font-variant-numeric: tabular-nums; }
+  .set-reset {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 12px;
+    margin-top: 4px;
+    border-radius: var(--radius-full);
+    font-size: var(--text-xs);
+    color: var(--color-muted);
+    transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+  }
+  .set-reset:active { color: var(--color-danger); background: var(--color-danger-soft); }
+  .set-cap-qwen, .set-qwen-note, .set-only-qwen { display: none; }
+  html[data-state="qwen"] .set-cap-h3 { display: none; }
+  html[data-state="qwen"] .set-cap-qwen { display: block; }
+  html[data-state="qwen"] .set-qwen-note { display: block; }
+  html[data-state="qwen"] .set-only-h3 { display: none; }
+  html[data-state="qwen"] .set-only-qwen { display: inline-flex; }
+  html[data-state="qwen"] .set-pick-h3.on {
+    background: transparent;
+    color: var(--color-muted);
+    box-shadow: none;
+    font-weight: 500;
+  }
+  html[data-state="qwen"] .set-pick-qwen {
+    background: var(--color-primary-soft);
+    color: var(--color-primary-strong);
+    box-shadow: inset 0 0 0 1px var(--color-gold-line);
+    font-weight: 600;
+  }
+  html[data-state="qwen"] .set-mode .seg > button { opacity: 0.45; }
+  .set-qwen-note { margin-top: 6px; font-size: var(--text-xs); line-height: 1.65; color: var(--color-muted); }
+  .set-scrim { display: none; }
+  html[data-state="reset"] .set-scrim { display: flex; }
+  html[data-state="reset"] .settings-app > *:not(.set-scrim) { visibility: hidden; }
+</style>
+</head>
+<body>
+<div class="app settings-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="设置" back="more.html"></c-subbar>
+
+  <main class="scroll">
+    <p class="set-lead">阁楼自己不出图，它把活儿交给这台服务。填你在手机上能访问到的地址。</p>
+
+    <div class="card set-status">
+      <div class="set-status-row">
+        <div class="set-status-main"><i class="dot ok"></i><span class="set-only-h3">已连接 · H3-Image</span><span class="set-only-qwen">已连接 · Qwen-Image</span></div>
+        <button class="btn btn-secondary btn-sm" type="button">测试连接</button>
+      </div>
+      <p class="set-status-sub"><span class="set-only-h3">100.99.63.62:9742</span><span class="set-only-qwen">100.99.63.62:9745</span> · 测试不写入设置</p>
+    </div>
+
+    <p class="group-label">出图服务</p>
+    <div class="card set-card">
+      <div class="field">
+        <span class="field-label">图像服务</span>
+        <div class="seg" role="group" aria-label="图像服务">
+          <a class="on set-pick-h3" href="settings.html?state=h3" role="tab" aria-selected="true">H3-Image</a>
+          <a class="set-pick-qwen" href="settings.html?state=qwen" role="tab" aria-selected="false">Qwen-Image</a>
+        </div>
+        <p class="field-hint set-cap-h3">一次最多 2 张，队列或同步都行。</p>
+        <p class="field-hint set-cap-qwen">一次只出 1 张，只走队列（Qwen 没有同步）。</p>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="set-host">电脑地址</label>
+        <input class="input" id="set-host" name="host" type="text" value="100.99.63.62" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="set-host-hint">
+        <p class="field-hint" id="set-host-hint">端口会自动带上；出图服务在这台机器上，队列地址填一个就够。同步地址不同，在下面单独填。</p>
+      </div>
+
+      <div class="field">
+        <span class="field-label">出图方式</span>
+        <div class="seg set-mode" role="group" aria-label="出图方式">
+          <button class="on" type="button" aria-pressed="true">队列 · 推荐</button>
+          <button type="button" aria-pressed="false">同步 · 旧接口</button>
+        </div>
+        <p class="field-hint">队列：交给服务排队，手机只负责取图；同步：一次请求等到出图。</p>
+        <p class="set-qwen-note">Qwen 只走队列：这两个选项对 Qwen 不起作用，出图一律排队；你原来的设置不会被改。</p>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="set-queue-url">队列地址</label>
+        <input class="input is-mono" id="set-queue-url" name="queueUrl" type="text" value="http://100.99.63.62:9742" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="set-url-hint">
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="set-sync-url">同步地址（回退用）</label>
+        <input class="input is-mono" id="set-sync-url" name="syncUrl" type="text" value="http://100.99.63.62:9741" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="set-url-hint">
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="set-qwen-url">Qwen 队列地址</label>
+        <input class="input is-mono" id="set-qwen-url" name="qwenUrl" type="text" value="http://100.99.63.62:9745" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="set-url-hint">
+        <p class="field-hint" id="set-url-hint">Qwen 只在选中 Qwen 时用到；三个地址都必须是 http 或 https。</p>
+      </div>
+    </div>
+
+    <p class="group-label">等待时长</p>
+    <div class="card set-card">
+      <div class="field">
+        <label class="field-label" for="set-timeout">出图最长（秒）</label>
+        <input class="input" id="set-timeout" name="timeoutSec" type="text" value="900" inputmode="numeric" autocomplete="off" aria-describedby="set-timeout-hint">
+        <p class="field-hint" id="set-timeout-hint">排队模式不按这个时间掐断：任务会一直等到服务端给出结果或失败。这个上限只管同步模式的单次请求。</p>
+      </div>
+    </div>
+
+    <p class="group-label">本地存储</p>
+    <div class="card set-storage">
+      <div class="form-row">
+        <div class="grow">
+          <div class="title">保留参考图副本</div>
+          <div class="sub">关掉可以省磁盘，但「对比原图」就看不了了</div>
+        </div>
+        <button class="set-switch-btn" type="button" role="switch" aria-checked="true" aria-label="保留参考图副本">
+          <span class="switch on"></span>
+        </button>
+      </div>
+    </div>
+
+    <p class="group-label">换设备</p>
+    <div class="list">
+      <button class="list-row is-tap set-row" type="button">
+        <span class="list-icon">
+          <svg class="icon"><use href="icons.svg#ic-tabler-download-outline"></use></svg>
+        </span>
+        <span class="list-main">
+          <span class="list-title">导出配置文件</span>
+          <span class="list-sub">出图设置与常用提示词存成一个文件，交给系统分享</span>
+        </span>
+        <span class="chev">
+          <svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg>
+        </span>
+      </button>
+      <a class="list-row is-tap set-row" href="import.html">
+        <span class="list-icon">
+          <svg class="icon"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>
+        </span>
+        <span class="list-main">
+          <span class="list-title">从文件导入</span>
+          <span class="list-sub">换设备时整份装回去，导入前先预览</span>
+        </span>
+        <span class="chev">
+          <svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg>
+        </span>
+      </a>
+      <a class="list-row is-tap set-row" href="pairing.html">
+        <span class="list-icon">
+          <svg class="icon"><use href="icons.svg#ic-tabler-qrcode-outline"></use></svg>
+        </span>
+        <span class="list-main">
+          <span class="list-title">生成配置二维码</span>
+          <span class="list-sub">另一台设备扫一下就填好</span>
+        </span>
+        <span class="chev">
+          <svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg>
+        </span>
+      </a>
+      <a class="list-row is-tap set-row" href="pairing.html?state=diff">
+        <span class="list-icon">
+          <svg class="icon"><use href="icons.svg#ic-tabler-scan-outline"></use></svg>
+        </span>
+        <span class="list-main">
+          <span class="list-title">扫码导入</span>
+          <span class="list-sub">先列差异，确认才写入</span>
+        </span>
+        <span class="chev">
+          <svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg>
+        </span>
+      </a>
+    </div>
+    <div class="note set-note">
+      <svg class="icon"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+      <div>导入是整体替换：本机这 8 项设置与常用提示词会被文件里的顶掉，换完不能撤回。</div>
+    </div>
+
+    <div class="set-tail">
+      <p>设置只存在这台手机上；换手机重填一次即可。</p>
+      <p class="set-version">版本 1.1.167</p>
+      <a class="set-reset" href="settings.html?state=reset">恢复默认地址</a>
+    </div>
+  </main>
+
+  <div class="footbar safe-bottom">
+    <button class="btn btn-primary btn-lg btn-block" type="button">保存并生效</button>
+  </div>
+
+  <div class="scrim set-scrim">
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="set-reset-title">
+      <h2 id="set-reset-title">恢复默认地址？</h2>
+      <p>三个地址、出图服务与等待时长都会回到出厂值（本机 127.0.0.1），手机上多半连不上。</p>
+      <div class="dialog-actions">
+        <a class="btn btn-secondary" href="settings.html?state=h3" autofocus>取消</a>
+        <a class="btn btn-danger" href="settings.html?state=h3">恢复默认</a>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

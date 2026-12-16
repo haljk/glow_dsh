@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="default:任务页, clear:清空记录确认">
+<title>任务 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 正在生成：颜色只给状态点与进度线，数字靠字号成为焦点 */
+  .task-run { border-color: var(--color-gold-line); }
+  .task-run-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .task-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    color: var(--color-primary-strong);
+  }
+  .task-run-num {
+    font-family: var(--font-display);
+    font-size: var(--text-2xl);
+    font-weight: 500;
+    line-height: 1.1;
+    letter-spacing: 0.01em;
+    margin: 12px 0 10px;
+  }
+  .task-run-bar {
+    height: 2px;
+    border-radius: var(--radius-full);
+    background: var(--color-line);
+    overflow: hidden;
+    margin-bottom: 12px;
+  }
+  .task-run-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--color-primary);
+  }
+  .task-run-meta {
+    font-size: var(--text-xs);
+    line-height: 1.6;
+    color: var(--color-muted);
+  }
+  .task-run-meta + .task-run-meta { margin-top: 4px; }
+  .task-run-meta.is-strong { font-size: var(--text-sm); color: var(--color-text); }
+  .task-back { margin-top: 14px; min-height: 44px; padding: 0 12px; font-size: var(--text-sm); }
+
+  /* 待取回 */
+  .task-wait-btn { margin-top: 14px; min-height: 48px; padding: 0 12px; font-size: var(--text-sm); }
+  .task-keep {
+    margin-top: 8px;
+    text-align: center;
+    font-size: var(--text-xs);
+    line-height: 1.5;
+    color: var(--color-muted);
+  }
+
+  /* 最近记录 */
+  .task-row { align-items: center; gap: 10px; padding: 8px 8px 8px 14px; }
+  .task-dot {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-md);
+    background: var(--color-surface-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .task-dot .dot.muted-dot { background: var(--color-muted); box-shadow: none; }
+  .task-row .list-main { flex: 1; min-width: 0; }
+  .task-desc {
+    line-height: 1.5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .task-row .list-sub { line-height: 1.55; }
+  .task-reason { margin-top: 2px; font-size: var(--text-xs); line-height: 1.55; color: var(--color-danger); }
+  .task-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; }
+  .task-act {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    font-size: var(--text-sm);
+    color: var(--color-primary-strong);
+    white-space: nowrap;
+    transition: background var(--dur) var(--ease);
+  }
+  .task-act:active { background: var(--color-surface-2); }
+  .task-elapsed {
+    padding-bottom: 8px;
+    font-size: var(--text-xs);
+    line-height: 1.5;
+    color: var(--color-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .task-foot { padding: 14px 2px 6px; }
+  .task-foot-note {
+    font-size: var(--text-xs);
+    line-height: 1.65;
+    color: var(--color-muted);
+  }
+  .task-clear {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 2px;
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+    transition: color var(--dur) var(--ease);
+  }
+  .task-clear:active { color: var(--color-danger); }
+  .task-scrim { display: none; }
+  html[data-state="clear"] .task-scrim { display: flex; }
+  html[data-state="clear"] .app > *:not(.task-scrim) { visibility: hidden; }
+</style>
+</head>
+<body>
+<div class="app">
+  <c-statusbar></c-statusbar>
+
+  <header class="topline">
+    <h1 class="page-title">任务</h1>
+    <span class="spacer"></span>
+    <a class="icon-btn" href="settings.html" aria-label="设置">
+      <svg class="icon"><use href="icons.svg#ic-tabler-settings-outline"></use></svg>
+    </a>
+  </header>
+
+  <main class="scroll">
+    <!-- 正在生成：不提供取消入口 -->
+    <section class="card task-run" aria-label="正在生成的任务">
+      <div class="task-run-head">
+        <span class="task-live"><i class="dot live" aria-hidden="true"></i>正在生成</span>
+      </div>
+      <p class="task-run-num tnum">65%</p>
+      <div class="task-run-bar" role="progressbar" aria-label="生成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="65">
+        <span style="width: 65%"></span>
+      </div>
+      <p class="task-run-meta tnum">约剩 3:20 · 已用 1:05</p>
+      <p class="task-run-meta is-strong">H3 · 1:1 · 高清 · 1 张</p>
+      <p class="task-run-meta">另有 2 个在排队或生成</p>
+      <a class="btn btn-secondary btn-block task-back" href="home.html">回工作台</a>
+    </section>
+
+    <!-- 结果待取回 -->
+    <section class="card task-wait" aria-label="结果待取回">
+      <h2 class="card-title">结果还在服务端</h2>
+      <p class="card-note">网络恢复后会接着取；也可以现在点继续取回。</p>
+      <button class="btn btn-primary btn-block task-wait-btn" type="button">
+        <svg class="icon"><use href="icons.svg#ic-tabler-download-outline"></use></svg>继续取回
+      </button>
+      <p class="task-keep">图在服务端保留 7 天</p>
+    </section>
+
+    <div class="section-head">
+      <h2 class="section-title">最近记录</h2>
+      <span class="section-note">共 5 条</span>
+    </div>
+
+    <div class="list">
+      <!-- 已生成 -->
+      <div class="list-row task-row">
+        <span class="task-dot" aria-hidden="true"><i class="dot ok"></i></span>
+        <div class="list-main">
+          <p class="list-title task-desc">平静湖面上的木船和倒影，清晨薄雾…</p>
+          <p class="list-sub tnum">今天 12:30 · H3 · 1536×1536</p>
+        </div>
+        <div class="task-side">
+          <span class="badge ok">已生成</span>
+          <a class="task-act" href="viewer.html?state=solo">查看</a>
+        </div>
+      </div>
+
+      <!-- 结果待取回 -->
+      <div class="list-row task-row">
+        <span class="task-dot" aria-hidden="true"><i class="dot wait"></i></span>
+        <div class="list-main">
+          <p class="list-title task-desc">海边的礁石与浪花，午后侧光…</p>
+          <p class="list-sub tnum">今天 12:18 · Qwen · 1024×1024</p>
+        </div>
+        <div class="task-side">
+          <span class="badge warn">结果待取回</span>
+          <button class="task-act" type="button">继续取回</button>
+        </div>
+      </div>
+
+      <!-- 没成功 -->
+      <div class="list-row task-row">
+        <span class="task-dot" aria-hidden="true"><i class="dot off"></i></span>
+        <div class="list-main">
+          <p class="list-title task-desc">窗边的石头浴缸，晨雾漫进屋里…</p>
+          <p class="list-sub tnum">今天 11:52 · H3 · 896×1216</p>
+          <p class="task-reason">服务端说这次没成功</p>
+        </div>
+        <div class="task-side">
+          <span class="badge danger">没成功</span>
+          <button class="task-act" type="button">重试</button>
+        </div>
+      </div>
+
+      <!-- 已取消（历史兼容，只读展示） -->
+      <div class="list-row task-row">
+        <span class="task-dot" aria-hidden="true"><i class="dot muted-dot"></i></span>
+        <div class="list-main">
+          <p class="list-title task-desc">窗台上的冰美式，窗外是午后的光…</p>
+          <p class="list-sub tnum">昨天 21:40 · H3 · 896×1216</p>
+        </div>
+        <div class="task-side">
+          <span class="badge">已取消</span>
+          <button class="task-act" type="button">填回面板</button>
+        </div>
+      </div>
+
+      <!-- 排队中：Qwen 没有百分比，不画进度条 -->
+      <div class="list-row task-row">
+        <span class="task-dot" aria-hidden="true"><i class="dot wait"></i></span>
+        <div class="list-main">
+          <p class="list-title task-desc">窗台上的猫，午后阳光…</p>
+          <p class="list-sub tnum">今天 12:02 · Qwen · 1024×1024</p>
+        </div>
+        <div class="task-side">
+          <span class="badge gold">排队中</span>
+          <span class="task-elapsed">已用 1:12 · 本队列第 3 位</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="task-foot">
+      <p class="task-foot-note">只保留最近 200 条记录；排队中或正在跑的那条不会被清掉。</p>
+      <a class="task-clear" href="tasks.html?state=clear" title="会先弹出确认，确认后才清空记录">清空记录</a>
+      <p class="task-foot-note">点清空会先问一次，确认后才清。</p>
+    </div>
+  </main>
+
+  <div class="tabbar-wrap">
+    <c-tabbar active="tasks"></c-tabbar>
+  </div>
+
+  <div class="scrim task-scrim">
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="task-clear-title">
+      <h2 id="task-clear-title">清空记录？</h2>
+      <p>任务记录与原图副本会一起删掉，正在跑的那条保留；作品不受影响。</p>
+      <div class="dialog-actions">
+        <a class="btn btn-secondary" href="tasks.html?state=default" autofocus>取消</a>
+        <a class="btn btn-danger" href="tasks.html?state=default">清空</a>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

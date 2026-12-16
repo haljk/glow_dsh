@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="text">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="text:写一句话出图, retouch:拿一张图精修">
+<title>输出设置 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .output-page .only-retouch { display: none; }
+  html[data-state="retouch"] .output-page .only-text { display: none; }
+  html[data-state="retouch"] .output-page .only-retouch { display: block; }
+
+  .output-page .output-lead { font-size: var(--text-sm); color: var(--color-muted); line-height: 1.75; margin: 0 2px 0; text-wrap: balance; }
+
+  .output-page .ratio-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .output-page .ratio-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 96px;
+    padding: 12px 6px;
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    color: var(--color-text);
+    transition: transform var(--dur-fast) var(--ease), background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  }
+  .output-page .ratio-tile:active { transform: scale(0.97); }
+  .output-page .ratio-glyph-wrap { height: 36px; display: flex; align-items: center; justify-content: center; }
+  .output-page .ratio-glyph {
+    display: block;
+    border: 1.5px solid var(--color-muted);
+    border-radius: 3px;
+    background: var(--color-surface-3);
+    opacity: 0.75;
+  }
+  .output-page .ratio-glyph.g-1 { width: 26px; height: 26px; }
+  .output-page .ratio-glyph.g-34 { width: 24px; height: 32px; }
+  .output-page .ratio-glyph.g-43 { width: 32px; height: 24px; }
+  .output-page .ratio-glyph.g-916 { width: 18px; height: 32px; }
+  .output-page .ratio-glyph.g-169 { width: 32px; height: 18px; }
+  .output-page .ratio-label { font-size: var(--text-base); font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .output-page .ratio-name { font-size: var(--text-2xs); color: var(--color-muted); letter-spacing: 0.04em; }
+  .output-page .ratio-tile[aria-pressed="true"] {
+    background: var(--color-primary-soft);
+    border-color: var(--color-gold-line-soft);
+    box-shadow: inset 0 0 0 1px var(--color-gold-line);
+  }
+  .output-page .ratio-tile[aria-pressed="true"] .ratio-label { color: var(--color-primary-strong); font-weight: 600; }
+  .output-page .ratio-tile[aria-pressed="true"] .ratio-name { color: var(--color-primary-strong); opacity: 0.85; }
+  .output-page .ratio-tile[aria-pressed="true"] .ratio-glyph { border-color: var(--color-primary); background: var(--color-primary-soft); opacity: 1; }
+
+  .output-page .follow-option {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    text-align: left;
+    padding: 12px 14px;
+    min-height: 64px;
+    border-radius: var(--radius-lg);
+    background: var(--color-primary-soft);
+    border: 1px solid var(--color-gold-line-soft);
+    color: var(--color-primary-strong);
+    margin-bottom: 4px;
+    transition: transform var(--dur-fast) var(--ease);
+  }
+  .output-page .follow-option:active { transform: scale(0.98); }
+  .output-page .follow-ico {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    border: 1px solid var(--color-gold-line);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-primary-strong);
+    flex: none;
+  }
+  .output-page .follow-ico .icon { width: 20px; height: 20px; }
+  .output-page .follow-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .output-page .follow-title { font-size: var(--text-base); font-weight: 600; line-height: 1.3; }
+  .output-page .follow-note { font-size: var(--text-xs); color: var(--color-muted); line-height: 1.5; }
+  .output-page .follow-check {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--color-primary);
+    color: var(--color-primary-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .output-page .follow-check .icon { width: 15px; height: 15px; }
+
+  .output-page .output-sub {
+    margin: 16px 0 8px 2px;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    color: var(--color-muted);
+  }
+  .output-page .field-hint.output-fixed { margin-top: 10px; }
+
+  .output-page .output-summary {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 8px;
+    padding: 4px 0 10px;
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 精修态多一张「跟随原图」选项：只在这一态收紧纵向间距，让张数区也在首屏内 */
+  html[data-state="retouch"] .output-page .section-head { margin: 12px 0 8px; }
+  html[data-state="retouch"] .output-page .follow-option { padding: 10px 14px; }
+  html[data-state="retouch"] .output-page .output-sub { margin: 12px 0 6px 2px; }
+  html[data-state="retouch"] .output-page .only-retouch .ratio-grid { gap: 8px; }
+  html[data-state="retouch"] .output-page .only-retouch .ratio-tile { padding: 8px 6px; }
+  html[data-state="retouch"] .output-page .only-retouch .ratio-glyph-wrap { height: 32px; }
+  html[data-state="retouch"] .output-page .field-hint.output-fixed { margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="app output-page">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="输出设置" back="home.html"></c-subbar>
+
+  <main class="scroll">
+    <p class="output-lead">比例和清晰度决定最终像素；张数只对写一句话出图开放。</p>
+
+    <div class="section-head">
+      <h2 class="section-title">画幅</h2>
+    </div>
+
+    <div class="only-text">
+      <div class="ratio-grid" role="group" aria-label="画幅比例">
+        <button class="ratio-tile" type="button" aria-pressed="true">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-1"></span></span>
+          <span class="ratio-label">1:1</span>
+          <span class="ratio-name">方形</span>
+        </button>
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-34"></span></span>
+          <span class="ratio-label">3:4</span>
+          <span class="ratio-name">竖版</span>
+        </button>
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-43"></span></span>
+          <span class="ratio-label">4:3</span>
+          <span class="ratio-name">横版</span>
+        </button>
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-916"></span></span>
+          <span class="ratio-label">9:16</span>
+          <span class="ratio-name">手机壁纸</span>
+        </button>
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-169"></span></span>
+          <span class="ratio-label">16:9</span>
+          <span class="ratio-name">宽屏</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="only-retouch">
+      <button class="follow-option" type="button" aria-pressed="true">
+        <span class="follow-ico" aria-hidden="true">
+          <svg class="icon"><use href="icons.svg#ic-tabler-photo-check-outline"></use></svg>
+        </span>
+        <span class="follow-text">
+          <span class="follow-title">跟随原图</span>
+          <span class="follow-note">按原图真实比例贴合，非标准比例也原样保留</span>
+        </span>
+        <span class="follow-check" aria-hidden="true">
+          <svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg>
+        </span>
+      </button>
+      <h3 class="output-sub">或手动指定比例</h3>
+      <div class="ratio-grid" role="group" aria-label="手动指定比例">
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-1"></span></span>
+          <span class="ratio-label">1:1</span>
+          <span class="ratio-name">方形</span>
+        </button>
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-34"></span></span>
+          <span class="ratio-label">3:4</span>
+          <span class="ratio-name">竖版</span>
+        </button>
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-43"></span></span>
+          <span class="ratio-label">4:3</span>
+          <span class="ratio-name">横版</span>
+        </button>
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-916"></span></span>
+          <span class="ratio-label">9:16</span>
+          <span class="ratio-name">手机壁纸</span>
+        </button>
+        <button class="ratio-tile" type="button" aria-pressed="false">
+          <span class="ratio-glyph-wrap" aria-hidden="true"><span class="ratio-glyph g-169"></span></span>
+          <span class="ratio-label">16:9</span>
+          <span class="ratio-name">宽屏</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="section-head">
+      <h2 class="section-title">清晰度</h2>
+    </div>
+    <div class="seg" role="group" aria-label="清晰度">
+      <button type="button" aria-pressed="false">快速</button>
+      <button type="button" aria-pressed="false">推荐</button>
+      <button class="on" type="button" aria-pressed="true">高清</button>
+    </div>
+    <p class="field-hint">清晰度只决定像素预算，默认是高清。</p>
+
+    <div class="section-head">
+      <h2 class="section-title">张数</h2>
+    </div>
+    <div class="only-text">
+      <div class="seg" role="group" aria-label="张数">
+        <button class="on" type="button" aria-pressed="true">1 张</button>
+        <button type="button" aria-pressed="false">2 张</button>
+      </div>
+      <p class="field-hint">选 Qwen 时一次只能出 1 张。</p>
+    </div>
+    <div class="only-retouch">
+      <p class="field-hint output-fixed">精修固定出 1 张。</p>
+    </div>
+  </main>
+
+  <footer class="footbar safe-bottom">
+    <div class="only-text">
+      <div class="output-summary">
+        <span>1:1 · 高清 · 1 张</span>
+        <span class="dim">1536×1536</span>
+      </div>
+    </div>
+    <div class="only-retouch">
+      <div class="output-summary">
+        <span>跟随原图 · 高清 · 1 张</span>
+        <span class="dim">按原图比例</span>
+      </div>
+    </div>
+    <a class="btn btn-primary btn-block" href="home.html">完成</a>
+  </footer>
+
+</div>
+</body>
+</html>

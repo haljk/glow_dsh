@@ -1,15 +1,23 @@
 package dev.haljk.glow.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import dev.haljk.glow.data.Favorite
+import dev.haljk.glow.data.FavoriteStore
 import dev.haljk.glow.data.GalleryStore
 import dev.haljk.glow.data.ImageProvider
 import dev.haljk.glow.data.ImportedConfig
 import dev.haljk.glow.data.JobRegistry
+import dev.haljk.glow.data.ResultScenario
 import dev.haljk.glow.data.Settings
 import dev.haljk.glow.data.SettingsStore
 import dev.haljk.glow.ui.theme.GlowTheme
@@ -28,11 +36,9 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * Renders the real Compose interface on the JVM.
  *
- * The emulator needs a hypervisor driver that requires administrator rights, so
- * the screens are verified here instead: the tree is actually composed, measured
- * and laid out, and taps are dispatched through the same input pipeline the
- * device uses. This does not replace a device run, but it does prove the screens
- * build, that the copy is present, and that the interaction logic behaves.
+ * Covers the creation home and its subpages as they were approved in the redesign, plus
+ * the existing settings / task / library pages that the stream-lined home still links to.
+ * The emulator gate repeats the on-device pass separately.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
@@ -58,98 +64,280 @@ class WorkbenchUiTest {
         JobRegistry.jobs.value.forEach { JobRegistry.clear(it.id) }
     }
 
-    private fun seedFinishedJob() {
-        JobRegistry.start("t-1", "生成 · 1 张", 1)
-        JobRegistry.submitted("t-1", "job-1")
-        JobRegistry.finish("t-1", 1, listOf("20261130-1.png"))
-    }
-
-    /**
-     * 已生成 belongs at the top.
-     *
-     * It used to sit in the bottom bar, which is the strip the keyboard fights over: the
-     * bar grew by a keyboard's height and left a solid band over the instruction box, and
-     * the primary action disappeared for as long as the message stayed.
-     */
-    @Test
-    fun `a finished job reports at the top and leaves the primary action at the bottom`() {
-        seedFinishedJob()
-        launch()
-
-        compose.onNodeWithText("已生成").assertIsDisplayed()
-        compose.onNodeWithText("查看").assertIsDisplayed()
-        compose.onNodeWithText("生成图片").assertIsDisplayed()
-    }
-
-    @Test
-    fun `the finished strip withdraws by itself`() {
-        seedFinishedJob()
-        launch()
-        compose.onNodeWithText("已生成").assertIsDisplayed()
-
-        // No 关闭 to hunt for: it goes away on its own.
-        compose.mainClock.advanceTimeBy(11_000)
+    private fun openMore() {
+        compose.onNodeWithContentDescription("更多选项").performClick()
         compose.waitForIdle()
-
-        compose.onNodeWithText("已生成").assertDoesNotExist()
     }
 
+    private fun openSettings() {
+        openMore()
+        compose.onNodeWithText("图像服务与地址").performClick()
+        compose.waitForIdle()
+    }
+
+    private fun openTextPage() {
+        compose.onNodeWithText("没有照片？写一句话出图").performClick()
+        compose.waitForIdle()
+    }
+
+    private fun saveResult(
+        baseName: String,
+        provider: String = ImageProvider.H3,
+        note: String = "傍晚的湖面木船",
+        referenceBytes: List<ByteArray> = emptyList(),
+        keepReferenceCopies: Boolean = false,
+        isEdit: Boolean = false,
+        scenario: String = ResultScenario.TEXT,
+    ) = GalleryStore(File(RuntimeEnvironment.getApplication().filesDir, "gallery"))
+        .also { it.ensureDir() }
+        .save(
+            baseName = baseName,
+            pngBytes = ByteArray(24),
+            prompt = "把城市天际线换成碧绿海滩",
+            note = note,
+            seed = 7L,
+            width = 1536,
+            height = 1024,
+            seconds = 20.0,
+            revisedPrompt = "",
+            referenceBytes = referenceBytes,
+            keepReferenceCopies = keepReferenceCopies,
+            isEditResult = isEdit,
+            scenario = scenario,
+            provider = provider,
+            actualSize = "1536x1024",
+        )
+
+    // ------------------------------------------------------------- the new home
+
     @Test
-    fun `only the two scenarios are offered`() {
+    fun `the home is the creation path and nothing else`() {
         launch()
-        compose.onNodeWithText("写一句话出图").assertIsDisplayed()
-        compose.onNodeWithText("拿一张图精修").assertIsDisplayed()
-        compose.onNodeWithText("多图合成").assertDoesNotExist()
+        compose.onNodeWithText("阁楼").assertIsDisplayed()
+        compose.onNodeWithText("选一张照片").assertIsDisplayed()
+        compose.onNodeWithText("想让这张图怎么变？").assertIsDisplayed()
+        compose.onNodeWithText("开始修图").assertIsDisplayed()
+        compose.onNodeWithText("创作").assertIsDisplayed()
+        compose.onNodeWithText("作品").assertIsDisplayed()
+        compose.onNodeWithText("任务").assertIsDisplayed()
+
+        // The old workbench's controls moved behind 更多选项 or to their own pages.
+        listOf(
+            "拿一张图精修",
+            "写一句话出图",
+            "按模板填",
+            "图像服务",
+            "处理方式",
+            "直发模式",
+            "全部作品",
+        ).forEach { compose.onNodeWithText(it).assertDoesNotExist() }
     }
 
     @Test
     fun `the primary action says what is still missing`() {
         launch()
-        // Text mode with an empty description: the reason is shown before the tap,
+        // Retouch mode with no photo and no sentence: the reason is shown before the tap,
         // so the button is never a silent dead end.
-        compose.onNodeWithText("先写一句描述").assertIsDisplayed()
+        compose.onNodeWithText("先选一张照片，再写一句想让这张图怎么变").assertIsDisplayed()
+        compose.onNodeWithText("开始修图").assertIsDisplayed().assertIsNotEnabled()
+    }
+
+    @Test
+    fun `more carries the entries that used to crowd the home`() {
+        launch()
+        openMore()
+        compose.onNodeWithText("更多选项").assertIsDisplayed()
+        listOf(
+            "输出设置 · 写一句话",
+            "输出比例 · 精修",
+            "图像服务与地址",
+            "常用提示词",
+            "把当前这句话存为常用",
+            "看会发送什么",
+            "按模板填",
+            "加点风格",
+        ).forEach { compose.onNodeWithText(it).assertExists() }
+
+        // 更多 is a page with a way back, not a dead end.
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("开始修图").assertIsDisplayed()
+    }
+
+    @Test
+    fun `the write page carries the template, style and preview entries`() {
+        launch()
+        openTextPage()
+        compose.onNodeWithText("写一句话出图").assertIsDisplayed()
+        compose.onNodeWithText("想画什么？").assertIsDisplayed()
+        compose.onNodeWithText("用模板填").assertIsDisplayed()
+        compose.onNodeWithText("加点风格").assertIsDisplayed()
+        compose.onNodeWithText("看会发送什么").assertIsDisplayed()
+        compose.onNodeWithText("生成图片").assertIsDisplayed()
+        // The template switch belongs to the write page, not the photo home.
+        compose.onNodeWithText("按模板填").assertDoesNotExist()
+
+        compose.onNodeWithText("用模板填").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("按模板填").assertIsDisplayed()
+        compose.onNodeWithText("主角").assertExists()
         compose.onNodeWithText("生成图片").assertIsDisplayed()
     }
 
+    // --------------------------------------------------------- progress and result
+
     @Test
-    fun `switching to retouch asks for one photo and one sentence`() {
-        launch()
-        compose.onNodeWithText("拿一张图精修").performClick()
+    fun `a running job replaces the button with progress and locks the page`() {
+        val vm = model()
+        JobRegistry.start("t-run", "精修 · 1 张", 1)
+        JobRegistry.submitted("t-run", "job-run")
+        JobRegistry.stage("t-run", JobRegistry.Stage.RUNNING, percent = 65)
+        compose.setContent { GlowTheme { GlowApp(vm) } }
         compose.waitForIdle()
 
-        compose.onNodeWithText("① 要修改的这张图").assertIsDisplayed()
-        compose.onNodeWithText("先选一张图").assertIsDisplayed()
-        compose.onNodeWithText("② 想让这张图怎么变").assertIsDisplayed()
-        // The bottom bar clips this line at one row, so it says the one thing it can: what is
-        // missing. The way to the other scene is what the workbench's own switch is for.
-        compose.onNodeWithText("还差一张图").assertIsDisplayed()
-        compose.onNodeWithText("开始精修").assertIsDisplayed()
+        compose.onNodeWithText("正在修图 · 65%").assertExists()
+        compose.onNodeWithText("开始修图").assertDoesNotExist()
+        // Nothing on this page may start a second job while this one is running.
+        compose.onNodeWithText("没有照片？写一句话出图").assertDoesNotExist()
+        compose.onNodeWithText("全部").assertDoesNotExist()
     }
 
     @Test
-    fun `retouch has no treatment sheet and no direct-mode switch`() {
-        launch()
-        compose.onNodeWithText("拿一张图精修").performClick()
+    fun `a Qwen job that reports no percentage says how long it has worked`() {
+        val vm = model()
+        JobRegistry.start("t-qwen", "生成 · 1 张", 1, provider = ImageProvider.QWEN)
+        JobRegistry.submitted("t-qwen", "job-qwen")
+        JobRegistry.stage("t-qwen", JobRegistry.Stage.RUNNING, percent = null, modelSeconds = 105)
+        compose.setContent { GlowTheme { GlowApp(vm) } }
         compose.waitForIdle()
 
-        compose.onNodeWithText("要做什么").assertDoesNotExist()
-        compose.onNodeWithText("直发模式").assertDoesNotExist()
-        // 文生图's template switch belongs to the other card.
-        compose.onNodeWithText("按模板填").assertDoesNotExist()
+        // Never "0%" for a service that does not report progress: elapsed time is the truth.
+        compose.onNodeWithText("正在生成 · 已用 1 分 45 秒").assertExists()
     }
 
     @Test
-    fun `the text card still offers the template switch`() {
+    fun `a finished job opens its result on the creation page`() {
+        val item = saveResult("done-text")
+        val vm = model()
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+
+        JobRegistry.start("t-done", "生成 · 1 张", 1)
+        JobRegistry.submitted("t-done", "job-done")
+        JobRegistry.finish("t-done", 1, listOf(item.name))
+        compose.waitForIdle()
+
+        compose.onNodeWithText("结果").assertExists()
+        compose.onNodeWithText("傍晚的湖面木船").assertExists()
+        compose.onNodeWithText("H3 · 1536×1024 · 用时 20 秒").assertExists()
+        compose.onNodeWithText("存到相册").assertExists()
+        compose.onNodeWithText("再写一张").assertExists()
+        compose.onNodeWithText("看这张大图").assertExists()
+        // The result page is for the picture, not for managing the library.
+        compose.onNodeWithText("删除").assertDoesNotExist()
+        compose.onNodeWithText("归档").assertDoesNotExist()
+
+        compose.onNodeWithText("再写一张").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("写一句话出图").assertExists()
+    }
+
+    @Test
+    fun `an edit result offers 再改一张 and the original comparison`() {
+        val item = saveResult(
+            "done-edit",
+            note = "把城市天际线换成碧绿海滩",
+            referenceBytes = listOf(ByteArray(8)),
+            keepReferenceCopies = true,
+            isEdit = true,
+            scenario = ResultScenario.RETOUCH,
+        )
+        val vm = model()
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+
+        JobRegistry.start("t-edit", "精修 · 1 张", 1)
+        JobRegistry.submitted("t-edit", "job-edit")
+        JobRegistry.finish("t-edit", 1, listOf(item.name))
+        compose.waitForIdle()
+
+        compose.onNodeWithText("结果").assertExists()
+        compose.onNodeWithText("再改一张").assertExists()
+        compose.onNodeWithText("看原图对比").assertExists()
+
+        compose.onNodeWithText("再改一张").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("开始修图").assertExists()
+        assertTrue("继续改 puts the result back on the photo home", vm.refs.isNotEmpty())
+    }
+
+    @Test
+    fun `a finished job does not hijack another page`() {
+        val item = saveResult("done-elsewhere")
+        val vm = model()
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+        openMore()
+
+        JobRegistry.start("t-away", "生成 · 1 张", 1)
+        JobRegistry.submitted("t-away", "job-away")
+        JobRegistry.finish("t-away", 1, listOf(item.name))
+        compose.waitForIdle()
+
+        // The user was reading 更多选项: the result waits in 作品 instead of jumping the page.
+        compose.onNodeWithText("更多选项").assertExists()
+        compose.onNodeWithText("存到相册").assertDoesNotExist()
+    }
+
+    // ---------------------------------------------------- library and tasks tabs
+
+    @Test
+    fun `a task row says which service it belongs to`() {
+        val vm = model()
+        JobRegistry.start("t-done-row", "生成 · 1 张", 1, provider = ImageProvider.QWEN)
+        JobRegistry.submitted("t-done-row", "job-done-row")
+        JobRegistry.finish("t-done-row", 1, listOf("20261208-1.png"))
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("任务").performClick()
+        compose.waitForIdle()
+
+        // The service travels with the record, not with today's setting.
+        compose.onNodeWithText("已完成").assertExists()
+        compose.onNodeWithText("Qwen").assertExists()
+    }
+
+    @Test
+    fun `a result card carries its service and the size the service reported`() {
+        saveResult("q-1", provider = ImageProvider.QWEN)
         launch()
-        compose.onNodeWithText("按模板填").assertIsDisplayed()
-        compose.onNodeWithText("写一句描述").assertIsDisplayed()
+
+        compose.onNodeWithText("作品").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Qwen").assertExists()
+        // The size the service said it produced, not a blank and not 0×0.
+        compose.onNodeWithText("1536×1024", substring = true).assertExists()
+    }
+
+    // ------------------------------------------------------------- settings (2.3)
+
+    @Test
+    fun `the service switch is not on the creation home`() {
+        launch()
+        compose.onNodeWithText("图像服务").assertDoesNotExist()
+        compose.onNodeWithText("一次最多 2 张，队列或同步都行。").assertDoesNotExist()
+
+        openSettings()
+        compose.onNodeWithText("图像服务").assertExists()
+        compose.onNodeWithText("Qwen 队列地址").assertExists()
     }
 
     @Test
     fun `settings screen exposes the one service address`() {
         launch()
-        compose.onNodeWithContentDescription("设置").performClick()
-        compose.waitForIdle()
+        openSettings()
 
         compose.onNodeWithText("模型服务").assertIsDisplayed()
         // The configuration file both ends read lives on this screen too, next to the QR
@@ -171,119 +359,10 @@ class WorkbenchUiTest {
         compose.onNodeWithText("保存并生效").performScrollTo().assertIsDisplayed()
     }
 
-    // ------------------------------------------------------- the two services (2.3)
-
-    /**
-     * The switch belongs on the workbench, because it changes what the button will produce.
-     * One label and two capsules on a single line, and the choice is written through — there
-     * is no 保存 on this page, so a switch that only lived in the screen would look like it
-     * worked and then be gone.
-     */
-    @Test
-    fun `the workbench offers the two services and writes the choice down`() {
-        val vm = launch()
-
-        compose.onNodeWithText("图像服务").assertIsDisplayed()
-        // One capsule per service, short name only: the full model name lives on the settings
-        // page, where the status row has room for it.
-        compose.onNodeWithText("H3").assertExists()
-        compose.onNodeWithText("Qwen").assertExists()
-        // One sentence, not a feature list: the difference that shows up at submit time.
-        compose.onNodeWithText("一次最多 2 张，队列或同步都行。").assertExists()
-
-        compose.onNodeWithText("Qwen").performClick()
-        compose.waitForIdle()
-
-        assertEquals("written straight through", ImageProvider.QWEN, vm.settings.provider)
-        compose.onNodeWithText("一次只出 1 张，只走队列（Qwen 没有同步）。").assertExists()
-        assertEquals("one picture per request on Qwen", 1, vm.maxBatchCount())
-    }
-
-    /**
-     * Qwen-Image-2.1 answers `progress.percent: null` on purpose and reports how long the
-     * model has been working. Printing "约 0%" — or "约 null%" — was the interface inventing a
-     * number it never had.
-     */
-    @Test
-    fun `a running job that reports no percentage says how long it has been working`() {
-        val vm = model()
-        JobRegistry.start("t-run", "生成 · 1 张", 1, provider = ImageProvider.QWEN)
-        JobRegistry.submitted("t-run", "job-run")
-        JobRegistry.stage("t-run", JobRegistry.Stage.RUNNING, percent = null, modelSeconds = 105)
-        compose.setContent { GlowTheme { GlowApp(vm) } }
-        compose.waitForIdle()
-
-        // One progress line, not two: while the strip under the bar is up it carries the
-        // numbers, and the chip in the title bar only says what state the job is in.
-        compose.onNodeWithText("生成中").assertExists()
-        compose.onNodeWithText("正在生成 · 已用 1 分 45 秒").assertExists()
-
-        // 后台 folds the strip away; the chip takes the numbers over rather than losing them.
-        compose.onNodeWithText("后台").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("正在生成 · 已用 1 分 45 秒").assertDoesNotExist()
-        compose.onNodeWithText("生成中 已用 1 分 45 秒").assertExists()
-
-        compose.onNodeWithText("生成中 已用 1 分 45 秒").performClick()
-        compose.waitForIdle()
-
-        // 任务 repeats the same line for the same job.
-        compose.onNodeWithText("正在生成 · 已用 1 分 45 秒").assertExists()
-    }
-
-    @Test
-    fun `a task row says which service it belongs to`() {
-        val vm = model()
-        JobRegistry.start("t-done", "生成 · 1 张", 1, provider = ImageProvider.QWEN)
-        JobRegistry.submitted("t-done", "job-done")
-        JobRegistry.finish("t-done", 1, listOf("20261208-1.png"))
-        compose.setContent { GlowTheme { GlowApp(vm) } }
-        compose.waitForIdle()
-
-        compose.onNodeWithText("任务").performClick()
-        compose.waitForIdle()
-
-        // The service travels with the record, not with today's setting.
-        compose.onNodeWithText("已完成").assertExists()
-        compose.onNodeWithText("Qwen").assertExists()
-    }
-
-    @Test
-    fun `a result card carries its service and the size the service reported`() {
-        val gallery = GalleryStore(File(RuntimeEnvironment.getApplication().filesDir, "gallery"))
-            .also { it.ensureDir() }
-        gallery.save(
-            baseName = "q-1",
-            pngBytes = ByteArray(24),
-            prompt = "海边的日落",
-            note = "日落",
-            seed = 7L,
-            width = 1024,
-            height = 768,
-            seconds = 30.0,
-            revisedPrompt = "",
-            referenceBytes = emptyList(),
-            keepReferenceCopies = false,
-            provider = ImageProvider.QWEN,
-            actualSize = "1024x768",
-        )
-        launch()
-
-        compose.onNodeWithText("全部 ›").performClick()
-        compose.waitForIdle()
-
-        compose.onNodeWithText("Qwen").assertExists()
-        // The size the service said it produced, not a blank and not 0×0.
-        compose.onNodeWithText("1024×768", substring = true).assertExists()
-    }
-
-    // ------------------------------------------------------------- settings (2.3)
-
     @Test
     fun `settings chooses the service and remembers its queue address`() {
         val vm = launch()
-        compose.onNodeWithContentDescription("设置").performClick()
-        compose.waitForIdle()
+        openSettings()
 
         compose.onNodeWithText("图像服务").assertExists()
         compose.onNodeWithText("Qwen 队列地址").assertExists()
@@ -304,8 +383,7 @@ class WorkbenchUiTest {
         SettingsStore(RuntimeEnvironment.getApplication().filesDir)
             .save(Settings(imageProvider = ImageProvider.QWEN))
         val vm = launch()
-        compose.onNodeWithContentDescription("设置").performClick()
-        compose.waitForIdle()
+        openSettings()
 
         compose.onNodeWithText("高级").performScrollTo().performClick()
         compose.waitForIdle()
@@ -322,14 +400,13 @@ class WorkbenchUiTest {
         compose.waitForIdle()
 
         assertEquals("the stored mode is left exactly as it was", Settings.MODE_QUEUE, vm.settings.imageApiMode)
-        assertEquals(ImageProvider.QWEN, vm.settings.provider)
+        assertEquals("the selected service still saves", ImageProvider.QWEN, vm.settings.provider)
     }
 
     @Test
     fun `the export card speaks about eight settings and two versions`() {
         launch()
-        compose.onNodeWithContentDescription("设置").performClick()
-        compose.waitForIdle()
+        openSettings()
 
         compose.onNodeWithText(
             "导入是整体替换：本机这 8 项出图设置与常用提示词（每条最多两版）会被文件里的顶掉，换完不能撤回。",
@@ -361,5 +438,88 @@ class WorkbenchUiTest {
         assertTrue("the count is entries, not versions", lines.any { it.startsWith("常用提示词：0 条") })
         assertTrue("a cut list says so", lines.any { it.contains("其余 2 条超过上限") })
         assertEquals("one line per fact, and the second queue is one of them", 6, lines.size)
+    }
+
+    // ------------------------------------------------- write-page favorites
+
+    @Test
+    fun `a write-page prompt can be saved into its own list from the page`() {
+        val app = RuntimeEnvironment.getApplication()
+        val vm = model()
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+        openTextPage()
+
+        compose.onNode(hasSetTextAction()).performTextInput("平静湖面上的木船和倒影")
+        compose.waitForIdle()
+        // 更多选项 hangs off the photo home; this link is how a 写一句话 sentence reaches
+        // the 写一句话 shelf.
+        compose.onNodeWithText("存为常用").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("存进「写一句话」清单，现在 0/10 条。名字最多 40 字。").assertExists()
+        compose.onNodeWithText("平静湖面上的木船和倒影").assertExists()
+        compose.onNode(hasSetTextAction()).performTextInput("湖面木船")
+        compose.waitForIdle()
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+
+        // Back on the write page, and the new name is now one of its chips.
+        compose.onNodeWithText("写一句话出图").assertExists()
+        compose.onNodeWithText("湖面木船").assertExists()
+        val saved = FavoriteStore(app.filesDir).load().single()
+        assertEquals(Favorite.MODE_TEXT, saved.mode)
+        assertEquals("平静湖面上的木船和倒影", saved.version(ImageProvider.H3)?.text)
+    }
+
+    @Test
+    fun `a rejected save stays on the form instead of leaving`() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = FavoriteStore(app.filesDir)
+        store.replaceAll(emptyList())
+        (1..FavoriteStore.MAX).forEach {
+            store.save(title = "已有$it", text = "旧句$it", mode = Favorite.MODE_TEXT, provider = ImageProvider.H3)
+        }
+        val vm = model()
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+        openTextPage()
+
+        compose.onNode(hasSetTextAction()).performTextInput("新的一句")
+        compose.waitForIdle()
+        compose.onNodeWithText("存为常用").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("存进「写一句话」清单，现在 10/10 条。名字最多 40 字。").assertExists()
+
+        compose.onNode(hasSetTextAction()).performTextInput("新的名字")
+        compose.waitForIdle()
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+
+        // The list is full and nothing was written: the page must not pretend it saved.
+        compose.onNodeWithText("存进「写一句话」清单，现在 10/10 条。名字最多 40 字。").assertExists()
+        assertEquals(10, store.load().size)
+    }
+
+    // ---------------------------------------------------- global failure snackbar
+
+    @Test
+    fun `a failed job shows its reason and retry on the tasks page`() {
+        val vm = model()
+        compose.setContent { GlowTheme { GlowApp(vm) } }
+        compose.waitForIdle()
+        compose.onNodeWithText("任务").performClick()
+        compose.waitForIdle()
+
+        JobRegistry.start("t-fail", "精修 · 1 张", 1)
+        JobRegistry.submitted("t-fail", "job-fail")
+        compose.waitForIdle()
+        JobRegistry.fail("t-fail", "服务端 500")
+        compose.waitForIdle()
+
+        // The reason also sits on the task row; the snackbar adds the 重试 action, which is
+        // the part that used to vanish on this page.
+        compose.onAllNodesWithText("服务端 500").onFirst().assertExists()
+        compose.onNodeWithText("重试").assertExists()
     }
 }

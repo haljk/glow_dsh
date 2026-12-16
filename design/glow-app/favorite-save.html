@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<title>存为常用 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .save-app .save-quote { margin: 0 0 16px; padding: 14px 16px; }
+  .save-app .save-quote p { font-size: var(--text-md); line-height: 1.7; margin: 0; }
+  .save-app .save-kicker { font-size: var(--text-xs); color: var(--color-muted); letter-spacing: 0.04em; margin: 0 2px 8px; }
+  .save-app .save-note { margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="app save-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="存为常用" back="more.html"></c-subbar>
+
+  <main class="scroll">
+    <p class="save-kicker">要存的这句话</p>
+    <div class="card save-quote">
+      <p>把城市天际线换成碧绿海滩</p>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="fav-name">名字</label>
+      <input class="input" id="fav-name" name="title" type="text" value="城市换海滩" maxlength="40" required aria-required="true" autocomplete="off" aria-describedby="fav-hint">
+      <p class="field-hint" id="fav-hint">存进「改图」清单，现在 3/10 条。名字最多 40 字。</p>
+    </div>
+
+    <div class="note save-note">
+      <svg class="icon"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+      <div>列表里只显示名字，点名字就把这句原话填回输入框。</div>
+    </div>
+  </main>
+
+  <div class="flow-dock has-safe">
+    <a class="btn btn-primary btn-lg btn-block" href="favorites.html">保存</a>
+  </div>
+
+</div>
+</body>
+</html>

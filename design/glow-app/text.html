@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="ready">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="empty:还没写描述, ready:写好描述">
+<title>写一句话出图 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .text-app .e, .text-app .flow-go { display: none; }
+  html[data-state="empty"] .text-app .r { display: none; }
+  html[data-state="empty"] .text-app .e { display: block; }
+  html[data-state="ready"] .text-app .flow-go { display: inline-flex; }
+</style>
+</head>
+<body>
+<div class="app text-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="写一句话出图" back="home.html"></c-subbar>
+
+  <main class="scroll flow-scroll">
+    <div class="r">
+      <label class="say-label" for="word-ready">想画什么？</label>
+      <textarea class="say-input is-big" id="word-ready" rows="6">平静湖面上的木船和倒影，清晨薄雾</textarea>
+    </div>
+    <div class="e">
+      <label class="say-label" for="word-empty">想画什么？</label>
+      <textarea class="say-input is-big" id="word-empty" rows="6" placeholder="大白话就行，比如：平静湖面上的木船和倒影"></textarea>
+    </div>
+
+    <div class="say-chips" aria-label="常用提示词">
+      <span class="say-chips-label">常用</span>
+      <a class="chip" href="text.html?state=ready">旧书店夜雨</a>
+      <a class="chip" href="text.html?state=ready">海边人像</a>
+      <a class="chip" href="text.html?state=ready">山间晨雾</a>
+      <a class="say-more" href="favorites.html">全部</a>
+    </div>
+
+    <p class="say-help">
+      <a href="template.html">用模板填</a>
+      <span class="dot-sep" aria-hidden="true">·</span>
+      <a href="style.html">加点风格</a>
+      <span class="dot-sep" aria-hidden="true">·</span>
+      <a href="instruction.html">看会发送什么</a>
+    </p>
+
+    <p class="flow-alt"><a href="output.html">画幅与清晰度：1:1 · 高清 · 1 张</a></p>
+  </main>
+
+  <div class="flow-dock has-safe">
+    <p class="flow-hint e">先写一句想画什么</p>
+    <a class="btn btn-primary btn-lg btn-block flow-go" href="result.html?state=gen">生成图片</a>
+    <button class="btn btn-primary btn-lg btn-block is-disabled e" type="button" disabled>生成图片</button>
+  </div>
+
+</div>
+</body>
+</html>

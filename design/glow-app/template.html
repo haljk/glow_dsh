@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<title>按模板填 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .tpl .tpl-lead { font-size: var(--text-xs); color: var(--color-muted); line-height: 1.75; margin: 0 2px 14px; text-wrap: balance; }
+  .tpl .field + .field { margin-top: 12px; }
+  .tpl .chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tpl .note { margin-top: 12px; }
+  .tpl .foot-row { display: flex; align-items: center; gap: 10px; }
+  .tpl .foot-row .btn-secondary { min-width: 142px; padding: 0 18px; }
+  .tpl .foot-row .btn-primary { flex: 1; }
+</style>
+</head>
+<body>
+<div class="app tpl">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="按模板填" back="text.html"></c-subbar>
+
+  <main class="scroll">
+    <p class="tpl-lead">五个格子各填一句，空着也能出图。生成时自动拼成一段话。</p>
+
+    <div class="field">
+      <label class="field-label" for="tpl-hero">主角</label>
+      <input id="tpl-hero" class="input" type="text" value="雨后的旧书店里的小女孩">
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="tpl-look">外观</label>
+      <input id="tpl-look" class="input" type="text" value="米色风衣，长发">
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="tpl-scene">场景</label>
+      <input id="tpl-scene" class="input" type="text" value="雨后的旧书店，暖黄的吊灯">
+    </div>
+
+    <div class="field">
+      <span class="field-label" id="tpl-style-label">风格</span>
+      <div class="chip-row" role="group" aria-labelledby="tpl-style-label">
+        <button class="chip" type="button" aria-pressed="false">默认</button>
+        <button class="chip" type="button" aria-pressed="false">温暖</button>
+        <button class="chip on" type="button" aria-pressed="true">
+          <svg class="icon"><use href="icons.svg#ic-tabler-check-outline"></use></svg>干净
+        </button>
+        <button class="chip" type="button" aria-pressed="false">高级</button>
+        <button class="chip" type="button" aria-pressed="false">复古</button>
+        <button class="chip" type="button" aria-pressed="false">明亮</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="tpl-words">文字</label>
+      <input id="tpl-words" class="input" type="text" placeholder="可选：画面里要写的字" aria-describedby="tpl-words-hint">
+      <span class="field-hint" id="tpl-words-hint">留空时画面不含任何文字；填了就逐字放进画面</span>
+    </div>
+
+    <div class="note">
+      <svg class="icon" aria-hidden="true"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+      <span>空着的格子会用通用描述补齐，不会因为留空出废图。</span>
+    </div>
+  </main>
+
+  <footer class="footbar safe-bottom">
+    <div class="foot-row">
+      <a class="btn btn-secondary" href="instruction.html?state=template">看会发送什么</a>
+      <a class="btn btn-primary" href="result.html?state=gen">
+        <svg class="icon"><use href="icons.svg#ic-tabler-arrow-up-outline"></use></svg>生成图片
+      </a>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>

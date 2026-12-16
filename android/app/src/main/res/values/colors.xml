@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The cold-start surface follows the icon, not the in-app palette: the mark is
-         navy with one amber window, so a purple launch screen would flash the wrong
-         brand before the artwork appears. Sampled between the artwork's two edge
-         colours. -->
-    <color name="splash_background">#161F2B</color>
+    <!-- 冷启动底色跟随墨金深色画室（#0E0E10），与 Theme.kt 的 background 一致，
+         避免启动瞬间闪出旧深蓝。 -->
+    <color name="splash_background">#0E0E10</color>
 </resources>

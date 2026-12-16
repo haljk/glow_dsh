@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="wipe">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="wipe:滑动对比, side:并排">
+<title>对比 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .app.viewer { background: var(--color-bg-deep); }
+
+  .viewer .viewer-top {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 16px 8px 10px;
+  }
+  .viewer .viewer-title { flex: 1; min-width: 0; }
+  .viewer .viewer-headline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .viewer .viewer-headline .badge { flex: none; }
+  .viewer .viewer-desc {
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--color-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .viewer .viewer-meta {
+    margin-top: 2px;
+    font-size: var(--text-xs);
+    line-height: 1.45;
+    color: var(--color-muted);
+  }
+
+  /* 图片区：两个状态共用剩余高度 */
+  .viewer .compare-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--color-bg-deep);
+  }
+  .viewer .cmp-stage-inner {
+    display: none;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+  }
+  html[data-state="wipe"] .viewer .cmp-stage-inner.cmp-only-wipe,
+  html[data-state="side"] .viewer .cmp-stage-inner.cmp-only-side { display: flex; }
+
+  .viewer .compare-box.cmp-box {
+    width: 100%;
+    height: auto;
+    max-height: 100%;
+    margin: 0 auto;
+    aspect-ratio: 3 / 2;
+    border-radius: 0;
+  }
+  .viewer .cmp-box .cmp-knob { gap: 0; }
+  .viewer .cmp-box .cmp-knob .icon { width: 16px; height: 16px; }
+
+  .viewer .side-compare {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr;
+    gap: 2px;
+  }
+  .viewer .side-compare img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: var(--color-bg-deep);
+  }
+
+  .viewer .cmp-labels {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 24px 20px 0;
+  }
+  .viewer .cmp-hint {
+    display: none;
+    flex: none;
+    margin: 0;
+    padding: 4px 20px 0;
+    text-align: center;
+    font-size: var(--text-xs);
+    line-height: 1.5;
+    color: var(--color-muted);
+  }
+  .viewer .cmp-modes { display: none; flex: none; padding: 8px 20px 0; }
+  html[data-state="wipe"] .viewer .cmp-hint.cmp-only-wipe,
+  html[data-state="side"] .viewer .cmp-hint.cmp-only-side { display: block; }
+  html[data-state="wipe"] .viewer .cmp-modes.cmp-only-wipe,
+  html[data-state="side"] .viewer .cmp-modes.cmp-only-side { display: block; }
+
+  .viewer .viewer-thumbs {
+    flex: none;
+    display: flex;
+    gap: 8px;
+    padding: 10px 20px 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+  .viewer .viewer-thumbs::-webkit-scrollbar { display: none; }
+  .viewer .thumb {
+    flex: none;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    border: 2px solid var(--color-line-subtle);
+    background: var(--color-surface-2);
+    scroll-snap-align: center;
+    transition: transform var(--dur-fast) var(--ease), border-color var(--dur) var(--ease);
+  }
+  .viewer .thumb:active { transform: scale(0.94); }
+  .viewer .thumb.is-current { border-color: var(--color-primary); }
+  .viewer .thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+  .viewer .viewer-foot { background: var(--color-bg-deep); padding-top: 8px; }
+  .viewer .viewer-actions { display: flex; gap: 8px; }
+  .viewer .viewer-actions .btn {
+    flex: 1;
+    min-width: 0;
+    min-height: 48px;
+    padding: 0 10px;
+    gap: 6px;
+    font-size: var(--text-sm);
+  }
+  .viewer .viewer-actions .btn .icon { width: 16px; height: 16px; }
+  .viewer .viewer-tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-top: 4px;
+  }
+  .viewer .viewer-tools button {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 4px;
+    border-radius: var(--radius-full);
+    font-size: var(--text-xs);
+    color: var(--color-muted);
+    white-space: nowrap;
+    transition: background var(--dur) var(--ease);
+  }
+  .viewer .viewer-tools button:active { background: var(--color-surface-2); }
+  .viewer .viewer-tools .icon { width: 16px; height: 16px; }
+  .viewer .viewer-tools a {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 4px;
+    border-radius: var(--radius-full);
+    font-size: var(--text-xs);
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+  .viewer .viewer-tools .viewer-danger { color: var(--color-danger); }
+</style>
+</head>
+<body>
+<div class="app viewer">
+  <c-statusbar></c-statusbar>
+
+  <header class="viewer-top">
+    <a class="icon-btn" href="viewer.html" aria-label="返回查看结果">
+      <svg class="icon"><use href="icons.svg#ic-tabler-chevron-left-outline"></use></svg>
+    </a>
+    <div class="viewer-title">
+      <div class="viewer-headline">
+        <span class="badge">H3</span>
+        <p class="viewer-desc">把城市天际线换成碧绿海滩</p>
+      </div>
+      <p class="viewer-meta tnum">1536×1024 · 用时 20 秒</p>
+    </div>
+  </header>
+
+  <div class="compare-stage">
+    <div class="cmp-stage-inner cmp-only-wipe">
+      <div class="compare-box cmp-box">
+        <img src="assets/ai-photo-scenery-03.jpg" alt="结果：航拍的碧绿海滩">
+        <img class="cmp-before" src="assets/ai-photo-scenery-02.jpg" alt="原图：蓝调时刻的城市天际线">
+        <span class="cmp-line" aria-hidden="true"></span>
+        <span class="cmp-knob" aria-hidden="true">
+          <svg class="icon"><use href="icons.svg#ic-tabler-chevron-left-outline"></use></svg>
+          <svg class="icon"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg>
+        </span>
+      </div>
+    </div>
+
+    <div class="cmp-stage-inner cmp-only-side">
+      <div class="side-compare">
+        <img src="assets/ai-photo-scenery-02.jpg" alt="原图：蓝调时刻的城市天际线">
+        <img src="assets/ai-photo-scenery-03.jpg" alt="结果：航拍的碧绿海滩">
+      </div>
+    </div>
+  </div>
+
+  <div class="cmp-labels">
+    <span class="cmp-label">原图</span>
+    <span class="cmp-label">结果</span>
+  </div>
+
+  <p class="cmp-hint cmp-only-wipe">拖动分界线对比</p>
+  <p class="cmp-hint cmp-only-side">两栏各自按原比例显示</p>
+
+  <div class="cmp-modes cmp-only-wipe">
+    <div class="seg" role="tablist" aria-label="查看模式">
+      <a href="viewer.html?state=compare" role="tab" aria-selected="false">切换</a>
+      <a href="compare.html?state=side" role="tab" aria-selected="false">并排</a>
+      <a class="on" href="compare.html?state=wipe" role="tab" aria-selected="true">滑动</a>
+    </div>
+  </div>
+
+  <div class="cmp-modes cmp-only-side">
+    <div class="seg" role="tablist" aria-label="查看模式">
+      <a href="viewer.html?state=compare" role="tab" aria-selected="false">切换</a>
+      <a class="on" href="compare.html?state=side" role="tab" aria-selected="true">并排</a>
+      <a href="compare.html?state=wipe" role="tab" aria-selected="false">滑动</a>
+    </div>
+  </div>
+
+  <nav class="viewer-thumbs" aria-label="同一批作品">
+    <a class="thumb is-current" href="viewer.html?state=compare" aria-label="当前这张：碧绿海滩" aria-current="true">
+      <img src="assets/ai-photo-scenery-03.jpg" alt="">
+    </a>
+    <a class="thumb" href="viewer.html?state=compare" aria-label="换一张：黑糖珍珠奶茶">
+      <img src="assets/ai-photo-drink-05.jpg" alt="">
+    </a>
+    <a class="thumb" href="viewer.html?state=solo" aria-label="换一张：木椅上的皮质手提包">
+      <img src="assets/ai-photo-fashion-06.jpg" alt="">
+    </a>
+    <a class="thumb" href="viewer.html?state=solo" aria-label="换一张：窗台冰美式">
+      <img src="assets/ai-photo-drink-06.jpg" alt="">
+    </a>
+    <a class="thumb" href="viewer.html?state=solo" aria-label="换一张：化妆刷和口红">
+      <img src="assets/ai-photo-beauty-03.jpg" alt="">
+    </a>
+    <a class="thumb" href="viewer.html?state=solo" aria-label="换一张：窗边石头浴缸">
+      <img src="assets/ai-photo-hotel-05.jpg" alt="">
+    </a>
+    <a class="thumb" href="viewer.html?state=solo" aria-label="换一张：湖面木船倒影">
+      <img src="assets/ai-photo-scenery-08.jpg" alt="">
+    </a>
+  </nav>
+
+  <div class="footbar safe-bottom viewer-foot">
+    <div class="viewer-actions">
+      <a class="btn btn-secondary" href="home.html">
+        <svg class="icon"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>按这张重做
+      </a>
+      <a class="btn btn-primary" href="home.html">继续改这张</a>
+    </div>
+    <div class="viewer-tools">
+      <button type="button">
+        <svg class="icon"><use href="icons.svg#ic-tabler-download-outline"></use></svg>存到相册
+      </button>
+      <button type="button">
+        <svg class="icon"><use href="icons.svg#ic-tabler-folder-outline"></use></svg>归档
+      </button>
+      <a class="viewer-danger" href="viewer.html?state=delete">
+        <svg class="icon"><use href="icons.svg#ic-tabler-trash-outline"></use></svg>删除
+      </a>
+    </div>
+  </div>
+</div>
+</body>
+</html>

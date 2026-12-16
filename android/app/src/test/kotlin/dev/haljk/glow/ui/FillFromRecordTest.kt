@@ -134,7 +134,7 @@ class FillFromRecordTest {
         assertEquals(1, vm.refs.size)
         assertEquals(Role.SUBJECT, vm.refs[0].role)
         assertEquals(
-            "已把当时的要求填回工作台；另外 1 张没填回来（精修只用一张图）",
+            "已把当时的要求填回创作首页；另外 1 张没填回来（精修只用一张图）",
             vm.message,
         )
     }

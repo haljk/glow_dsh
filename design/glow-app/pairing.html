@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="qr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="qr:我的配置二维码, diff:扫码后的差异确认">
+<title>扫码配对 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .pair-app .scroll { padding-bottom: 28px; }
+  .pair-lead { margin: 2px 2px 14px; font-size: var(--text-sm); line-height: 1.7; color: var(--color-muted); }
+  .pair-qr-card { display: flex; flex-direction: column; align-items: center; padding: 18px 16px 14px; }
+  .pair-qr-box {
+    width: 184px;
+    height: 184px;
+    padding: 8px;
+    border-radius: var(--radius-lg);
+    background: var(--color-media-ink);
+    box-shadow: var(--shadow-knob-md);
+  }
+  .pair-qr { display: block; width: 100%; height: 100%; }
+  .pair-qr .qr-bg { fill: var(--color-media-ink); }
+  .pair-qr .qr-mod { fill: var(--color-knob-ink); }
+  .pair-qr-cap { margin-top: 10px; font-size: var(--text-xs); color: var(--color-muted); text-align: center; }
+  .pair-summary { margin-top: 14px; padding: 6px 16px; }
+  .pair-summary dl { margin: 0; }
+  .pair-summary .kv { padding: 8px 0; }
+  .pair-note { margin-top: 12px; }
+  .pair-diff-body { display: none; }
+  html[data-state="diff"] .pair-qr-body { display: none; }
+  html[data-state="diff"] .pair-diff-body { display: block; }
+  .pair-diff-list { margin-top: 12px; }
+  .pair-diff-row {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+    padding: 12px 16px;
+  }
+  .pair-diff-row + .pair-diff-row { border-top: 1px solid var(--color-line-subtle); }
+  .pair-diff-key { font-size: var(--text-xs); line-height: 1.8; color: var(--color-muted); }
+  .pair-diff-val {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: baseline;
+    gap: 2px 8px;
+    font-size: var(--text-sm);
+    line-height: 1.7;
+    text-align: right;
+  }
+  .pair-old { color: var(--color-muted); text-decoration: line-through; font-weight: 400; overflow-wrap: anywhere; }
+  .pair-arrow { color: var(--color-muted); }
+  .pair-new { color: var(--color-text); font-weight: 500; overflow-wrap: anywhere; }
+  .pair-url { font-family: var(--font-mono); font-size: var(--text-xs); }
+  .pair-confirm-hint { margin: 12px 2px 0; font-size: var(--text-xs); line-height: 1.7; color: var(--color-muted); }
+  .pair-foot { display: flex; gap: 10px; }
+  .pair-foot .btn { flex: 1; min-width: 0; }
+  .pair-foot-diff { display: none; }
+  html[data-state="diff"] .pair-foot-diff { display: flex; }
+  html[data-state="diff"] .pair-foot-qr { display: none; }
+</style>
+</head>
+<body>
+<div class="app pair-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="扫码配对" back="settings.html"></c-subbar>
+
+  <main class="scroll">
+    <div class="pair-qr-body">
+      <p class="pair-lead">把当前配置变成二维码，另一台设备扫一下就填好。</p>
+
+      <div class="card pair-qr-card">
+        <div class="pair-qr-box">
+          <svg class="pair-qr" viewBox="0 0 25 25" role="img" aria-label="当前配置的二维码示意图">
+            <rect class="qr-bg" width="25" height="25" rx="1.6"></rect>
+            <path class="qr-mod" d="M2 2h7v1h-7zM12 2h1v1h-1zM16 2h7v1h-7zM2 3h1v1h-1zM8 3h1v1h-1zM13 3h2v1h-2zM16 3h1v1h-1zM22 3h1v1h-1zM2 4h1v1h-1zM4 4h3v1h-3zM8 4h1v1h-1zM10 4h3v1h-3zM14 4h1v1h-1zM16 4h1v1h-1zM18 4h3v1h-3zM22 4h1v1h-1zM2 5h1v1h-1zM4 5h3v1h-3zM8 5h1v1h-1zM12 5h2v1h-2zM16 5h1v1h-1zM18 5h3v1h-3zM22 5h1v1h-1zM2 6h1v1h-1zM4 6h3v1h-3zM8 6h1v1h-1zM10 6h2v1h-2zM16 6h1v1h-1zM18 6h3v1h-3zM22 6h1v1h-1zM2 7h1v1h-1zM8 7h1v1h-1zM12 7h1v1h-1zM16 7h1v1h-1zM22 7h1v1h-1zM2 8h7v1h-7zM10 8h1v1h-1zM12 8h1v1h-1zM14 8h1v1h-1zM16 8h7v1h-7zM11 9h1v1h-1zM14 9h1v1h-1zM4 10h1v1h-1zM6 10h3v1h-3zM12 10h1v1h-1zM15 10h2v1h-2zM20 10h3v1h-3zM2 11h2v1h-2zM5 11h3v1h-3zM11 11h1v1h-1zM13 11h2v1h-2zM16 11h3v1h-3zM20 11h1v1h-1zM22 11h1v1h-1zM4 12h2v1h-2zM7 12h2v1h-2zM10 12h1v1h-1zM13 12h2v1h-2zM16 12h1v1h-1zM18 12h2v1h-2zM3 13h1v1h-1zM6 13h2v1h-2zM11 13h1v1h-1zM14 13h2v1h-2zM18 13h1v1h-1zM20 13h3v1h-3zM2 14h3v1h-3zM8 14h1v1h-1zM10 14h1v1h-1zM12 14h7v1h-7zM21 14h2v1h-2zM10 15h2v1h-2zM14 15h2v1h-2zM18 15h3v1h-3zM22 15h1v1h-1zM2 16h7v1h-7zM11 16h2v1h-2zM16 16h2v1h-2zM21 16h2v1h-2zM2 17h1v1h-1zM8 17h1v1h-1zM12 17h1v1h-1zM16 17h2v1h-2zM20 17h2v1h-2zM2 18h1v1h-1zM4 18h3v1h-3zM8 18h1v1h-1zM10 18h4v1h-4zM15 18h1v1h-1zM17 18h2v1h-2zM22 18h1v1h-1zM2 19h1v1h-1zM4 19h3v1h-3zM8 19h1v1h-1zM10 19h2v1h-2zM14 19h1v1h-1zM16 19h1v1h-1zM18 19h1v1h-1zM20 19h3v1h-3zM2 20h1v1h-1zM4 20h3v1h-3zM8 20h1v1h-1zM10 20h1v1h-1zM12 20h1v1h-1zM16 20h1v1h-1zM20 20h1v1h-1zM2 21h1v1h-1zM8 21h1v1h-1zM12 21h1v1h-1zM15 21h3v1h-3zM19 21h2v1h-2zM2 22h7v1h-7zM14 22h1v1h-1zM17 22h2v1h-2z"></path>
+          </svg>
+        </div>
+        <p class="pair-qr-cap">另一台设备打开「扫码导入」扫这张图</p>
+      </div>
+
+      <div class="card pair-summary">
+        <dl>
+          <div class="kv"><dt>电脑地址</dt><dd>100.99.63.62</dd></div>
+          <div class="kv"><dt>队列地址</dt><dd class="pair-url">http://100.99.63.62:9742</dd></div>
+          <div class="kv"><dt>同步地址（回退用）</dt><dd class="pair-url">http://100.99.63.62:9741</dd></div>
+          <div class="kv"><dt>出图方式</dt><dd>队列</dd></div>
+          <div class="kv"><dt>出图等待</dt><dd>标准</dd></div>
+        </dl>
+      </div>
+
+      <div class="note pair-note">
+        <svg class="icon"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+        <div>二维码里只有电脑地址、两个端口、出图方式与等待上限，不带任何账号、密码或凭据。</div>
+      </div>
+    </div>
+
+    <div class="pair-diff-body">
+      <p class="pair-lead">扫到的配置和本机不一样的地方（只列真正会变的项）。</p>
+
+      <div class="list pair-diff-list">
+        <div class="pair-diff-row">
+          <span class="pair-diff-key">电脑地址</span>
+          <span class="pair-diff-val">
+            <span class="pair-old pair-url">http://192.168.1.20:9742</span>
+            <span class="pair-arrow" aria-hidden="true">→</span>
+            <span class="pair-new pair-url">http://100.99.63.62:9742</span>
+          </span>
+        </div>
+        <div class="pair-diff-row">
+          <span class="pair-diff-key">同步服务地址</span>
+          <span class="pair-diff-val">
+            <span class="pair-old pair-url">http://192.168.1.20:9741</span>
+            <span class="pair-arrow" aria-hidden="true">→</span>
+            <span class="pair-new pair-url">http://100.99.63.62:9741</span>
+          </span>
+        </div>
+        <div class="pair-diff-row">
+          <span class="pair-diff-key">出图方式</span>
+          <span class="pair-diff-val">
+            <span class="pair-old">同步</span>
+            <span class="pair-arrow" aria-hidden="true">→</span>
+            <span class="pair-new">队列</span>
+          </span>
+        </div>
+      </div>
+
+      <p class="pair-confirm-hint">确认后才会写入本机设置。</p>
+    </div>
+  </main>
+
+  <div class="footbar safe-bottom pair-foot pair-foot-qr">
+    <a class="btn btn-secondary" href="settings.html">关闭</a>
+    <button class="btn btn-primary" type="button">
+      <svg class="icon"><use href="icons.svg#ic-tabler-download-outline"></use></svg>存到相册
+    </button>
+  </div>
+
+  <div class="footbar safe-bottom pair-foot pair-foot-diff">
+    <a class="btn btn-secondary" href="pairing.html">取消</a>
+    <a class="btn btn-primary" href="settings.html">写入</a>
+  </div>
+
+</div>
+</body>
+</html>

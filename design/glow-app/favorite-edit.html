@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="h3">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="h3:正在写 H3 版, qwen:正在写 Qwen 版, noname:名字没填, single:只剩一版, delete:删除确认">
+<title>编辑常用 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .fe-app .scroll { padding-bottom: 28px; }
+  .fe-owner { display: flex; align-items: center; gap: 8px; margin: 2px 2px 6px; }
+  .fe-kicker { font-size: var(--text-xs); letter-spacing: 0.06em; color: var(--color-muted); }
+  .fe-owner-hint { margin: 0 2px 18px; }
+  .fe-count { font-variant-numeric: tabular-nums; }
+  .fe-position { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; }
+  .fe-pos-text { font-size: var(--text-sm); color: var(--color-muted); }
+  .fe-moves { display: flex; gap: 8px; }
+  .fe-move { padding: 0 12px; font-size: var(--text-xs); }
+  .fe-move.is-disabled { opacity: 0.45; }
+  .fe-ver { margin-top: 22px; }
+  html[data-state="qwen"] .fe-ver-h3 {
+    background: transparent;
+    color: var(--color-muted);
+    box-shadow: none;
+    font-weight: 500;
+  }
+  html[data-state="qwen"] .fe-ver-qwen {
+    background: var(--color-primary-soft);
+    color: var(--color-primary-strong);
+    box-shadow: inset 0 0 0 1px var(--color-gold-line);
+    font-weight: 600;
+  }
+  .fe-text { margin-top: 16px; }
+  textarea.fe-textarea { min-height: 120px; }
+  .fe-text-qwen { display: none; }
+  html[data-state="qwen"] .fe-text-h3 { display: none; }
+  html[data-state="qwen"] .fe-text-qwen { display: block; }
+  .fe-note { margin-top: 14px; }
+  .fe-foot { display: flex; gap: 10px; }
+  .fe-foot .btn { flex: none; }
+  .fe-foot .fe-delete { padding: 0 18px; }
+  .fe-foot .fe-save { flex: 1; }
+  .fe-scrim { display: none; }
+  html[data-state="delete"] .fe-scrim { display: flex; }
+  html[data-state="delete"] .fe-app > *:not(.fe-scrim) { visibility: hidden; }
+  .fe-name-pair-empty, .fe-name-error { display: none; }
+  html[data-state="noname"] .fe-name-pair-filled { display: none; }
+  html[data-state="noname"] .fe-name-pair-empty { display: block; }
+  html[data-state="noname"] .fe-name-error { display: block; }
+  .fe-name-error { margin-top: 6px; font-size: var(--text-xs); line-height: 1.6; color: var(--color-danger); }
+  .fe-vdel-disabled, .fe-vdel-hint-single, .fe-single-hint { display: none; }
+  .fe-vdel.is-disabled { opacity: 0.45; }
+  html[data-state="single"] .fe-ver-qwen { display: none; }
+  html[data-state="single"] .fe-vdel-enabled,
+  html[data-state="single"] .fe-vdel-hint-enabled { display: none; }
+  html[data-state="single"] .fe-vdel-disabled { display: inline-flex; }
+  html[data-state="single"] .fe-vdel-hint-single { display: inline; }
+  html[data-state="single"] .fe-single-hint { display: block; }
+  .fe-vdel-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  .fe-vdel {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    min-height: 44px;
+    padding: 0 10px;
+    margin-left: -10px;
+    border-radius: var(--radius-full);
+    font-size: var(--text-xs);
+    color: var(--color-danger);
+    white-space: nowrap;
+  }
+  .fe-vdel .icon { width: 15px; height: 15px; }
+  .fe-vdel:active { background: var(--color-danger-soft); }
+  .fe-vdel-hint { font-size: var(--text-xs); color: var(--color-muted); }
+</style>
+</head>
+<body>
+<div class="app fe-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="编辑常用" back="favorites.html"></c-subbar>
+
+  <main class="scroll">
+    <div class="fe-owner">
+      <span class="fe-kicker">归属</span>
+      <span class="badge gold">属于 文生图 清单</span>
+    </div>
+    <p class="field-hint fe-owner-hint">归属由清单页签决定，不能搬到另一份清单里。</p>
+
+    <div class="field fe-name">
+      <div class="fe-name-pair fe-name-pair-filled">
+        <label class="field-label" for="fe-name"><span>名字</span><span class="fe-count tnum">5/40</span></label>
+        <input class="input" id="fe-name" name="title" type="text" value="旧书店夜雨" maxlength="40" autocomplete="off" required aria-required="true" aria-describedby="fe-name-hint fe-name-error">
+      </div>
+      <div class="fe-name-pair fe-name-pair-empty">
+        <label class="field-label" for="fe-name-empty"><span>名字</span><span class="fe-count tnum">0/40</span></label>
+        <input class="input" id="fe-name-empty" name="titleEmpty" type="text" value="" placeholder="例如：旧书店夜雨" maxlength="40" autocomplete="off" required aria-required="true" aria-describedby="fe-name-hint fe-name-error" aria-invalid="true">
+      </div>
+      <p class="field-hint" id="fe-name-hint">名字必填，空着不能保存；列表里只显示名字，最多 40 字。</p>
+      <p class="fe-name-error" id="fe-name-error" role="alert">先给这条起个名字，再保存。</p>
+    </div>
+
+    <div class="fe-position">
+      <span class="fe-pos-text">在清单里排第 1 条</span>
+      <div class="fe-moves">
+        <button class="chip fe-move" type="button">
+          <svg class="icon"><use href="icons.svg#ic-tabler-arrow-up-outline"></use></svg>上移
+        </button>
+        <button class="chip fe-move is-disabled" type="button" disabled>
+          <svg class="icon"><use href="icons.svg#ic-tabler-arrow-down-outline"></use></svg>下移
+        </button>
+      </div>
+    </div>
+
+    <div class="seg fe-ver" role="group" aria-label="文案版本">
+      <button class="fe-ver-h3 on" type="button" aria-pressed="true">H3 版</button>
+      <button class="fe-ver-qwen" type="button" aria-pressed="false">Qwen 版</button>
+    </div>
+    <p class="field-hint">两个服务各写各的；同一个标题再存一次，就是补另一版，条数不变。</p>
+    <p class="field-hint fe-single-hint">这条现在只剩 H3 版；要删就删整条。</p>
+
+    <div class="field fe-text fe-text-h3">
+      <label class="field-label" for="fe-text-h3"><span>H3 版的文案</span><span class="fe-count tnum">27/2000</span></label>
+      <textarea class="input fe-textarea" id="fe-text-h3" name="h3Text" rows="5" maxlength="2000">雨后的旧书店，暖黄的吊灯下，一个穿米色风衣的女孩在翻书</textarea>
+      <p class="field-hint">写什么就发什么；面板里点这条时，填进输入框的就是这一版原文。</p>
+      <div class="fe-vdel-row">
+        <button class="fe-vdel fe-vdel-enabled" type="button">
+          <svg class="icon"><use href="icons.svg#ic-tabler-trash-outline"></use></svg>删除 H3 版
+        </button>
+        <button class="fe-vdel fe-vdel-disabled is-disabled" type="button" disabled aria-disabled="true">
+          <svg class="icon"><use href="icons.svg#ic-tabler-trash-outline"></use></svg>删除 H3 版
+        </button>
+        <span class="fe-vdel-hint fe-vdel-hint-enabled">Qwen 版会保留；只剩一版时按钮变灰</span>
+        <span class="fe-vdel-hint fe-vdel-hint-single">这是最后一版，不能单独删；要删就删整条</span>
+      </div>
+    </div>
+
+    <div class="field fe-text fe-text-qwen">
+      <label class="field-label" for="fe-text-qwen"><span>Qwen 版的文案</span><span class="fe-count tnum">27/2000</span></label>
+      <textarea class="input fe-textarea" id="fe-text-qwen" name="qwenText" rows="5" maxlength="2000">雨后的旧书店，暖黄吊灯，穿米色风衣的女孩在翻书，电影感</textarea>
+      <p class="field-hint">写什么就发什么；面板里点这条时，填进输入框的就是这一版原文。</p>
+      <div class="fe-vdel-row">
+        <button class="fe-vdel" type="button">
+          <svg class="icon"><use href="icons.svg#ic-tabler-trash-outline"></use></svg>删除 Qwen 版
+        </button>
+        <span class="fe-vdel-hint">H3 版会保留；只剩一版时按钮变灰</span>
+      </div>
+    </div>
+
+  </main>
+
+  <div class="footbar safe-bottom fe-foot">
+    <a class="btn btn-danger fe-delete" href="favorite-edit.html?state=delete">删除这条</a>
+    <a class="btn btn-primary fe-save" href="favorites.html">保存</a>
+  </div>
+
+  <div class="scrim fe-scrim">
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="fe-dialog-title">
+      <h2 id="fe-dialog-title">删除这个常用？</h2>
+      <p>「旧书店夜雨」会被删掉，两个服务的那几版一起，不能恢复。</p>
+      <div class="dialog-actions">
+        <a class="btn btn-secondary" href="favorite-edit.html?state=h3" autofocus>不删了</a>
+        <a class="btn btn-danger" href="favorites.html">删除</a>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

@@ -695,7 +695,7 @@ class GlowViewModel(
         // the second of a 合成 pair that this build no longer accepts.
         val declared = if (target == Scenario.TEXT) 0 else record.referenceFiles.size
         val dropped = declared - files.size
-        val notes = mutableListOf("已把当时的要求填回工作台")
+        val notes = mutableListOf("已把当时的要求填回创作首页")
         if (files.isEmpty() && declared > 0) notes += "参考图需要重新选一次"
         if (dropped > 0) notes += "另外 $dropped 张没填回来（精修只用一张图）"
         post(notes.joinToString("；"))
@@ -843,6 +843,17 @@ class GlowViewModel(
     }
 
     /**
+     * The result with that file name, wherever it currently lives.
+     *
+     * The result screen is opened right after a job finishes, sometimes before the list
+     * snapshot has caught up; the disk lookup is the last resort rather than a failure.
+     */
+    fun itemByName(name: String): GalleryItem? =
+        activeItems.firstOrNull { it.name == name }
+            ?: archivedItems.firstOrNull { it.name == name }
+            ?: galleryStore.find(name)
+
+    /**
      * Open a result by file name, wherever it currently lives.
      *
      * 查看 on a finished task looked the name up in the un-archived list only, so a result
@@ -963,14 +974,21 @@ class GlowViewModel(
      * saved into is the session's own ([currentFavoriteMode]), so a 文生图 sentence lands on
      * the 文生图 shelf and comes back only there.
      */
+    /**
+     * @return true only when a new entry was added or the selected service's version was
+     * written. A full list, a duplicate title or an over-long wording writes nothing and
+     * leaves the caller on its form, so the sentence in the toast is not hidden by a page
+     * that already moved on.
+     */
     fun saveFavorite(
         title: String,
         provider: String = settings.provider,
         mode: String = currentFavoriteMode,
-    ) {
+    ): Boolean {
         val result = favoriteStore.save(title = title, text = prompt, mode = mode, provider = provider)
         favorites = result.items
         post(favoriteMessage(result.outcome, provider))
+        return result.outcome == FavoriteSave.ADDED || result.outcome == FavoriteSave.UPDATED
     }
 
     /**

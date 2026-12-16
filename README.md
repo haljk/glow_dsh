@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | `dsh/` | **DSH 插件版**（在 DeepSeek Harness 里跑），本目录之外没有别的 package | `dsh/package.json` |
 | `android/` | 安卓版，Gradle 工程 | `android/` |
+| `design/glow-app/` | 安卓新版界面设计稿（静态 HTML，供设计工作台预览；不参与构建，不产出 APK/插件） | `design/glow-app/home.html` |
 | `tools/` | 两边的构建、调试与校验脚本 | 见下 |
 | `dist/` | 构建产物（APK 等），**不入库** | — |
 

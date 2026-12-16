@@ -1,8 +1,12 @@
 package dev.haljk.glow.ui
 
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import dev.haljk.glow.data.Favorite
 import dev.haljk.glow.data.FavoriteStore
 import dev.haljk.glow.data.ImageProvider
@@ -20,17 +24,16 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * The saved-prompt block on the workbench panel.
+ * The saved-prompt strip on the creation home, and the picker behind 「全部」.
  *
- * Deletion lives in 管理 now. The ✕ that used to sit next to every chip was a mis-tap waiting
- * to happen — it was the smaller of two targets, four dp from the one people actually want —
- * so the panel is a plain "put this sentence in the box" list.
+ * The home is the 改图 (retouch) page: its strip lists the first three entries of that
+ * shelf that have a version for the selected service. The full shelf (at most ten) is on
+ * the saved-prompt page, which has the same two shelves as tabs and the editing pencil.
  *
  * Two filters, and both are the point: the **scene** picks the shelf (文生图 / 改图) and the
- * **service** picks which wording of each entry. A 改图 prompt never shows up in a
- * text-to-image session, and an entry with no version for the selected service is not
- * offered at all. Since 2.4 an entry's scene comes from the entry itself, not from a mode
- * stored on each version.
+ * **service** picks which wording of each entry. A 改图 prompt never shows up on the
+ * 写一句话 page, and an entry with no version for the selected service is not offered on the
+ * home strip at all.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
@@ -48,12 +51,12 @@ class FavoritePanelTest {
         SettingsStore(dir()).save(Settings(imageProvider = provider))
     }
 
-    /** [count] entries in the 文生图 list — the session's own shelf by default. */
-    private fun seed(count: Int) {
+    /** [count] entries on one shelf — 「改图」 by default, because the home is the 改图 page. */
+    private fun seed(count: Int, mode: String = Favorite.MODE_EDIT) {
         val store = store()
         store.replaceAll(emptyList())
         (1..count).forEach {
-            store.save(title = "名字$it", text = "第 $it 句原话", provider = ImageProvider.H3)
+            store.save(title = "名字$it", text = "第 $it 句原话", mode = mode, provider = ImageProvider.H3)
         }
     }
 
@@ -72,31 +75,42 @@ class FavoritePanelTest {
         return vm
     }
 
+    private fun openTextPage() {
+        compose.onNodeWithText("没有照片？写一句话出图").performClick()
+        compose.waitForIdle()
+    }
+
+    private fun openAll() {
+        compose.onNodeWithText("全部").performClick()
+        compose.waitForIdle()
+    }
+
     @Test
-    fun `the panel has no delete control at all`() {
+    fun `the strip has no delete control on a name`() {
         seed(2)
         launch()
 
         compose.onNodeWithText("名字1").assertExists()
-        // The old chip carried a "×" button. Nothing on this panel may delete a prompt now.
+        // Nothing on the creation page may delete a prompt: that lives behind the pencil.
         compose.onNodeWithText("×").assertDoesNotExist()
         assertTrue("sanity: the store still has both", store().load().size == 2)
     }
 
     @Test
-    fun `ten prompts are reachable — six now, the rest behind one tap`() {
+    fun `the home strip shows three names and the rest are one tap away`() {
         seed(10)
         launch()
 
-        compose.onNodeWithText("名字6").assertExists()
-        compose.onNodeWithText("名字7").assertDoesNotExist()
-        compose.onNodeWithText("还有 4 条").assertExists()
+        compose.onNodeWithText("名字1").assertExists()
+        compose.onNodeWithText("名字2").assertExists()
+        compose.onNodeWithText("名字3").assertExists()
+        compose.onNodeWithText("名字4").assertDoesNotExist()
 
-        compose.onNodeWithText("还有 4 条").performClick()
-        compose.waitForIdle()
-
-        compose.onNodeWithText("名字10").assertExists()
-        compose.onNodeWithText("收起常用").assertExists()
+        openAll()
+        compose.onNodeWithText("常用提示词").assertExists()
+        compose.onNodeWithText("改图 10/10").assertExists()
+        (1..10).forEach { compose.onNodeWithText("名字$it").assertExists() }
+        compose.onNodeWithText("写一句话 0/10").assertExists()
     }
 
     @Test
@@ -110,23 +124,34 @@ class FavoritePanelTest {
         assertTrue("the saved words land in the editor", vm.prompt == "第 2 句原话")
     }
 
+    @Test
+    fun `picking a name on the saved page fills the box and returns to the 改图 page`() {
+        seed(5)
+        val vm = launch()
+        openAll()
+        compose.onNodeWithText("名字5").performClick()
+        compose.waitForIdle()
+
+        assertTrue(vm.prompt == "第 5 句原话")
+        assertEquals(Scenario.RETOUCH, vm.scenario)
+        compose.onNodeWithText("开始修图").assertExists()
+    }
+
     // ---------------------------------------------------- the scene's own shelf
 
     @Test
-    fun `改图 entries are not offered in the 文生图 scene and vice versa`() {
+    fun `改图 entries are not offered on the 写一句话 page and vice versa`() {
         seedBoth()
-        val vm = launch()
-
-        compose.onNodeWithText("文生图那条").assertExists()
-        // A prompt kept for the other scene has no business in this box: a 改图 sentence
-        // needs a picture under it, and a 文生图 one would go out to a different model.
-        compose.onNodeWithText("改图那条").assertDoesNotExist()
-
-        vm.scenario = Scenario.RETOUCH
-        compose.waitForIdle()
+        launch()
 
         compose.onNodeWithText("改图那条").assertExists()
+        // A prompt kept for the other scene has no business in this box: a 改图 sentence
+        // needs a picture under it, and a 文生图 one would go out to a different model.
         compose.onNodeWithText("文生图那条").assertDoesNotExist()
+
+        openTextPage()
+        compose.onNodeWithText("文生图那条").assertExists()
+        compose.onNodeWithText("改图那条").assertDoesNotExist()
     }
 
     @Test
@@ -135,8 +160,17 @@ class FavoritePanelTest {
         launch()
 
         // Two entries on disk, one on this shelf: the cap is ten per list, so the number has
-        // to be the shelf's or the 文生图 list would look half full for no reason.
-        compose.onNodeWithText("存为常用（1/10）").assertExists()
+        // to be the shelf's or the 写一句话 list would look half full for no reason.
+        compose.onNode(hasSetTextAction()).performTextInput("把背景换成海边日落")
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("更多选项").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("把当前这句话存为常用").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("存为常用").assertExists()
+        compose.onNodeWithText("存进「改图」清单，现在 1/10 条。名字最多 40 字。").assertExists()
+        compose.onNodeWithText("把背景换成海边日落").assertExists()
         assertTrue(store().load().size == 2)
     }
 
@@ -146,9 +180,9 @@ class FavoritePanelTest {
     fun `only entries with a version for this service are listed`() {
         val store = store()
         store.replaceAll(emptyList())
-        store.save(title = "两边都有", text = "H3 那句", provider = ImageProvider.H3)
-        store.save(title = "两边都有", text = "Qwen 那句", provider = ImageProvider.QWEN)
-        store.save(title = "只有 H3", text = "只有 H3 的那句", provider = ImageProvider.H3)
+        store.save(title = "两边都有", text = "H3 那句", mode = Favorite.MODE_EDIT, provider = ImageProvider.H3)
+        store.save(title = "两边都有", text = "Qwen 那句", mode = Favorite.MODE_EDIT, provider = ImageProvider.QWEN)
+        store.save(title = "只有 H3", text = "只有 H3 的那句", mode = Favorite.MODE_EDIT, provider = ImageProvider.H3)
         chooseService(ImageProvider.QWEN)
 
         launch()
@@ -168,8 +202,6 @@ class FavoritePanelTest {
         chooseService(ImageProvider.QWEN)
 
         val vm = launch()
-        vm.scenario = Scenario.RETOUCH
-        compose.waitForIdle()
 
         compose.onNodeWithText("把背景换掉").performClick()
         compose.waitForIdle()
@@ -186,11 +218,16 @@ class FavoritePanelTest {
         chooseService(ImageProvider.QWEN)
         launch()
 
-        // An empty row with no explanation reads as a broken feature.
-        compose.onNodeWithText(
-            "这些条目还没有 Qwen-Image-2.1 版：切到另一个服务用，或在管理里补一份。",
-        ).assertExists()
+        // An empty strip with no explanation reads as a broken feature.
+        compose.onNodeWithText("这份清单还没有当前服务的版本").assertExists()
         compose.onNodeWithText("名字1").assertDoesNotExist()
+
+        // The full page still lists them with their version badges, so the way out is visible.
+        openAll()
+        compose.onNodeWithText("名字1").assertExists()
+        compose.onNodeWithText("名字2").assertExists()
+        compose.onAllNodesWithText("H3 已写")[0].assertExists()
+        compose.onAllNodesWithText("Qwen 未写")[0].assertExists()
     }
 
     // --------------------------------------------------------------- 存为常用

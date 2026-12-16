@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="edit">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="edit:修好的图, gen:生成的图">
+<title>结果 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app result-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="结果" back="home.html">
+    <a class="icon-btn" href="library.html" aria-label="全部作品">
+      <svg class="icon"><use href="icons.svg#ic-tabler-layout-grid-outline"></use></svg>
+    </a>
+  </c-subbar>
+
+  <main class="result-main">
+    <div class="result-frame r">
+      <img src="assets/ai-photo-scenery-03.jpg" alt="修好的图：航拍的碧绿海滩">
+    </div>
+    <div class="result-frame g">
+      <img src="assets/ai-photo-scenery-08.jpg" alt="生成的图：平静湖面上的木船和倒影">
+    </div>
+    <div class="result-copy">
+      <p class="result-desc r">把城市天际线换成碧绿海滩</p>
+      <p class="result-sub r tnum">H3 · 1536×1024 · 用时 20 秒</p>
+      <p class="result-desc g">平静湖面上的木船和倒影，清晨薄雾</p>
+      <p class="result-sub g tnum">H3 · 1536×1536 · 用时 12 秒</p>
+    </div>
+  </main>
+
+  <div class="flow-dock has-safe">
+    <button class="btn btn-primary btn-lg btn-block" type="button">存到相册</button>
+    <div class="result-second">
+      <div class="r">
+        <a class="btn btn-secondary btn-sm" href="home.html">再改一张</a>
+        <a class="btn btn-ghost btn-sm" href="compare.html?state=side">看原图对比</a>
+      </div>
+      <div class="g">
+        <a class="btn btn-secondary btn-sm" href="text.html">再写一张</a>
+        <a class="btn btn-ghost btn-sm" href="viewer.html?state=solo">看这张大图</a>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

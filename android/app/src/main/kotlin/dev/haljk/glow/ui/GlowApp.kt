@@ -121,13 +121,33 @@ import kotlinx.coroutines.launch
 import dev.haljk.glow.ui.theme.ContentMaxWidth
 import dev.haljk.glow.ui.theme.glow
 
-private enum class RootScreen { WORKBENCH, LIBRARY, JOBS, SETTINGS }
+/**
+ * Every page the app can show. The creation pages follow the approved redesign; the
+ * library, task list, settings and viewer keep their own layouts and the shared rules.
+ */
+internal enum class RootScreen {
+    CREATE, TEXT, TEMPLATE, STYLE, OUTPUT, INSTRUCTION, RESULT,
+    FAVORITE_SAVE, MORE, FAVORITES, LIBRARY, JOBS, SETTINGS,
+}
 
 @Composable
 fun GlowApp(vm: GlowViewModel) {
-    var screen by remember { mutableStateOf(RootScreen.WORKBENCH) }
+    var screen by remember { mutableStateOf(RootScreen.CREATE) }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // ---- cross-page state: where a subpage returns to, what the result shows, the shelf
+    var resultName by remember { mutableStateOf<String?>(null) }
+    var favoritesMode by remember { mutableStateOf(Favorite.MODE_EDIT) }
+    var favoritesFrom by remember { mutableStateOf(RootScreen.CREATE) }
+    var moreFrom by remember { mutableStateOf(RootScreen.CREATE) }
+    var outputFrom by remember { mutableStateOf(RootScreen.MORE) }
+    var instrFrom by remember { mutableStateOf(RootScreen.TEXT) }
+    var moreScenario by remember { mutableStateOf(Scenario.RETOUCH) }
+    // 存为常用 can be entered from 更多选项 (改图 shelf) or from the write page itself
+    // (写一句话 shelf); leaving it goes back where it came from.
+    var favoriteSaveFrom by remember { mutableStateOf(RootScreen.MORE) }
 
     LaunchedEffect(vm.message) {
         val text = vm.message ?: return@LaunchedEffect
@@ -135,719 +155,327 @@ fun GlowApp(vm: GlowViewModel) {
         vm.consumeMessage()
     }
 
-    val viewing = vm.viewing
-    if (viewing != null) {
-        // Without this, system Back finishes the Activity instead of closing the
-        // viewer — the user lands on the launcher and loses their place.
-        BackHandler { vm.viewing = null }
-        ViewerScreen(
-            vm = vm,
-            item = viewing,
-            onClose = { vm.viewing = null },
-            // The workbench is where the filled-in conditions have to be seen, so leaving
-            // the viewer after 重做 / 继续改 has to land there regardless of where we came from.
-            onBackToWorkbench = { screen = RootScreen.WORKBENCH },
-        )
-        return
-    }
-
-    when (screen) {
-        RootScreen.WORKBENCH -> WorkbenchScreen(
-            vm = vm,
-            snackbar = snackbar,
-            onOpenSettings = { screen = RootScreen.SETTINGS },
-            onOpenArchive = { screen = RootScreen.LIBRARY },
-            onOpenItem = { name -> vm.openResult(name) },
-            onOpenJobs = { screen = RootScreen.JOBS },
-        )
-
-        RootScreen.JOBS -> {
-            BackHandler { screen = RootScreen.WORKBENCH }
-            JobQueueScreen(
-                vm = vm,
-                onBack = { screen = RootScreen.WORKBENCH },
-                onOpenItem = { name -> vm.openResult(name) },
-            )
-        }
-
-        RootScreen.LIBRARY -> {
-            BackHandler { screen = RootScreen.WORKBENCH }
-            LibraryScreen(
-                vm = vm,
-                snackbar = snackbar,
-                onBack = { screen = RootScreen.WORKBENCH },
-            )
-        }
-
-        RootScreen.SETTINGS -> {
-            BackHandler { screen = RootScreen.WORKBENCH }
-            SettingsScreen(
-                vm = vm,
-                onBack = { screen = RootScreen.WORKBENCH },
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun WorkbenchScreen(
-    vm: GlowViewModel,
-    snackbar: SnackbarHostState,
-    onOpenSettings: () -> Unit,
-    onOpenArchive: () -> Unit,
-    onOpenItem: (String) -> Unit,
-    onOpenJobs: () -> Unit,
-) {
-    val job by JobRegistry.current.collectAsState()
-    var showInstructionSheet by remember { mutableStateOf(false) }
-    var showOutputSheet by remember { mutableStateOf(false) }
-    var showFavoriteName by remember { mutableStateOf(false) }
-    var favoriteToDelete by remember { mutableStateOf<Favorite?>(null) }
-    var showFavoritesManager by remember { mutableStateOf(false) }
-    // The chip rows start open, like the plugin; this only lets a phone get its height back.
-    var chipsOpen by remember { mutableStateOf(false) }
-    // Saved prompts: six by default, the rest behind 「还有 N 条」. Ten names in two or three
-    // lines are still quicker to scan than a sideways strip you have to swipe.
-    var favoritesOpen by remember { mutableStateOf(false) }
-
-    // 精修 only ever has one picture: picking again replaces it, it never appends.
-    val pickImages = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) vm.pickRef(listOf(uri.toString()))
-    }
+    // The old workbench asked for notification permission; the new home does it at the root.
     val requestNotifications = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
-
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    LaunchedEffect(job?.stage) {
-        val snapshot = job ?: return@LaunchedEffect
-        if (!snapshot.isActive) vm.onJobFinished()
-    }
 
-    val busy = job?.isActive == true
-    val blocked = vm.submitBlockedReason()
-    // 后台继续 hides the progress surface; a new job shows it again.
-    var progressMinimized by remember(job?.id) { mutableStateOf(false) }
-    val newestItemId = vm.activeItems.firstOrNull()?.name
-    LaunchedEffect(job?.id, job?.stage) {
-        when (job?.stage) {
-            JobRegistry.Stage.FAILED -> {
-                val reason = job?.message?.takeIf { it.isNotBlank() } ?: "这次没生成成功"
-                // The action used to be decoration: the result of showSnackbar was dropped,
-                // so 重试 could be tapped and nothing happened. It now re-sends what is still
-                // in the panel, with a fresh key and seed — a new task, not a re-used one.
-                val answer = snackbar.showSnackbar(
-                    message = reason,
-                    actionLabel = "重试",
-                    duration = SnackbarDuration.Long,
-                )
-                if (answer == SnackbarResult.ActionPerformed) vm.submit()
-                // Only this job leaves the strip: another one may still be queueing.
-                job?.id?.let(JobRegistry::clear)
-            }
-            // 已生成 withdraws by itself: the message said everything it had to say, and
-            // making the user tap 关闭 to get the screen back was the other half of the
-            // complaint. The result is already on the shelf above.
-            JobRegistry.Stage.DONE -> {
-                delay(DONE_STRIP_VISIBLE_MILLIS)
-                val doneId = job?.id
-                if (doneId != null && JobRegistry.snapshot(doneId)?.stage == JobRegistry.Stage.DONE) {
-                    JobRegistry.clear(doneId)
-                }
+    // A page's scenario is decided by the page, not by whatever was visited before.
+    LaunchedEffect(screen) {
+        when (screen) {
+            RootScreen.CREATE -> vm.scenario = Scenario.RETOUCH
+            RootScreen.TEXT -> {
+                vm.scenario = Scenario.TEXT
+                vm.useTemplate = false
             }
             else -> Unit
         }
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            Column(Modifier.fillMaxWidth()) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                    TopAppBar(
-                        modifier = Modifier.widthIn(max = ContentMaxWidth),
-                        title = { Text("阁楼", style = MaterialTheme.typography.headlineSmall) },
-                        actions = {
-                            // The connection state used to sit on its own row under the bar, spending a
-                            // full line on two words. It is a status, not content: it belongs next to the
-                            // title, and tapping it is the shortcut into settings that the failing case
-                            // needs anyway.
-                            // 后台继续 collapses the bar, so a running job needs somewhere to live:
-                            // this chip is that place, and it stays visible from any screen.
-                            if (job?.isActive == true) {
-                                // 后台 folds the strip away, and then the chip is the only place the
-                                // numbers can live. While the strip is up it carries them, so the
-                                // chip keeps to the state and the same progress is not printed twice.
-                                JobChip(job!!, showProgress = progressMinimized, onClick = onOpenJobs)
-                            }
-                            else {
-                                // 任务 used to be reachable only from the running chip, so the
-                                // history vanished the moment nothing was in flight.
-                                TextButton(
-                                    onClick = onOpenJobs,
-                                    modifier = Modifier.heightIn(min = 40.dp),
-                                ) { Text("任务") }
-                            }
-                            ConnectionPill(
-                                imageOk = vm.imageProbe?.ok,
-                                probing = vm.probing,
-                                onClick = onOpenSettings,
-                            )
-                            IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    Icons.Filled.Settings,
-                                    contentDescription = "设置",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                        ),
-                    )
-                }
-                // The grid scrolls underneath the bar; without a hairline the cut
-                // reads as a rendering fault rather than as a boundary.
-                HorizontalDivider(
-                    thickness = 1.dp,
-                        // Bar and page are 1.08:1 apart, so scrolled text was cut by
-                        // an invisible edge; the outline role is the 3:1 boundary.
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                )
-                JobStatusStrip(
-                    job = job,
-                    others = JobRegistry.jobs.collectAsState().value.count { it.isActive && it.id != job?.id },
-                    showProgress = job?.isActive == true && !progressMinimized,
-                    newestItemId = newestItemId,
-                    onOpenItem = onOpenItem,
-                    onBackground = { progressMinimized = true },
-                    onRetrieve = { vm.recoverPending() },
-                    onOpenJobs = onOpenJobs,
-                )
-            }
-        },
-        bottomBar = {
-            // Only the action lives down here now. The status strip moved under the title
-            // bar: the bottom is the strip the keyboard fights over, and a running job, a
-            // finished one and an open keyboard could not share it (a finished job left a
-            // keyboard-height band of solid surface sitting over the editor).
-            //
-            // The inset padding sits OUTSIDE the surface on purpose: if the platform reports
-            // a taller keyboard than it draws, the surplus stays transparent instead of
-            // turning into a coloured band.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-            ) {
-                Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                        Column(
-                            Modifier
-                                .widthIn(max = ContentMaxWidth)
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                        ) {
-                            if (blocked != null) {
-                                Text(
-                                    blocked,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            PrimaryAction(
-                                label = when (vm.scenario) {
-                                    Scenario.TEXT -> "生成图片"
-                                    Scenario.RETOUCH -> "开始精修"
-                                },
-                                enabled = blocked == null,
-                                busy = false,
-                                onClick = { vm.submit() },
-                            )
+    val jobs by JobRegistry.jobs.collectAsState()
+    val revision by JobRegistry.revision.collectAsState()
+    LaunchedEffect(revision) { vm.onJobFinished() }
+    val screenNow by rememberUpdatedState(screen)
+    // Jobs already present when this composition seeds the list are never re-opened as if
+    // they had just finished: only a job that ends after we started watching counts.
+    val seeded = remember { mutableStateOf(false) }
+    val handledJobIds = remember { mutableSetOf<String>() }
+
+    // A finished job opens its result on the creation pages; elsewhere it just lands in
+    // 作品/任务, exactly like before. Nothing is auto-cleared from the registry.
+    LaunchedEffect(jobs) {
+        if (!seeded.value) {
+            seeded.value = true
+            jobs.forEach { snapshot -> if (!snapshot.isActive) handledJobIds.add(snapshot.id) }
+            return@LaunchedEffect
+        }
+        val ended = jobs.filter { it.id !in handledJobIds && !it.isActive }
+        if (ended.isEmpty()) return@LaunchedEffect
+        vm.onJobFinished()
+        ended.forEach { snapshot ->
+            handledJobIds.add(snapshot.id)
+            when (snapshot.stage) {
+                JobRegistry.Stage.DONE -> {
+                    val names = runCatching { vm.taskStore.find(snapshot.id)?.resultNames }.getOrNull().orEmpty()
+                    val name = names.firstOrNull()
+                    if (screenNow == RootScreen.CREATE || screenNow == RootScreen.TEXT) {
+                        if (name != null) {
+                            resultName = name
+                            screen = RootScreen.RESULT
+                        } else {
+                            vm.post("结果已经出来了，去「作品」里看")
                         }
                     }
                 }
+                JobRegistry.Stage.FAILED -> {
+                    val reason = snapshot.message.takeIf { it.isNotBlank() } ?: "这次没生成成功"
+                    val answer = snackbar.showSnackbar(
+                        message = reason,
+                        actionLabel = "重试",
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (answer == SnackbarResult.ActionPerformed) vm.submit()
+                }
+                else -> Unit
             }
-        },
-    ) { padding ->
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            // Landscape puts ~411dp of height on screen: the cards and the status
-            // strip have to give some back or the input falls below the fold.
-            val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 520
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+        }
+    }
+
+    val viewing = vm.viewing
+    if (viewing != null) {
+        // Without this, system Back finishes the Activity instead of closing the
+        // viewer — the user lands on the launcher and loses their place.
+        BackHandler { vm.viewing = null }
+        Box(Modifier.fillMaxSize()) {
+            ViewerScreen(
+                vm = vm,
+                item = viewing,
+                onClose = { vm.viewing = null },
+                // After 重做 / 继续改, land on the creation home where the filled-in conditions show.
+                onBackToWorkbench = { screen = RootScreen.CREATE },
+            )
+            // A job can fail while the viewer is open; the reason and 重试 must not be hidden under it.
+            SnackbarHost(
+                hostState = snackbar,
                 modifier = Modifier
-                    .widthIn(max = ContentMaxWidth)
-                    .fillMaxHeight()
-                    .testTag("workbench-list"),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (!compact) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                    }
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    ScenarioRow(current = vm.scenario, compact = compact) { picked ->
-                        vm.scenario = picked
-                    }
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    // Which service draws the next picture. One label and two capsules on a
-                    // single line — a switch belongs within reach, not behind a page — and the
-                    // one sentence under it is the whole difference that shows up at submit
-                    // time. Picking writes straight through: there is no 保存 on this page.
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                "图像服务",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                modifier = Modifier.width(64.dp),
-                            )
-                            ProviderChips(
-                                provider = vm.settings.provider,
-                                onPick = { vm.chooseProvider(it) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Text(
-                            providerCapability(vm.settings.provider),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                }
-
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    GlowCard {
-                        // 精修 starts with the picture it works on: exactly one, and picking
-                        // again replaces it rather than adding a second.
-                        if (vm.scenario == Scenario.RETOUCH) {
-                            SectionHeader(
-                                title = "① 要修改的这张图",
-                                hint = "只用一张图：再选一次会换掉现在这张，不会多出来一张。",
-                            )
-                            RefPicker(
-                                slot = vm.refs.firstOrNull(),
-                                onPick = {
-                                    pickImages.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                    )
-                                },
-                                onRemove = { vm.removeRef(it) },
-                            )
-                            Spacer(Modifier.height(14.dp))
-                        }
-                        // 文生图 has two ways to say the same thing: one sentence of your own, or
-                        // five boxes that get composed. The switch sits above so the choice is
-                        // made before the boxes appear.
-                        if (vm.scenario == Scenario.TEXT) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("按模板填", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "五个格子各填一句，空着也能出图；关掉就按一整句话发。",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = vm.useTemplate,
-                                    onCheckedChange = { vm.useTemplate = it },
-                                    modifier = Modifier.padding(start = 12.dp),
-                                )
-                            }
-                        }
-                        if (vm.scenario == Scenario.TEXT && vm.useTemplate) {
-                            TextTemplateFields(vm)
-                        } else {
-                            if (vm.scenario == Scenario.TEXT) {
-                                SectionHeader(title = "写一句描述")
-                            } else {
-                                SectionHeader(
-                                    title = "② 想让这张图怎么变",
-                                    hint = "写什么就发什么：不套模板、不改写，用「图1」指代这张图也认。",
-                                )
-                            }
-                            OutlinedTextField(
-                                value = vm.prompt,
-                                onValueChange = { vm.prompt = it },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 104.dp),
-                                placeholder = {
-                                    Text(
-                                        if (vm.scenario == Scenario.TEXT) {
-                                            "大白话就行，例如「雨后的旧书店，暖黄吊灯」"
-                                        } else {
-                                            "例如：背景换成海边日落，保持原来的光线和肤色"
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                },
-                                textStyle = MaterialTheme.typography.bodyLarge,
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                        }
-                        // The prompts live on two shelves since 2.4: this scene's own one.
-                        // A 改图 prompt written for another scene is not offered here, and
-                        // neither is one that has no version for the service in force.
-                        val shelfCount = vm.favoriteCount(vm.currentFavoriteMode)
-                        if (shelfCount > 0) {
-                            Spacer(Modifier.height(8.dp))
-                            FavoritesRow(
-                                favorites = vm.favorites,
-                                mode = vm.currentFavoriteMode,
-                                // Only the versions this service can send are listed; the panel
-                                // filters by the same service the submit button will use.
-                                provider = vm.settings.provider,
-                                onUse = { vm.useFavorite(it) },
-                                expanded = favoritesOpen,
-                                onToggleExpanded = { favoritesOpen = !favoritesOpen },
-                            )
-                        }
-                        // Words that only decorate the sentence already written: picking one
-                        // appends it, so the box keeps holding exactly what will be sent.
-                        // 文生图 only — 精修 sends the user's own sentence untouched.
-                        if (vm.scenario == Scenario.TEXT && !vm.useTemplate) {
-                            Spacer(Modifier.height(6.dp))
-                            // Folded by default: 33 words are taller than a screen, and when
-                            // they were open they pushed the saved prompts — the thing you
-                            // actually pick from — below the fold.
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "加点风格",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    if (chipsOpen) "收起" else "展开",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { chipsOpen = !chipsOpen }
-                                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                                )
-                            }
-                            if (chipsOpen) {
-                                ChipRow("风格", Chips.style) { vm.appendWord(it) }
-                                ChipRow("光线", Chips.light) { vm.appendWord(it) }
-                                ChipRow("镜头", Chips.shot) { vm.appendWord(it) }
-                            }
-                        }
-
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            // Plain clickable text, not TextButton: the button's own
-                            // horizontal padding pulled both links 13dp inside the
-                            // field above them, and the left one lost its alignment
-                            // with the field's left edge too.
-                            // Template mode has no box of the user's own — the five cells
-                            // replaced it — so there is nothing here to name and keep.
-                            if (vm.scenario != Scenario.TEXT || !vm.useTemplate) {
-                                Text(
-                                    // The count is this shelf's, not every saved prompt: 10 is
-                                    // the cap per list, so a 文生图 filler must not look full
-                                    // because the 改图 shelf is.
-                                    "存为常用（$shelfCount/${FavoriteStore.MAX}）",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { if (vm.requestSaveFavorite()) showFavoriteName = true }
-                                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                                )
-                            }
-                            Text(
-                                "看会发送什么",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { showInstructionSheet = true }
-                                    .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
-                            )
-                            // The chip row is for using a prompt; arranging ten of them needs
-                            // its own place, or the row just keeps growing sideways.
-                            if (vm.favorites.isNotEmpty()) {
-                                Text(
-                                    "管理",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { showFavoritesManager = true }
-                                        .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    GlowCard(onClick = { showOutputSheet = true }) {
-                        // One row instead of a seven-chip grid: the chip labels ("超清横版"
-                        // vs "电脑壁纸") were both 16:9 and neither said how big the result
-                        // would be. Ratio and quality are two questions; ask them in a sheet.
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "输出",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(vm.outputSummary(), style = MaterialTheme.typography.titleMedium)
-                            }
-                            Text(
-                                vm.resolvedSizeLabel(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.outline,
-                            )
-                        }
-                    }
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "以前做的（${vm.activeCount}）",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                    // Same trap as the 帮我写 link: TextButton centres its label inside a
-                    // 58dp minimum, which pulled this one 12dp off the 16dp rail.
-                    Text(
-                        "全部 ›",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onOpenArchive() }
-                            .padding(horizontal = 4.dp, vertical = 12.dp),
-                    )
-                    }
-                }
-
-                if (vm.activeItems.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Text(
-                                "这里还是空的。第一次用，先点下面的「生成图片」。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
-                    }
-                } else {
-                    // The home grid is a shelf, not the archive: show the newest few and
-                    // send the rest to 全部作品, so the page does not grow with history.
-                    items(vm.activeItems.take(8), key = { it.name }) { item ->
-                        GalleryTile(
-                            item = item,
-                            file = vm.fileOf(item),
-                            onOpen = { vm.openInSideBySide = false; vm.viewing = item },
-                            onCompare = if (item.refFiles.isNotEmpty()) {
-                                { vm.openInSideBySide = true; vm.viewing = item }
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (showFavoriteName) {
-        FavoriteNameDialog(
-            provider = vm.settings.provider,
-            onDismiss = { showFavoriteName = false },
-            onConfirm = { name ->
-                vm.saveFavorite(name)
-                showFavoriteName = false
-            },
-        )
-    }
-
-    if (showFavoritesManager) {
-        FavoritesManagerSheet(
-            vm = vm,
-            onDismiss = { showFavoritesManager = false },
-            onDelete = { favoriteToDelete = it },
-        )
-    }
-
-    val doomed = favoriteToDelete
-    if (doomed != null) {
-        val cancelFocus = remember { FocusRequester() }
-        // Focus lands on the harmless answer: this dialog opens from a stray tap on a
-        // small ✕, so Enter must not delete anything.
-        LaunchedEffect(Unit) { cancelFocus.requestFocus() }
-        AlertDialog(
-            onDismissRequest = { favoriteToDelete = null },
-            title = { Text("删除这个常用？") },
-            text = {
-                Text(
-                    // Two versions go with the entry: deleting by half is refused inside the
-                    // manager, so this is the one place both wordings can disappear.
-                    "「${doomed.displayTitle}」会被删掉，两个服务的那几版一起，不能恢复。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.removeFavorite(doomed)
-                    favoriteToDelete = null
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { favoriteToDelete = null },
-                    modifier = Modifier.focusRequester(cancelFocus),
-                ) { Text("不删了") }
-            },
-        )
-    }
-
-    if (showOutputSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showOutputSheet = false },
-            // Sheets and dialogs inherited a violet container while cards are white;
-            // one surface token everywhere keeps purple for state and the primary action.
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            OutputSheet(vm) { showOutputSheet = false }
-        }
-    }
-
-    if (showInstructionSheet) {
-        // A dialog clipped the text with no way to scroll it, and it showed the same
-        // sentence twice (once as 你写的, once inside the payload). One scrollable block,
-        // with the user's own sentence marked, answers the only question this panel has.
-        ModalBottomSheet(
-            onDismissRequest = { showInstructionSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp),
-            ) {
-                Text("会发送的指令", style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(4.dp))
-                val (typed, sent) = vm.previewParts()
-                // 精修 sends the sentence exactly as written, so there is nothing around it to
-                // point at; 文生图's five boxes are the only case where the two differ.
-                val asWritten = sent == typed || typed == "（还没写）"
-                Text(
-                    if (asWritten) {
-                        // 精修 has a template around it that could be pointed at; 文生图 sent the
-                        // sentence alone, so the sentence is the whole explanation.
-                        if (vm.scenario == Scenario.RETOUCH) {
-                            "这就是发出去的全部内容：模板一个字都不加，「图1」也原样发。"
-                        } else {
-                            "发出去的就是这一句。"
-                        }
-                    } else {
-                        "紫色是你写的那句，其余是应用补的约束。"
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+        return
+    }
+
+    val running = jobs.firstOrNull { it.isActive }
+
+    Box(Modifier.fillMaxSize()) {
+        when (screen) {
+            RootScreen.CREATE -> {
+                CreateScreen(
+                    vm = vm,
+                    running = running,
+                    onMore = {
+                        moreFrom = RootScreen.CREATE
+                        moreScenario = Scenario.RETOUCH
+                        screen = RootScreen.MORE
                     },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onText = { screen = RootScreen.TEXT },
+                    onAllFavorites = {
+                        favoritesMode = vm.currentFavoriteMode
+                        favoritesFrom = RootScreen.CREATE
+                        screen = RootScreen.FAVORITES
+                    },
+                    onTab = { target -> screen = target },
                 )
-                Spacer(Modifier.height(12.dp))
-                val accent = MaterialTheme.colorScheme.primary
-                val accentBg = MaterialTheme.colorScheme.primaryContainer
-                val marked = remember(typed, sent) {
-                    buildAnnotatedString {
-                        val needle = typed.takeIf { !asWritten && it.isNotBlank() && it != "（还没写）" }
-                        if (needle == null) {
-                            append(sent)
-                        } else {
-                            var cursor = 0
-                            while (true) {
-                                val at = sent.indexOf(needle, cursor)
-                                if (at < 0) break
-                                append(sent.substring(cursor, at))
-                                withStyle(SpanStyle(color = accent, background = accentBg)) {
-                                    append(needle)
-                                }
-                                cursor = at + needle.length
-                            }
-                            append(sent.substring(cursor))
+            }
+
+            RootScreen.TEXT -> {
+                BackHandler { screen = RootScreen.CREATE }
+                TextScreen(
+                    vm = vm,
+                    running = running,
+                    onBack = { screen = RootScreen.CREATE },
+                    onTemplate = {
+                        instrFrom = RootScreen.TEXT
+                        screen = RootScreen.TEMPLATE
+                    },
+                    onStyle = { screen = RootScreen.STYLE },
+                    onInstruction = {
+                        instrFrom = RootScreen.TEXT
+                        screen = RootScreen.INSTRUCTION
+                    },
+                    onOutput = {
+                        outputFrom = RootScreen.TEXT
+                        screen = RootScreen.OUTPUT
+                    },
+                    onAllFavorites = {
+                        favoritesMode = Favorite.MODE_TEXT
+                        favoritesFrom = RootScreen.TEXT
+                        screen = RootScreen.FAVORITES
+                    },
+                    onSaveFavorite = {
+                        if (vm.requestSaveFavorite()) {
+                            favoriteSaveFrom = RootScreen.TEXT
+                            screen = RootScreen.FAVORITE_SAVE
                         }
-                    }
+                    },
+                )
+            }
+
+            RootScreen.TEMPLATE -> {
+                LaunchedEffect(Unit) { vm.useTemplate = true }
+                BackHandler {
+                    vm.useTemplate = false
+                    screen = RootScreen.TEXT
                 }
-                Box(
-                    Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        marked,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = { showInstructionSheet = false },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("知道了") }
-                Spacer(Modifier.height(16.dp))
+                TemplateScreen(
+                    vm = vm,
+                    running = running,
+                    onBack = {
+                        vm.useTemplate = false
+                        screen = RootScreen.TEXT
+                    },
+                    onInstruction = {
+                        instrFrom = RootScreen.TEMPLATE
+                        screen = RootScreen.INSTRUCTION
+                    },
+                    onGenerate = {
+                        vm.useTemplate = false
+                        screen = RootScreen.TEXT
+                    },
+                )
+            }
+
+            RootScreen.STYLE -> {
+                BackHandler { screen = RootScreen.TEXT }
+                StyleScreen(vm = vm, onBack = { screen = RootScreen.TEXT })
+            }
+
+            RootScreen.OUTPUT -> {
+                BackHandler { screen = outputFrom }
+                OutputScreen(
+                    vm = vm,
+                    onBack = {
+                        if (outputFrom == RootScreen.MORE) vm.scenario = moreScenario
+                        screen = outputFrom
+                    },
+                )
+            }
+
+            RootScreen.INSTRUCTION -> {
+                BackHandler { screen = instrFrom }
+                InstructionScreen(vm = vm, onBack = { screen = instrFrom })
+            }
+
+            RootScreen.RESULT -> {
+                BackHandler { screen = RootScreen.CREATE }
+                ResultScreen(
+                    vm = vm,
+                    name = resultName.orEmpty(),
+                    onBack = { screen = RootScreen.CREATE },
+                    onOpenLibrary = { screen = RootScreen.LIBRARY },
+                    onEditAgain = { screen = RootScreen.CREATE },
+                    onWriteAgain = { screen = RootScreen.TEXT },
+                )
+            }
+
+            RootScreen.FAVORITE_SAVE -> {
+                BackHandler { screen = favoriteSaveFrom }
+                FavoriteSaveScreen(
+                    vm = vm,
+                    onBack = { screen = favoriteSaveFrom },
+                    onSaved = { screen = favoriteSaveFrom },
+                )
+            }
+
+            RootScreen.MORE -> {
+                BackHandler { screen = moreFrom }
+                MoreScreen(
+                    vm = vm,
+                    onBack = { screen = moreFrom },
+                    onOutputText = {
+                        vm.scenario = Scenario.TEXT
+                        outputFrom = RootScreen.MORE
+                        screen = RootScreen.OUTPUT
+                    },
+                    onOutputRetouch = {
+                        vm.scenario = Scenario.RETOUCH
+                        outputFrom = RootScreen.MORE
+                        screen = RootScreen.OUTPUT
+                    },
+                    onSettings = { screen = RootScreen.SETTINGS },
+                    onFavorites = {
+                        favoritesMode = vm.currentFavoriteMode
+                        favoritesFrom = RootScreen.MORE
+                        screen = RootScreen.FAVORITES
+                    },
+                    onSaveFavorite = {
+                        if (vm.requestSaveFavorite()) {
+                            favoriteSaveFrom = RootScreen.MORE
+                            screen = RootScreen.FAVORITE_SAVE
+                        }
+                    },
+                    onInstruction = {
+                        instrFrom = RootScreen.MORE
+                        screen = RootScreen.INSTRUCTION
+                    },
+                    onTemplate = {
+                        vm.scenario = Scenario.TEXT
+                        vm.useTemplate = true
+                        instrFrom = RootScreen.TEXT
+                        screen = RootScreen.TEMPLATE
+                    },
+                    onStyle = {
+                        vm.scenario = Scenario.TEXT
+                        screen = RootScreen.STYLE
+                    },
+                )
+            }
+
+            RootScreen.FAVORITES -> {
+                BackHandler { screen = favoritesFrom }
+                FavoritesPickScreen(
+                    vm = vm,
+                    initialMode = favoritesMode,
+                    onBack = { screen = favoritesFrom },
+                    onPicked = { favorite ->
+                        screen = if (favorite.mode == Favorite.MODE_EDIT) RootScreen.CREATE
+                        else RootScreen.TEXT
+                    },
+                    onNewInMode = { mode ->
+                        screen = if (mode == Favorite.MODE_EDIT) RootScreen.CREATE else RootScreen.TEXT
+                    },
+                )
+            }
+
+            RootScreen.LIBRARY -> {
+                BackHandler { screen = RootScreen.CREATE }
+                LibraryScreen(
+                    vm = vm,
+                    snackbar = snackbar,
+                    onBack = { screen = RootScreen.CREATE },
+                    bottomBar = {
+                        GlowTabBar(current = RootScreen.LIBRARY, onPick = { target -> screen = target })
+                    },
+                )
+            }
+
+            RootScreen.JOBS -> {
+                BackHandler { screen = RootScreen.CREATE }
+                JobQueueScreen(
+                    vm = vm,
+                    onBack = { screen = RootScreen.CREATE },
+                    onOpenItem = { name -> vm.openResult(name) },
+                    bottomBar = {
+                        GlowTabBar(current = RootScreen.JOBS, onPick = { target -> screen = target })
+                    },
+                )
+            }
+
+            RootScreen.SETTINGS -> {
+                BackHandler { screen = RootScreen.MORE }
+                SettingsScreen(
+                    vm = vm,
+                    onBack = { screen = RootScreen.MORE },
+                )
             }
         }
+
+        // One host above every page carries job failures (reason + 重试), so landing on
+        // 任务 / 设置 when a job fails never hides the message. Library's Scaffold no longer
+        // draws its own host, so the snackbar is shown exactly once.
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 86.dp),
+        )
     }
 }
 
@@ -868,16 +496,17 @@ private fun WorkbenchScreen(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FavoritesManagerSheet(
+internal fun FavoritesManagerSheet(
     vm: GlowViewModel,
     onDismiss: () -> Unit,
     onDelete: (Favorite) -> Unit,
+    initialMode: String? = null,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
-        FavoritesManagerContent(vm = vm, onDelete = onDelete)
+        FavoritesManagerContent(vm = vm, onDelete = onDelete, initialMode = initialMode)
     }
 }
 
@@ -897,11 +526,13 @@ internal fun FavoritesManagerContent(
     vm: GlowViewModel,
     onDelete: (Favorite) -> Unit,
     modifier: Modifier = Modifier,
+    /** null lands on the session's own shelf; the picker passes the list it is showing. */
+    initialMode: String? = null,
 ) {
     // Opening the manager lands on the session's own shelf: 文生图 session → 文生图 tab. The
     // tabs are for looking at the other list, not for remembering last time's detour, and
     // this only picks a tab — the draft and the session are untouched.
-    LaunchedEffect(Unit) { vm.selectFavoriteManagerMode(vm.currentFavoriteMode) }
+    LaunchedEffect(Unit) { vm.selectFavoriteManagerMode(initialMode ?: vm.currentFavoriteMode) }
     // The shelf the tabs are on. Only this one is listed: a name kept for 改图 has no
     // business being picked from the 文生图 tab, and carrying an entry across the two is not
     // offered — a sentence wanted on both shelves is two entries.
@@ -1151,9 +782,10 @@ private fun FavoriteListTab(
  * would then be wrong advise.
  */
 private fun favoriteEmptyShelfHint(mode: String): String {
-    val scene = if (Favorite.normaliseMode(mode) == Favorite.MODE_EDIT) "拿一张图精修" else "写一句话出图"
-    return "「${favoriteModeLabel(mode)}」这份清单还没有条目。在工作台「$scene」里写一句，" +
-        "点「存为常用」，它就落在这份清单里。"
+    val edit = Favorite.normaliseMode(mode) == Favorite.MODE_EDIT
+    val scene = if (edit) "创作首页" else "「写一句话出图」页"
+    val how = if (edit) "用「更多选项 → 把当前这句话存为常用」存下来" else "点「存为常用」存下来"
+    return "「${favoriteModeLabel(mode)}」这份清单还没有条目。在${scene}写好一句，${how}，它就落在这份清单里。"
 }
 
 /**
@@ -1285,7 +917,7 @@ private fun FavoriteVersionEditor(
  * itself is the state, and the user can edit what was appended like any other text.
  */
 @Composable
-private fun ChipRow(label: String, words: List<String>, onPick: (String) -> Unit) {
+internal fun ChipRow(label: String, words: List<String>, onPick: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         Text(
             label,
@@ -1310,179 +942,6 @@ private fun ChipRow(label: String, words: List<String>, onPick: (String) -> Unit
 }
 
 /**
- * Size options as fixed three-column rows.
- *
- * A FlowRow with weighted chips stretches the last row when it holds a single
- * chip ("小图试手 · 512²" spanned the full width), which looks like a button that
- * lost its siblings. Chunking keeps every chip the same size and the columns
- * aligned.
- */
-@Composable
-private fun OutputSheet(vm: GlowViewModel, onDismiss: () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        Text("输出设置", style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "最终会是 ${vm.resolvedSizeLabel()}",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(14.dp))
-        Text("比例", style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(6.dp))
-        // Five ratios on one row: the old 3+2 split left 29% of the second row empty,
-        // which reads as a layout fault rather than as a group. 跟随原图 gets its own
-        // row when it applies — it is a different kind of answer from a fixed ratio.
-        if (vm.scenario != Scenario.TEXT) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceChip(
-                    label = "跟随原图",
-                    secondLine = if (vm.autoSize) "当前" else null,
-                    selected = vm.autoSize,
-                    modifier = Modifier.weight(1f),
-                    onClick = { vm.autoSize = true },
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AspectRatio.entries.forEach { entry ->
-                ChoiceChip(
-                    label = entry.id,
-                    secondLine = entry.label,
-                    // In 文生图 autoSize stays true in state but means nothing, so
-                    // "!autoSize" alone left every ratio unselected: the app row
-                    // said 1:1 while the sheet showed no selection at all.
-                    selected = (vm.scenario == Scenario.TEXT || !vm.autoSize) && vm.ratio == entry,
-                    modifier = Modifier.weight(1f),
-                    onClick = { vm.autoSize = false; vm.ratio = entry },
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Text("清晰度", style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(6.dp))
-        DensityChips(vm.quality) { vm.quality = it }
-        if (vm.scenario == Scenario.TEXT) {
-            Spacer(Modifier.height(16.dp))
-            Text("张数", style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.height(6.dp))
-            // The service decides how many one request may ask for; offering 2 张 on Qwen
-            // would be a button the service refuses and a summary that lies about the job.
-            val most = vm.maxBatchCount()
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                (1..most).forEach { value ->
-                    ChoiceChip(
-                        label = "$value 张",
-                        selected = vm.batchCount.coerceIn(1, most) == value,
-                        onClick = { vm.batchCount = value },
-                    )
-                }
-            }
-            if (most == 1) {
-                Text(
-                    "${providerLongLabel(vm.settings.provider)} 一次只出 1 张。",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        Button(
-            onClick = onDismiss,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-            shape = RoundedCornerShape(14.dp),
-        ) { Text("完成", style = MaterialTheme.typography.titleLarge) }
-        Spacer(Modifier.height(12.dp))
-    }
-}
-
-/**
- * The one picture a 精修 works on.
- *
- * Empty: a full-width dashed target that says what to do. Chosen: the thumbnail, the size
- * it came from, and 换一张 — picking again replaces it, because a second photo would be a
- * request the service refuses.
- */
-@Composable
-private fun RefPicker(
-    slot: RefSlot?,
-    onPick: () -> Unit,
-    onRemove: (String) -> Unit,
-) {
-    if (slot == null) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 104.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                .clickable { onPick() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    "＋",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    "先选一张图",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-        return
-    }
-    val bitmap = rememberUriBitmap(slot.uri, targetPx = 360)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(96.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            if (bitmap != null) {
-                androidx.compose.foundation.Image(
-                    bitmap = bitmap,
-                    contentDescription = "要修改的这张图",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                )
-            }
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.glow.scrim.copy(alpha = 0.55f))
-                    .clickable { onRemove(slot.uri) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("×", color = MaterialTheme.glow.onScrim, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                if (slot.hasSize) "${slot.width}×${slot.height}" else "正在读取原图尺寸…",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        TextButton(onClick = onPick, modifier = Modifier.heightIn(min = 44.dp)) { Text("换一张") }
-    }
-}
-
-/**
  * The five styles 文生图 offers. Empty means "no style promised". */
 private val TEXT_STYLES = listOf(
     "" to "默认",
@@ -1503,7 +962,7 @@ private val TEXT_STYLES = listOf(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TextTemplateFields(vm: GlowViewModel) {
+internal fun TextTemplateFields(vm: GlowViewModel) {
     TemplateBox(
         label = "主角",
         placeholder = "例如：一位穿白衬衫的女性，正面朝向镜头",
@@ -1576,7 +1035,12 @@ private fun TemplateBox(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
+private fun LibraryScreen(
+    vm: GlowViewModel,
+    snackbar: SnackbarHostState,
+    onBack: () -> Unit,
+    bottomBar: @Composable () -> Unit = {},
+) {
     // 归档箱 is not a separate place: it is the same list with a filter, so a result has
     // one home instead of two screens that both claim to show "what you made".
     var archivedOnly by remember { mutableStateOf(false) }
@@ -1589,13 +1053,12 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             Column(Modifier.fillMaxWidth()) {
                 TopAppBar(
                     title = {
                         Text(
-                            if (selecting) "已选 ${selected.size} 项" else "全部作品",
+                            if (selecting) "已选 ${selected.size} 项" else "作品",
                             style = MaterialTheme.typography.headlineSmall,
                         )
                     },
@@ -1683,6 +1146,8 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
                         ) { Text("删除") }
                     }
                 }
+            } else {
+                bottomBar()
             }
         },
     ) { padding ->
@@ -1691,7 +1156,7 @@ private fun LibraryScreen(vm: GlowViewModel, snackbar: SnackbarHostState, onBack
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         if (archivedOnly) "没有归档的作品。\n在结果上点「归档」就会收进来，文件不会被删。"
-                        else "还没有作品。回到工作台写一句描述就能生成第一张。",
+                        else "还没有作品。在创作首页选张照片写一句，或写一句话出图，就能生成第一张。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(24.dp),
@@ -1777,55 +1242,6 @@ fun BackIcon(onBack: () -> Unit) {
     }
 }
 
-/** Exposed so a future settings screen can reset to the shipped defaults. */
-fun defaultDensity(): Density = Density.NORMAL
-
-/** Compact "still running" chip in the app bar; tapping it opens the 任务 screen. */
-@Composable
-private fun JobChip(
-    snapshot: JobRegistry.Snapshot,
-    /**
-     * Whether this chip is the one carrying the numbers.
-     *
-     * It is, once 后台 has folded the strip under the bar away. While that strip is up it says
-     * the percentage and the clock, and a second copy in the title bar is the same line twice.
-     */
-    showProgress: Boolean,
-    onClick: () -> Unit,
-) {
-    // One line in the title bar, so it gets the short form: the queue position is 任务's
-    // business, and the seconds stand in only when the service reports no percentage.
-    val detail = progressDetail(
-        percent = snapshot.percent,
-        modelSeconds = snapshot.modelSeconds,
-        elapsedSeconds = elapsedSecondsOf(snapshot),
-    )
-    val label = when {
-        !showProgress ->
-            if (snapshot.stage == JobRegistry.Stage.QUEUED) "任务" else "生成中"
-        snapshot.stage == JobRegistry.Stage.QUEUED ->
-            if (snapshot.queuePosition > 0) "排队 ${snapshot.queuePosition}" else "排队中"
-        detail.isNotEmpty() -> "生成中 $detail"
-        else -> "排队中"
-    }
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(MaterialTheme.colorScheme.primaryContainer)
-            .clickable(onClick = onClick)
-            .heightIn(min = 32.dp)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            maxLines = 1,
-        )
-    }
-}
-
 /**
  * 任务 screen: the live job plus what already ran.
  *
@@ -1839,6 +1255,7 @@ private fun JobQueueScreen(
     vm: GlowViewModel,
     onBack: () -> Unit,
     onOpenItem: (String) -> Unit,
+    bottomBar: @Composable () -> Unit = {},
 ) {
     val job by JobRegistry.current.collectAsState()
     // Read from disk, not from the in-memory history: the record outlives the
@@ -1851,6 +1268,7 @@ private fun JobQueueScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
+        bottomBar = bottomBar,
         topBar = {
             Column(Modifier.fillMaxWidth()) {
                 TopAppBar(
@@ -1912,7 +1330,7 @@ private fun JobQueueScreen(
                         Button(
                             onClick = onBack,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) { Text("回工作台") }
+                        ) { Text("去创作") }
                     }
                 }
             }
@@ -2037,160 +1455,6 @@ private fun JobQueueScreen(
     }
 }
 
-/** How long 已生成 stays before it withdraws by itself. */
-private const val DONE_STRIP_VISIBLE_MILLIS = 10_000L
-
-/**
- * Job state, in one line under the title bar.
- *
- * It used to live in the bottom bar, which is exactly the strip the keyboard and the
- * editor fight over: a running job, a finished one and an open keyboard could not share
- * it — a finished job left a keyboard-height band of solid surface sitting over the
- * editor, and the only way to get that space back was to tap 关闭. Status is something you
- * read, so it belongs at the top; the bottom is left to the one control the thumb reaches
- * for. 已生成 also withdraws by itself after [DONE_STRIP_VISIBLE_MILLIS].
- */
-@Composable
-private fun JobStatusStrip(
-    job: JobRegistry.Snapshot?,
-    /** How many other jobs are still being followed behind this one. */
-    others: Int,
-    showProgress: Boolean,
-    newestItemId: String?,
-    onOpenItem: (String) -> Unit,
-    onBackground: () -> Unit,
-    onRetrieve: () -> Unit,
-    onOpenJobs: () -> Unit,
-) {
-    val stage = job?.stage
-    val running = showProgress && job != null && job.isActive
-    val visible = running || stage == JobRegistry.Stage.UNRETRIEVED || stage == JobRegistry.Stage.DONE
-    if (!visible) return
-
-    // A running job needs a clock that keeps moving: the elapsed time is the only proof
-    // that the thing is alive.
-    var now by remember(job?.id) { mutableStateOf(System.currentTimeMillis()) }
-    if (running) {
-        LaunchedEffect(job?.id) {
-            while (true) {
-                delay(1000)
-                now = System.currentTimeMillis()
-            }
-        }
-    }
-
-    Column(Modifier.fillMaxWidth()) {
-        HorizontalDivider(
-            thickness = 1.dp,
-            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-        )
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Column(
-                Modifier
-                    .widthIn(max = ContentMaxWidth)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
-                when {
-                    running && job != null -> Column {
-                        RunningStrip(
-                            job = job,
-                            now = now,
-                            onBackground = onBackground,
-                        )
-                        if (others > 0) {
-                            // The strip speaks for one job; say out loud that there are more,
-                            // and make the number a way into 任务 rather than a dead label.
-                            Text(
-                                "另有 $others 个任务在排队或生成 · 查看",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(onClick = onOpenJobs)
-                                    .padding(vertical = 6.dp),
-                            )
-                        }
-                    }
-
-                    stage == JobRegistry.Stage.UNRETRIEVED && job != null -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("结果还在服务端", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                job.message.ifBlank { "任务在服务端，随时可以取回" },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        TextButton(onClick = onRetrieve, modifier = Modifier.heightIn(min = 44.dp)) {
-                            Text("继续取回", color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-
-                    else -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "已生成",
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = { newestItemId?.let(onOpenItem) },
-                            enabled = newestItemId != null,
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        ) { Text("查看", color = MaterialTheme.colorScheme.primary) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RunningStrip(
-    job: JobRegistry.Snapshot,
-    now: Long,
-    onBackground: () -> Unit,
-) {
-    val elapsed = elapsedSecondsOf(job, now)
-    val title = runningTitle(job, elapsed)
-    val timing = if (job.etaSeconds > 0) {
-        "约剩 ${mmss(job.etaSeconds)} · 已用 ${mmss(elapsed)}"
-    } else {
-        "已用 ${mmss(elapsed)}"
-    }
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    timing,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            // 后台 hides the strip; the chip in the title bar keeps the job reachable.
-            TextButton(onClick = onBackground, modifier = Modifier.heightIn(min = 44.dp)) {
-                Text("后台", color = MaterialTheme.colorScheme.primary)
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        // A bar with a number behind it when the service reports one; an indeterminate bar
-        // otherwise. Drawing it at 0 % was the app inventing a progress figure it never had.
-        val percent = job.percent
-        if (percent != null && percent > 0) {
-            LinearProgressIndicator(
-                progress = { percent / 100f },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-            )
-        } else {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
-        }
-    }
-}
 
 /**
  * What to add after "正在生成", given what the service actually reported.
@@ -2239,64 +1503,4 @@ internal fun runningTitle(job: JobRegistry.Snapshot, elapsedSeconds: Int): Strin
     else -> "正在处理"
 }
 
-private fun mmss(seconds: Int): String {
-    val safe = seconds.coerceAtLeast(0)
-    return "${safe / 60}:${(safe % 60).toString().padStart(2, '0')}"
-}
-
-/**
- * Name a prompt before keeping it.
- *
- * The list shows names only, so an unnamed entry would be an unusable blank chip — 保存
- * stays disabled until there is a name that fits. The same dialog gives an old unnamed
- * entry its name: same text, same entry, nothing renumbered.
- *
- * [provider] is the service this save is for: one name can hold one version per service, and
- * saying which one is being written is what stops "存为常用" from looking like it replaced
- * the other service's wording.
- */
-@Composable
-private fun FavoriteNameDialog(
-    provider: String,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var name by remember { mutableStateOf("") }
-    val trimmed = name.trim()
-    val tooLong = FavoriteStore.countChars(trimmed) > FavoriteStore.MAX_TITLE
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("给它起个名字") },
-        text = {
-            Column {
-                Text(
-                    "这次存的是 ${providerLongLabel(provider)} 那一版；同名的条目如果已经有另一版，会一起留下来。",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text("名字") },
-                    isError = tooLong,
-                    supportingText = {
-                        Text(
-                            if (tooLong) "最多 ${FavoriteStore.MAX_TITLE} 字"
-                            else "${FavoriteStore.countChars(trimmed)}/${FavoriteStore.MAX_TITLE}",
-                        )
-                    },
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(trimmed) },
-                enabled = trimmed.isNotEmpty() && !tooLong,
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
-}
 

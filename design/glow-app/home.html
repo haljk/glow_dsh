@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="ready">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="empty:还没选照片, ready:选好照片填好提示词, generating:正在修图">
+<title>创作 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 只显示当前状态对应的块：r=ready，e=empty，g=generating */
+  .flow-app .e, .flow-app .g, .flow-app .flow-go { display: none; }
+  html[data-state="empty"] .flow-app .r { display: none; }
+  html[data-state="empty"] .flow-app .e { display: block; }
+  html[data-state="generating"] .flow-app .g { display: block; }
+  html[data-state="ready"] .flow-app .flow-go { display: inline-flex; }
+  /* 正在修图时锁住这一步的输入与次要链接 */
+  html[data-state="generating"] .flow-app .say-chips,
+  html[data-state="generating"] .flow-app .flow-alt,
+  html[data-state="generating"] .flow-app .pick-change { display: none; }
+  html[data-state="generating"] .flow-app .say-input { pointer-events: none; opacity: 0.72; }
+</style>
+</head>
+<body>
+<div class="app flow-app">
+
+  <c-statusbar></c-statusbar>
+
+  <header class="topline flow-top">
+    <span class="brand">阁楼</span>
+    <span class="spacer"></span>
+    <a class="icon-btn" href="more.html" aria-label="更多选项">
+      <svg class="icon"><use href="icons.svg#ic-tabler-dots-outline"></use></svg>
+    </a>
+  </header>
+
+  <main class="scroll flow-scroll">
+    <!-- 第一步：上传图片 -->
+    <section class="r" aria-label="第一步：选一张照片">
+      <div class="shot pick-frame">
+        <img src="assets/ai-photo-scenery-02.jpg" alt="蓝调时刻的城市天际线">
+        <a class="pick-change" href="home.html?state=empty" aria-label="换一张照片">
+          <svg class="icon"><use href="icons.svg#ic-tabler-photo-outline"></use></svg>换一张
+        </a>
+      </div>
+    </section>
+    <div class="e" aria-label="第一步：选一张照片">
+      <div class="pick-empty">
+        <a class="pick-empty-hit" href="home.html?state=ready" aria-label="选一张照片">
+          <span class="pick-ico">
+            <svg class="icon"><use href="icons.svg#ic-tabler-photo-plus-outline"></use></svg>
+          </span>
+          <strong class="serif pick-title">选一张照片</strong>
+          <span class="pick-sub">点一下，从相册里挑一张</span>
+        </a>
+      </div>
+    </div>
+
+    <!-- 第二步：选提示词 -->
+    <section class="say-block" aria-label="第二步：想让这张图怎么变">
+      <div class="r">
+        <label class="say-label" for="ask-ready">想让这张图怎么变？</label>
+        <textarea class="say-input" id="ask-ready" rows="2">把城市天际线换成碧绿海滩</textarea>
+      </div>
+      <div class="e">
+        <label class="say-label" for="ask-empty">想让这张图怎么变？</label>
+        <textarea class="say-input" id="ask-empty" rows="2" placeholder="比如：背景换成海边日落，保持原来的光线和肤色"></textarea>
+      </div>
+      <div class="say-chips r" aria-label="常用提示词">
+        <span class="say-chips-label">常用</span>
+        <a class="chip" href="home.html?state=ready">海边日落</a>
+        <a class="chip" href="home.html?state=ready">换背景</a>
+        <a class="chip" href="home.html?state=ready">去掉路人</a>
+        <a class="say-more" href="favorites.html">全部</a>
+      </div>
+    </section>
+
+    <p class="flow-alt"><a href="text.html">没有照片？写一句话出图</a></p>
+  </main>
+
+  <div class="flow-dock">
+    <p class="flow-hint e">先选一张照片，再写一句想让这张图怎么变</p>
+    <p class="flow-hint g">正在修图，可以离开这一页；结果好了会在「任务」里等你</p>
+    <a class="btn btn-primary btn-lg btn-block flow-go" href="result.html">开始修图</a>
+    <button class="btn btn-primary btn-lg btn-block is-disabled e" type="button" disabled>开始修图</button>
+    <div class="flow-progress g">
+      <span class="flow-progress-num tnum" id="flow-progress-label">正在修图 · 65%</span>
+      <progress class="flow-progress-line" max="100" value="65" aria-labelledby="flow-progress-label"></progress>
+    </div>
+  </div>
+
+  <div class="tabbar-wrap">
+    <c-tabbar active="create"></c-tabbar>
+  </div>
+
+</div>
+</body>
+</html>

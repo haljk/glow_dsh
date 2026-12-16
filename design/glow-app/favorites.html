@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="retouch">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="retouch:改图清单, text:写一句话清单">
+<title>常用提示词 · 阁楼</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .fav-app .scroll { padding-bottom: 28px; }
+  .fav-tabs { margin-top: 2px; }
+  .fav-lead { margin: 10px 2px 14px; }
+  .fav-list { display: none; }
+  html[data-state="retouch"] .fav-list-retouch { display: block; }
+  html[data-state="text"] .fav-list-text { display: block; }
+  html[data-state="text"] .fav-tab-retouch.on {
+    background: transparent;
+    color: var(--color-muted);
+    box-shadow: none;
+    font-weight: 500;
+  }
+  html[data-state="text"] .fav-tab-text {
+    background: var(--color-primary-soft);
+    color: var(--color-primary-strong);
+    box-shadow: inset 0 0 0 1px var(--color-gold-line);
+    font-weight: 600;
+  }
+  .fav-row { padding: 6px 8px 6px 12px; gap: 4px; align-items: center; }
+  .fav-pick {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 56px;
+    border-radius: var(--radius-md);
+    transition: background var(--dur) var(--ease);
+  }
+  .fav-pick:active { background: var(--color-surface-2); }
+  .fav-grip {
+    width: 28px;
+    height: 44px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-muted);
+  }
+  .fav-grip .icon { width: 18px; height: 18px; }
+  .fav-pick .list-title { display: block; }
+  .fav-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+  .fav-edit { width: 44px; height: 44px; color: var(--color-muted); }
+  .fav-edit .icon { width: 19px; height: 19px; }
+  .fav-note { margin-top: 14px; }
+  .fav-how {
+    margin: 16px 2px 0;
+    font-size: var(--text-xs);
+    line-height: 1.7;
+    color: var(--color-muted);
+  }
+</style>
+</head>
+<body>
+<div class="app fav-app">
+
+  <c-statusbar></c-statusbar>
+  <c-subbar title="常用提示词" back="home.html">
+    <a class="icon-btn" href="favorite-edit.html" aria-label="新建常用">
+      <svg class="icon"><use href="icons.svg#ic-tabler-bookmark-plus-outline"></use></svg>
+    </a>
+  </c-subbar>
+
+  <main class="scroll">
+    <div class="seg fav-tabs" role="tablist" aria-label="常用提示词清单">
+      <a class="fav-tab-text" href="favorites.html?state=text" role="tab">写一句话 <span class="seg-count">3/10</span></a>
+      <a class="on fav-tab-retouch" href="favorites.html?state=retouch" role="tab">改图 <span class="seg-count">3/10</span></a>
+    </div>
+    <p class="field-hint fav-lead">点一行，这句就填回输入框；点右侧的笔可以改名字和文案。每份清单最多 10 条。</p>
+
+    <!-- 改图清单 -->
+    <div class="list fav-list fav-list-retouch">
+      <div class="list-row fav-row">
+        <a class="fav-pick" href="home.html?state=ready" aria-label="用「海边日落」这句">
+          <span class="list-main">
+            <span class="list-title">海边日落</span>
+            <span class="fav-badges"><span class="badge ok">H3 已写</span><span class="badge ok">Qwen 已写</span></span>
+          </span>
+        </a>
+        <a class="icon-btn fav-edit" href="favorite-edit.html" aria-label="编辑「海边日落」">
+          <svg class="icon"><use href="icons.svg#ic-tabler-pencil-outline"></use></svg>
+        </a>
+      </div>
+      <div class="list-row fav-row">
+        <a class="fav-pick" href="home.html?state=ready" aria-label="用「换背景」这句">
+          <span class="list-main">
+            <span class="list-title">换背景</span>
+            <span class="fav-badges"><span class="badge ok">H3 已写</span><span class="badge ok">Qwen 已写</span></span>
+          </span>
+        </a>
+        <a class="icon-btn fav-edit" href="favorite-edit.html" aria-label="编辑「换背景」">
+          <svg class="icon"><use href="icons.svg#ic-tabler-pencil-outline"></use></svg>
+        </a>
+      </div>
+      <div class="list-row fav-row">
+        <a class="fav-pick" href="home.html?state=ready" aria-label="用「去掉路人」这句">
+          <span class="list-main">
+            <span class="list-title">去掉路人</span>
+            <span class="fav-badges"><span class="badge ok">H3 已写</span><span class="badge">Qwen 未写</span></span>
+          </span>
+        </a>
+        <a class="icon-btn fav-edit" href="favorite-edit.html" aria-label="编辑「去掉路人」">
+          <svg class="icon"><use href="icons.svg#ic-tabler-pencil-outline"></use></svg>
+        </a>
+      </div>
+    </div>
+
+    <!-- 写一句话清单 -->
+    <div class="list fav-list fav-list-text">
+      <div class="list-row fav-row">
+        <a class="fav-pick" href="text.html?state=ready" aria-label="用「旧书店夜雨」这句">
+          <span class="list-main">
+            <span class="list-title">旧书店夜雨</span>
+            <span class="fav-badges"><span class="badge ok">H3 已写</span><span class="badge ok">Qwen 已写</span></span>
+          </span>
+        </a>
+        <a class="icon-btn fav-edit" href="favorite-edit.html" aria-label="编辑「旧书店夜雨」">
+          <svg class="icon"><use href="icons.svg#ic-tabler-pencil-outline"></use></svg>
+        </a>
+      </div>
+      <div class="list-row fav-row">
+        <a class="fav-pick" href="text.html?state=ready" aria-label="用「海边人像」这句">
+          <span class="list-main">
+            <span class="list-title">海边人像</span>
+            <span class="fav-badges"><span class="badge ok">H3 已写</span><span class="badge">Qwen 未写</span></span>
+          </span>
+        </a>
+        <a class="icon-btn fav-edit" href="favorite-edit.html" aria-label="编辑「海边人像」">
+          <svg class="icon"><use href="icons.svg#ic-tabler-pencil-outline"></use></svg>
+        </a>
+      </div>
+      <div class="list-row fav-row">
+        <a class="fav-pick" href="text.html?state=ready" aria-label="用「山间晨雾」这句">
+          <span class="list-main">
+            <span class="list-title">山间晨雾</span>
+            <span class="fav-badges"><span class="badge ok">H3 已写</span><span class="badge ok">Qwen 已写</span></span>
+          </span>
+        </a>
+        <a class="icon-btn fav-edit" href="favorite-edit.html" aria-label="编辑「山间晨雾」">
+          <svg class="icon"><use href="icons.svg#ic-tabler-pencil-outline"></use></svg>
+        </a>
+      </div>
+    </div>
+
+    <div class="note fav-note">
+      <svg class="icon"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+      <div>改名字、写两个服务各自的文案、上下移动顺序或删除，都在右侧的笔里；删除会再确认一次。</div>
+    </div>
+
+    <p class="fav-how">两份清单分开存，互不相通；顺序就是这里看到的顺序，也会是创作页里常用词的顺序。</p>
+  </main>
+
+  <div class="footbar safe-bottom">
+    <a class="btn btn-primary btn-block" href="favorite-edit.html">新建一条</a>
+  </div>
+
+</div>
+</body>
+</html>

@@ -3,7 +3,6 @@ package dev.haljk.glow.ui
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.Icons
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -82,22 +81,16 @@ fun GlowCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
-    // Light mode separates the card from the page with a soft shadow and no outline;
-    // on a neutral field an outline reads as a box drawn around the content. Dark mode
-    // keeps a hairline because a shadow on near-black is invisible.
-    val dark = isSystemInDarkTheme()
+    // 墨金只有深色一套：卡片靠发丝线与近黑页面分开，投影在近黑底上看不见，
+    // 所以恒用 1dp 描边、0 投影（不再看系统浅色模式）。
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        border = if (dark) {
-            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        } else {
-            null
-        },
-        shadowElevation = if (dark) 0.dp else 2.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
     ) {
         Column(Modifier.padding(14.dp), content = content)
     }
@@ -141,124 +134,6 @@ fun SectionHeader(
                     .padding(horizontal = 4.dp, vertical = 10.dp),
             )
         }
-    }
-}
-
-/**
- * The two paths: 写一句话出图 and 拿一张图精修.
- *
- * 多图合成 used to be the third card; it is gone, and the row is sized to its tallest
- * child so both cards share one baseline at any font scale. Selection is colour plus a
- * border only — bolding the selected title made a 14 sp card title heavier than the
- * 17 sp section title above it.
- */
-@Composable
-fun ScenarioRow(current: Scenario, compact: Boolean = false, onPick: (Scenario) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Scenario.entries.forEach { entry ->
-            val selected = entry == current
-            val shape = RoundedCornerShape(16.dp)
-            // Selection is fill plus a tick, never a border: a 2dp primary outline on a
-            // card collided with the focused-input outline, so "selected" and "focused"
-            // looked like the same state.
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = if (compact) 74.dp else 92.dp)
-                    .clip(shape)
-                    .background(
-                        if (selected) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surface,
-                    )
-                    // Cards are separated by shadow elsewhere, but these three sit
-                    // side by side with no room for one; a 1dp outline at the 3:1
-                    // role keeps the boundary visible, exactly like the chips.
-                    .border(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline,
-                        shape = shape,
-                    )
-                    .clickable { onPick(entry) }
-                    .padding(horizontal = 10.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        entry.title,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (selected) {
-                        Icon(
-                            Icons.Filled.Check,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                }
-                Text(
-                    entry.blurb,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Bottom-anchored primary action.
- *
- * It is genuinely disabled when the form is incomplete, instead of always looking
- * ready and answering with a toast: the biggest shape on the page claiming to be
- * pressable is a promise the app should keep.
- */
-@Composable
-fun PrimaryAction(
-    label: String,
-    enabled: Boolean,
-    busy: Boolean,
-    onClick: () -> Unit,
-) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp),
-        shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (busy) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primary,
-            contentColor = if (busy) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimary,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            // At full ink the disabled label was the heaviest text on the screen and
-            // read as a secondary button rather than a refused one.
-            // 45% ink on surfaceVariant measured 1.93:1 — the button looked absent rather than unavailable.
-                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-        ),
-    ) {
-        if (busy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(10.dp))
-        }
-        Text(label, style = MaterialTheme.typography.titleLarge)
     }
 }
 
@@ -593,93 +468,6 @@ fun providerCapability(provider: String?): String =
         "一次最多 2 张，队列或同步都行。"
     }
 
-/**
- * The saved prompts, as a grid you can read at a glance.
- *
- * Deleting moved into 管理: a ✕ sitting a few dp from the chip you meant to tap was a mis-tap
- * waiting to happen, and it made every chip heavier than the one thing it does — put a saved
- * sentence into the box. With at most ten entries a wrapping grid shows them all at once,
- * which a horizontal strip cannot: the tenth name is exactly the one you cannot see.
- *
- * Two filters, and both are needed. [mode] picks the shelf: 文生图 and 改图 are separate
- * lists, and a 改图 prompt has no business in a text-to-image box. [provider] picks which
- * wording on each entry: an entry is one name with up to two versions — one per service —
- * and the other service's wording was written for a different model, so putting it into the
- * box would send a prompt the selected service never saw. When nothing survives both filters
- * the panel says why instead of showing an empty gap.
- *
- * Collapsed it shows the first [visibleWhenCollapsed] plus a 「还有 N 条」 chip; expanded shows
- * all of them plus 「收起」. Names only, because five strips of prose cannot be told apart.
- */
-@Composable
-fun FavoritesRow(
-    favorites: List<Favorite>,
-    mode: String,
-    provider: String,
-    onUse: (Favorite) -> Unit,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    visibleWhenCollapsed: Int = 6,
-) {
-    val shelf = favorites.filter { it.mode == Favorite.normaliseMode(mode) }
-    if (shelf.isEmpty()) return
-    val usable = shelf.filter { it.version(provider) != null }
-    if (usable.isEmpty()) {
-        // Not an error: the list is fine, it just has nothing this service can send. Name the
-        // two ways out, because an empty row with no explanation reads as a broken feature.
-        Text(
-            "这些条目还没有 ${providerLongLabel(provider)} 版：切到另一个服务用，或在管理里补一份。",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        )
-        return
-    }
-    val shown = if (expanded) usable else usable.take(visibleWhenCollapsed)
-    val hidden = usable.size - shown.size
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        shown.forEach { favorite ->
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Text(
-                    favorite.displayTitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .widthIn(max = 220.dp)
-                        // 12dp vertical padding around a labelLarge line lands at ≥44dp, the
-                        // smallest target a thumb can hit without aiming.
-                        .clickable { onUse(favorite) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                )
-            }
-        }
-        if (hidden > 0 || expanded) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            ) {
-                Text(
-                    if (expanded) "收起常用" else "还有 $hidden 条",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clickable { onToggleExpanded() }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                )
-            }
-        }
-    }
-}
-
 /** 43 秒 / 1 分 20 秒 — matches how long these jobs actually take. */
 fun elapsedLabel(seconds: Long): String =
     if (seconds < 60) "$seconds 秒" else "${seconds / 60} 分 ${seconds % 60} 秒"
@@ -696,48 +484,3 @@ fun relativeTime(timestamp: Long): String {
     }
 }
 
-/**
- * Connection state in the app bar.
- *
- * It replaced a full row of text under the bar: the state is a status, not content, and
- * the failing case (a wrong address) is exactly when the user needs a route into
- * settings — so the pill itself is the shortcut.
- *
- * One service, not two: the prompt-writing assistant is gone, so the image endpoint is the
- * only connection this app has.
- */
-@Composable
-fun ConnectionPill(
-    imageOk: Boolean?,
-    probing: Boolean,
-    onClick: () -> Unit,
-) {
-    val trouble = imageOk == false
-    val waiting = probing || imageOk == null
-    val dotColor = when {
-        trouble -> MaterialTheme.colorScheme.error
-        waiting -> MaterialTheme.colorScheme.outline
-        else -> MaterialTheme.glow.success
-    }
-    val label = when {
-        trouble -> "未连接"
-        waiting -> "检查中"
-        else -> "已连接"
-    }
-    val container = if (trouble) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
-    val content = if (trouble) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
-
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(container)
-            .clickable(onClick = onClick)
-            .heightIn(min = 32.dp)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-        Spacer(Modifier.width(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = content, maxLines = 1)
-    }
-}

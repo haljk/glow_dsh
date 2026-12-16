@@ -50,35 +50,52 @@ class UiTreeDumpTest {
         return vm
     }
 
-    @Test
-    fun `text mode tree`() {
-        launch()
-        dump("01-workbench-text")
-    }
-
-    @Test
-    fun `retouch tree asks for one picture and one sentence`() {
-        launch()
-        compose.onNodeWithText("拿一张图精修").performClick()
+    private fun openTextPage() {
+        compose.onNodeWithText("没有照片？写一句话出图").performClick()
         compose.waitForIdle()
-        // 精修 has no presets and no modes any more: one picture, one sentence, sent as written.
-        compose.onNodeWithText("先选一张图").assertExists()
-        compose.onNodeWithText("② 想让这张图怎么变").assertExists()
-        dump("02-workbench-retouch")
     }
 
     @Test
-    fun `text tree keeps the template switch`() {
+    fun `text page tree keeps the template and style entries`() {
         launch()
-        compose.onNodeWithText("按模板填").assertExists()
-        dump("03-workbench-template")
+        openTextPage()
+        dump("01-text-page")
+    }
+
+    @Test
+    fun `home tree asks for one picture and one sentence`() {
+        launch()
+        // The creation home is the retouch path: one picture, one sentence, sent as written.
+        compose.onNodeWithText("选一张照片").assertExists()
+        compose.onNodeWithText("想让这张图怎么变？").assertExists()
+        dump("02-home-retouch")
+    }
+
+    @Test
+    fun `template page tree keeps the five boxes and the preview entry`() {
+        launch()
+        openTextPage()
+        compose.onNodeWithText("用模板填").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("看会发送什么").assertExists()
+        dump("03-template-page")
+    }
+
+    @Test
+    fun `more options tree carries every secondary entry`() {
+        launch()
+        compose.onNodeWithContentDescription("更多选项").performClick()
+        compose.waitForIdle()
+        dump("04-more-options")
     }
 
     @Test
     fun `settings tree`() {
         launch()
-        compose.onNodeWithContentDescription("设置").performClick()
+        compose.onNodeWithContentDescription("更多选项").performClick()
         compose.waitForIdle()
-        dump("04-settings")
+        compose.onNodeWithText("图像服务与地址").performClick()
+        compose.waitForIdle()
+        dump("05-settings")
     }
 }
